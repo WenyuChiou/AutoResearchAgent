@@ -205,8 +205,7 @@ kbd {
 
 #root .line {
     display: grid;
-    grid-template-columns: 2.75rem minmax(0, 1fr);
-    gap: .65rem;
+    grid-template-columns: minmax(0, 1fr);
     padding: .22rem clamp(.65rem, 2.25vw, 1.3rem);
     border-inline-start: 3px solid transparent;
     font-size: clamp(1rem, 1.25vw, 1.13rem);
@@ -234,16 +233,7 @@ kbd {
 }
 
 #root .line-number {
-    color: var(--muted);
-    font: 400 .72rem/1.8 ui-monospace, Consolas, monospace;
-    min-width: 0;
-    padding: .25rem .4rem 0 0;
-    opacity: .7;
-}
-
-#root .current-line .line-number {
-    color: var(--accent);
-    opacity: 1;
+    display: none;
 }
 
 #root .line > span:nth-child(2) {
@@ -313,12 +303,29 @@ kbd {
     border-radius: .4rem;
 }
 
+#root .paired-visual {
+    margin-block: .5rem .75rem;
+}
+
+#root .markdown .visual-note {
+    margin-block: .05rem .68rem;
+    padding-inline-start: 1.2rem;
+}
+
 #root .study-figure {
-    margin: .38rem 0;
+    margin: 0;
 }
 
 #root .study-figure img {
-    width: 100%;
+    width: auto;
+    max-height: 64svh;
+    margin-inline: auto;
+}
+
+#root .figure-caption,
+#root .workflow-cue,
+#root .markdown table {
+    font-family: Arial, sans-serif;
 }
 
 #root .figure-caption {
@@ -327,7 +334,7 @@ kbd {
     font-size: .94em;
 }
 
-/* Play Figure 1 in place as the four workflow cues advance. */
+/* Keep one Figure 1 in place while the bullets and highlight advance. */
 #root .line:has(.workflow-step):not(:has(.workflow-figure)) {
     display: none;
 }
@@ -337,15 +344,19 @@ kbd {
     border-inline-start-color: var(--accent);
 }
 
-#root .workflow-figure {
-    width: min(100%, calc((100svh - 10rem) * 1.44));
+#root .workflow-panel {
+    width: min(100%, calc((100svh - 13.5rem) * 1.44));
     margin: .38rem auto;
+}
+
+#root .workflow-figure {
+    margin: 0;
 }
 
 #root .workflow-art {
     display: block;
     position: relative;
-    aspect-ratio: 2593 / 1801;
+    aspect-ratio: 2596 / 1549;
     overflow: hidden;
     background: var(--paper);
     border: 1px solid var(--rule);
@@ -367,37 +378,110 @@ kbd {
     box-sizing: border-box;
     border: 2px solid var(--accent);
     border-radius: .35rem;
-    box-shadow: 0 0 0 100vmax rgb(248 251 250 / .68);
+    box-shadow: 0 0 0 100vmax rgb(248 251 250 / .62);
     pointer-events: none;
 }
 
-.workflow-figure[data-block="households"] .workflow-focus {
-    display: block;
-    inset: 1.5% 77.5% 65.7% 1%;
+/* Bounds are percentages of the 2596 × 1549 Figure 1 image. */
+.workflow-figure[data-block="survey"] {
+    --workflow-inset: 1.5% 1% 82.5% 1%;
 }
 
-.workflow-figure[data-block="spending"] .workflow-focus {
-    display: block;
-    inset: 1.5% 1% 65.7% 23.2%;
+.workflow-figure[data-block="household-inputs"] {
+    --workflow-inset: 32.4% 76.8% 41.5% 2.6%;
 }
 
-.workflow-figure[data-block="one-way"] .workflow-focus {
-    display: block;
-    inset: 44.5% 2.6% 41.1% 2.6%;
+.workflow-figure:is([data-block="model-decision"], [data-block="spending-categories"]) {
+    --workflow-inset: 32.4% 43.6% 36.2% 22.9%;
 }
 
-.workflow-figure[data-block="feedback"] .workflow-focus {
-    display: block;
-    inset: 59.9% 2.6% 3.4% 2.6%;
+.workflow-figure[data-block="convert-spending"] {
+    --workflow-inset: 32.4% 2.4% 36.2% 44.6%;
 }
 
-.workflow-cue {
-    margin-top: .55rem;
+.workflow-figure[data-block="save-spending"] {
+    --workflow-inset: 48.7% 2.4% 26% 2.7%;
+}
+
+.workflow-figure[data-block="fuel-purchases"] {
+    --workflow-inset: 77% 2.4% 2.7% 67.7%;
+}
+
+.workflow-figure[data-block="gasoline-stocks"] {
+    --workflow-inset: 84.7% 2.4% 2.7% 32.8%;
+}
+
+.workflow-figure[data-block="price-rule"] {
+    --workflow-inset: 84.7% 40.5% 2.7% 2.6%;
+}
+
+.workflow-figure[data-block="return-price"] {
+    --workflow-inset: 57.9% 67.3% 2.7% 1.55%;
+}
+
+.workflow-figure:not([data-block=""], [data-block="overview"]) .workflow-focus {
+    display: block;
+    inset: var(--workflow-inset);
+}
+
+#root .markdown .workflow-cue {
+    min-block-size: 2.8em;
+    margin-block: .15rem .77rem;
+    padding-inline-start: 1.24rem;
     color: var(--ink);
+    line-height: 1.4;
 }
 
-.workflow-cue:empty {
+#root .workflow-cue[hidden],
+#root .workflow-cue li:not([aria-current="step"]) {
     display: none;
+}
+
+#root .workflow-cue li[aria-current="step"]::marker {
+    color: var(--accent);
+}
+
+#root .prompt-example th[scope="row"] {
+    width: 22%;
+}
+
+#root .markdown .prompt-note {
+    margin-block: .35rem;
+    color: var(--muted);
+    font-size: .9em;
+}
+
+#root .markdown .workflow-cue:has(li[aria-current="step"] > .fuel-example) {
+    max-width: 100%;
+    padding-inline-start: 0;
+}
+
+#root .workflow-cue li:has(> .fuel-example) {
+    list-style: none;
+}
+
+.fuel-example {
+    padding: .48rem .7rem;
+    border: 1px solid var(--rule);
+    border-radius: .36rem;
+    background: var(--paper);
+}
+
+.fuel-example-number {
+    margin-block: .1rem;
+    font-size: clamp(1.03rem, 2.1vw, 1.54rem);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.fuel-example-number sup {
+    font-size: .65em;
+}
+
+.fuel-example-key {
+    color: var(--muted);
+    font-size: .88em;
 }
 
 .table-wrap {
@@ -428,7 +512,7 @@ kbd {
     vertical-align: top;
 }
 
-#root .markdown .table-wrap-compact :is(th, td) {
+#root .markdown table :is(th, td) {
     overflow-wrap: normal;
     word-break: normal;
 }
@@ -470,9 +554,7 @@ kbd {
     }
 
     #root .line {
-        grid-template-columns: 1.55rem minmax(0, 1fr);
-        gap: .38rem;
-        padding-inline: .35rem .65rem;
+        padding-inline: .65rem;
     }
 
     #root .line-number {
