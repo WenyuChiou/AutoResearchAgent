@@ -1,8 +1,9 @@
 # U.S. household spending case study
 
-The [interactive report](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/household-spending/)
-plays the revised case study with percentage figures in 83 steps. Use the left and right arrow keys or
-the toolbar. Use the chapter links to jump to a section.
+The Python source in this directory follows manuscript v95 and builds a 74-step report.
+The [published report](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/household-spending/)
+is hosted on GitHub Pages. Use the left and right arrow keys or
+the toolbar. Use the chapter links to jump to a section. During Figure 1, each step highlights the part of the diagram being explained. Select the figure to open it at full size.
 
 Run the Python report locally with Python 3.11 or newer.
 

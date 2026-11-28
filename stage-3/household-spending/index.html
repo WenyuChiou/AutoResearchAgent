@@ -29,13 +29,13 @@
     <div class="study-heading">
         <p class="report-kind">Case Study</p>
         <h1>A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback</h1>
-        <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time.</p>
+        <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time. Select a figure to enlarge it.</p>
     </div>
     <nav class="chapters" aria-label="Chapters"><a href="?trace=household_spending_case_study&amp;animate=1&amp;step=1">Introduction</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=27">Data and Methods</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=46">Results</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=75">Discussion</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=79">Conclusion</a></nav>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=24">Data and Methods</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=51">Results</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=65">Discussion</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;step=70">Conclusion</a></nav>
 </header>
 <main id="root" aria-label="Report playback"></main>
 <script>
@@ -50,7 +50,7 @@
 
     const root = document.getElementById("root");
     const workflowImage = document.createElement("img");
-    workflowImage.alt = "Household setup, quarterly household spending, and the one-way and gasoline feedback paths.";
+    workflowImage.alt = "BLS household initialization, the quarterly spending loop, and a dashed arrow returning the pump price to Fuel price in Household inputs.";
     const activeWorkflowCue = () => root.querySelector(".line.current-line .workflow-step");
     const syncWorkflow = () => {
         const figure = root.querySelector(".workflow-figure");
@@ -62,14 +62,23 @@
         const block = cue?.dataset.block ?? "";
         if (figure.dataset.block === block) return;
         figure.dataset.block = block;
-        const cueText = figure.querySelector(".workflow-cue");
-        const words = cue ? Array.from(cue.childNodes, node => node.cloneNode(true)) : [];
-        cueText.replaceChildren(...words);
+        for (const list of figure.parentElement.querySelectorAll(".workflow-cue")) {
+            const active = Array.from(list.children).find(item => item.dataset.cue === block);
+            list.hidden = !active;
+            if (!active) continue;
+            for (const item of list.children) {
+                if (item === active) item.setAttribute("aria-current", "step");
+                else item.removeAttribute("aria-current");
+            }
+        }
         if (!cue) return;
         workflowImage.decode().catch(() => {}).then(() => {
             requestAnimationFrame(() => {
                 if (activeWorkflowCue()?.dataset.block === block && figure.isConnected) {
-                    figure.scrollIntoView({block: "start", behavior: "instant"});
+                    const panel = figure.parentElement;
+                    const toolbar = root.querySelector(".header");
+                    const padding = (toolbar?.offsetHeight ?? 0) + 12;
+                    window.scrollBy({top: panel.getBoundingClientRect().top - padding, behavior: "instant"});
                 }
             });
         });
