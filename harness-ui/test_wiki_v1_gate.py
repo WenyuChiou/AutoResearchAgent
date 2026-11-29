@@ -20,7 +20,7 @@ class WikiV1GateTests(unittest.TestCase):
         names = {path.name for path in CHECKS}
         for required in ('test_wiki_v1_text.cjs', 'test_wiki_v1_card_gate.cjs', 'test_wiki_v1_write_inventory.cjs',
                          'test_wiki_v1_write_guard.cjs', 'test_wiki_v1_nested_cards.cjs',
-                         'test_wiki_v1_write_flow.cjs', 'test_wiki_v1_trigger_scope.cjs'):
+                         'test_wiki_v1_write_flow.cjs', 'test_wiki_v1_trigger_scope.cjs', 'test_wiki_v1_request_snapshot.cjs'):
             self.assertIn(required, names)
 
     def test_every_wiki_v1_node_check_passes(self):

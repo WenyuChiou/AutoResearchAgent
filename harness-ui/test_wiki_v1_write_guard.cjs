@@ -159,7 +159,7 @@ test('zh: an unmarked control never blocks a request, right after the click or l
  assert.equal(h.fetchCalls.length, 3);
  assert.equal(h.errors.length, 0);
  assert.equal(h.warnings.length, 1, 'warned once for this trigger point');
- assert.equal(h.notices.length, 0);
+ assert.equal(h.context.apps[0].v1GuardNote, undefined, 'zh shows nothing');
  assert.equal(h.cards.filter(c => c.note).length, 0, 'zh shows nothing on the page');
 });
 
@@ -171,18 +171,17 @@ for (const lang of ['en', 'tw']) {
   h.fire(button);
   await assert.rejects(h.write(), /v1-write-without-card-gate/);
   assert.equal(h.fetchCalls.length, 0);
-  const note = h.notices[0];
-  assert.equal(h.notices.length, 1, 'the note goes to the page notice (render state), not into the card DOM');
+  const note = h.context.apps[0].v1GuardNote?.text;
+  assert.ok(note, 'the note is kept in the render state (apps[0].v1GuardNote), drawn after every render');
   assert.ok(note.includes(button.innerText), 'it names the step that was stopped');
   assert.ok(lang === 'en' ? /Simplified Chinese/.test(note) : /簡體中文/.test(note), 'it says what to do');
   assert.ok(!/⁠/.test(note) && !/[一-鿿]{3}/.test(lang === 'en' ? note : ''), 'a real translation, not the fallback');
-  assert.equal(h.notices.guardFlag, true, 'it is a guard note, so it is cleared by the next click and by a language change');
+  assert.equal(h.context.apps[0].v1GuardNote.lang, lang, 'it is tied to the language, so a change of language clears it');
   // no card at all: the page-level notice is used
   const bare = harness(lang);
   bare.fire(bare.control('button', {'data-fake-post': ''}, {card: false}));
   await assert.rejects(bare.write(), /v1-write-without-card-gate/);
-  assert.equal(bare.notices.length, 1);
-  assert.ok(!/⁠/.test(bare.notices[0]));
+  assert.ok(bare.context.apps[0].v1GuardNote && !/⁠/.test(bare.context.apps[0].v1GuardNote.text));
  });
 }
 
