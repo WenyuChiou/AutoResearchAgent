@@ -15,9 +15,9 @@ async function canonicalDecode(value,entry){
  if(!payload.index||payload.index.project_id!==b.project_id||payload.index_sha256!==b.index_sha256||!Array.isArray(payload.index.papers)||!Array.isArray(payload.index.claims))throw Error('saved-view-project-differs');
  return {entry,binding:b,payload};
 }
-liveRequest=async function(path,body){
+liveRequest=async function(path,body,...rest){
  if(body&&canonicalReadonly())throw Error('saved-view-readonly');
- if(path!=='/api/projects'||body)return canonicalOldRequest(path,body);
+ if(path!=='/api/projects'||body)return canonicalOldRequest(path,body,...rest);
  const [projects,saved]=await Promise.all([canonicalOldRequest(path),canonicalOldRequest('/v7-saved-runs.json')]);
  if(saved.kind!=='V7CanonicalSavedViewList'||saved.execution_authority!==false||!Array.isArray(saved.views)||saved.views.length>16)throw Error('saved-view-list-differs');
  const seen=new Set();

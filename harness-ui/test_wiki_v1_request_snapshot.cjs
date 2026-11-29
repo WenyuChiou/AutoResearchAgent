@@ -1,0 +1,85 @@
+// Request snapshot against main (990116b6): every call of a request function in the Wiki V1 sources must send the same
+// request as before. The fixture request-calls-990116b6.json holds, per file, the calls of liveRequest, livePost, ncRequest,
+// wikiChatPost, fetch and the wrappers around them as they were on 990116b6 (callee and the text of each argument).
+// The current files are scanned the same way and compared call by call, in order. The only allowed difference is one
+// extra last argument that hands over the control (`trigger`, `control`, `b`, `...rest`), and only on a call that already
+// carries a body (two or more arguments): a read (one argument) has no body and no control. A different path, a body
+// built another way, an argument moved or a read that became a write are all failures.
+// This compares call sites (what each call asks for), not a run of the pages; test_wiki_v1_write_flow.cjs runs the real
+// wrapper chain and the click handlers. To rebuild the fixture from main: V1_SNAPSHOT_BUILD=1 node test_wiki_v1_request_snapshot.cjs
+// (needs git and the 990116b6 commit). To check another checkout: V1_SNAPSHOT_ROOT=<harness-ui folder of that checkout>.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const {execFileSync} = require('node:child_process');
+const {callsOf} = require('./v1_scan_util.cjs');
+
+const CALLEES = ['liveRequest', 'canonicalOldRequest', 'wsPrevRequest', 'ncRequest', 'wikiChatPost', 'livePost', 'savedPost', 'canonicalOldPost', 'fetch'];
+const EXTRA = new Set(['trigger', 'control', 'b', '...rest']);
+const FIXTURE = path.join(__dirname, 'request-calls-990116b6.json');
+const ROOT = process.env.V1_SNAPSHOT_ROOT || __dirname;
+const listFiles = root => [
+ ...fs.readdirSync(root).filter(n => /^(wiki-.*|v9-.*|stage2_display)\.js$/.test(n)),
+ ...(fs.existsSync(path.join(root, 'renderer/src')) ? fs.readdirSync(path.join(root, 'renderer/src')).filter(n => n.endsWith('.js')).map(n => 'renderer/src/' + n) : [])
+];
+const snapshot = read => {
+ const out = {};
+ for (const [file, src] of read()) { const calls = callsOf(src, CALLEES).map(c => ({callee: c.callee, args: c.args})); if (calls.length) out[file] = calls; }
+ return out;
+};
+
+if (process.env.V1_SNAPSHOT_BUILD) {
+ const files = execFileSync('git', ['ls-tree', '-r', '--name-only', '990116b6', 'harness-ui'], {cwd: path.join(__dirname, '..'), encoding: 'utf8'}).split('\n')
+  .filter(n => /^harness-ui\/((wiki-[^/]*|v9-[^/]*|stage2_display)\.js|renderer\/src\/[^/]*\.js)$/.test(n));
+ const read = function* () { for (const n of files) yield [n.slice('harness-ui/'.length), execFileSync('git', ['show', '990116b6:' + n], {cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 1 << 28})]; };
+ fs.writeFileSync(FIXTURE, JSON.stringify(snapshot(read), null, 1) + '\n', 'utf8');
+ console.log('fixture written:', files.length, 'files');
+ process.exit(0);
+}
+
+// The differences between a baseline call list and the current one, as readable strings.
+function compare(baseline, current) {
+ const problems = [];
+ for (const [file, old] of Object.entries(baseline)) {
+  if (!Object.hasOwn(current, file)) continue; // a file that no longer exists has no calls to compare
+  const now = current[file];
+  for (const callee of new Set(old.map(c => c.callee))) {
+   const before = old.filter(c => c.callee === callee), after = now.filter(c => c.callee === callee);
+   // Calls are matched by order within the file and callee; added calls at the end are new code and not compared.
+   for (let i = 0; i < before.length; i++) {
+    const a = before[i].args, b = after[i]?.args;
+    if (!b) { problems.push(`${file}: ${callee} call #${i + 1} (${a[0]}) is gone`); continue; }
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    const handsOver = b.length === a.length + 1 && a.length >= 2 && EXTRA.has(b[b.length - 1]) && JSON.stringify(a) === JSON.stringify(b.slice(0, -1));
+    if (!handsOver) problems.push(`${file}: ${callee} call #${i + 1} changed\n   was: ${callee}(${a.join(', ')})\n   now: ${callee}(${b.join(', ')})`);
+   }
+  }
+ }
+ return problems;
+}
+
+const baseline = () => JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+const current = () => snapshot(function* () { for (const n of listFiles(ROOT)) yield [n, fs.readFileSync(path.join(ROOT, n), 'utf8')]; });
+
+test('every request call keeps the request it sent on main 990116b6 (only the control argument may be added)', () => {
+ const base = baseline(), now = current();
+ const entries = Object.values(base).reduce((sum, calls) => sum + calls.length, 0);
+ assert.ok(entries >= 80, 'the baseline holds the real calls (' + entries + ')');
+ assert.deepEqual(compare(base, now), [], 'request calls that changed against 990116b6:');
+});
+
+test('the comparison catches the regression of da9e9ef6 (a read given the control as an extra argument) and other changes', () => {
+ const base = baseline(), now = current();
+ const file = 'v9-materials.js';
+ const mutate = (from, to) => { const copy = JSON.parse(JSON.stringify(now)); const call = copy[file].find(c => c.args[0].includes(from)); assert.ok(call, from); to(call); return compare(base, copy); };
+ assert.deepEqual(compare(base, now), []);
+ const read = mutate("'/api/v9/workflows/'", call => { call.args.push('b'); });
+ assert.equal(read.length, 1, 'the GET with an extra argument is found');
+ assert.match(read[0], /workflows/);
+ assert.equal(mutate("'/api/v9/draft'", call => { call.args[1] = '{id:m.id}'; }).length, 1, 'a changed body is found');
+ assert.equal(mutate("'/api/v9/register'", call => { call.args[0] = "'/api/v9/other'"; }).length, 1, 'a changed path is found');
+ assert.equal(mutate("'/api/v9/register'", call => { call.args[call.args.length - 1] = 'ref'; }).length, 1, 'an extra argument that is not the control is found');
+ assert.ok(now[file].some(c => c.args[0].includes("'/api/v9/register'") && c.args.at(-1) === 'b'), 'register hands the control over, and that is allowed');
+});

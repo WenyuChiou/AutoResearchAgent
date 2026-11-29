@@ -1,0 +1,820 @@
+{
+ "renderer/src/canonical-runs.js": [
+  {
+   "callee": "canonicalOldPost",
+   "args": [
+    "...args"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "path",
+    "body"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "path"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/v7-saved-runs.json'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects'"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "entry.payload_url"
+   ]
+  }
+ ],
+ "renderer/src/control-intent.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "record.intent.path",
+    "record.intent.body"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(record.intent.ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(project,'history')"
+   ]
+  }
+ ],
+ "renderer/src/expansion-ui.js": [
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/expansion-'+action",
+    "{...liveBound(),offer_ref:row.offer.offer_ref,offer_sha256:row.offer.offer_sha256,confirmed:true,...(action==='authorize'?{user_input:note}:{})}",
+    "row.context.ref"
+   ]
+  }
+ ],
+ "renderer/src/native-case-ui.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "'/api/v7/stage1/'+path",
+    "{method:body?'POST':'GET',headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'}"
+   ]
+  },
+  {
+   "callee": "ncRequest",
+   "args": [
+    "'cases'"
+   ]
+  },
+  {
+   "callee": "ncRequest",
+   "args": [
+    "'jobs/'+observed.job_ref"
+   ]
+  },
+  {
+   "callee": "ncRequest",
+   "args": [
+    "'jobs/'+job.job_ref+'/result'"
+   ]
+  },
+  {
+   "callee": "ncRequest",
+   "args": [
+    "'runs'",
+    "{case_ref:c.ref,key,spec_sha256:c.spec_sha256,confirmed:true}"
+   ]
+  }
+ ],
+ "renderer/src/real-runtime.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/0`)"
+   ]
+  },
+  {
+   "callee": "savedPost",
+   "args": [
+    "tail",
+    "body",
+    "ref"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`)"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,`models/outputs/${r.output_ref}/${offset}`)"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/initialize'",
+    "{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,`models/outputs/${r.output_ref}/${offset}`)"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'compile'",
+    "{...liveBound(),request,as_of:new Date().toISOString().slice(0,10)}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/authorize'",
+    "{...liveBound(),operation:'plan-search',user_input:words,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/actions'",
+    "{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/'+action",
+    "body"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,tail)"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/native/interrupt'",
+    "{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,action_ref:o.action_ref,action_sha256:o.action_sha256}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/authorize'",
+    "{...liveBound(),operation:'follow-up',stage:1,output_ref:target.output_ref,output_sha256:target.output_sha256,question,user_input:words,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/actions'",
+    "{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`)"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/sources/recover-owner'",
+    "{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/sources/authorize'",
+    "{...liveBound(),work_ref:work,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/sources/execute'",
+    "{...liveBound(),grant_ref:g.grant_ref,grant_sha256:g.grant_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/screen'",
+    "{...realLedgerBody(),work_ref:work,decision,rationale}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/authorize'",
+    "{...liveBound(),operation:'read-paper',work_ref:work,snapshot_sha256:o.snapshot_sha256,user_input:realText(document.querySelector('[data-v7-reading-consent]').value),confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/actions'",
+    "{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/reading-review'",
+    "{...realLedgerBody(),...binding,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/claim'",
+    "{...realLedgerBody(),output_ref:v.output_ref,draft_sha256:v.draft_sha256,evidence_index:o.evidence_index,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review:{claim_text:realText(get('text')),section:realText(get('section')),relation:get('relation'),evidence_level:get('level')}}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/checkpoint'",
+    "realLedgerBody()"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "recovery?'stage1/recover-delivery':'stage1/prepare-delivery'",
+    "body"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/coverage'",
+    "{...realLedgerBody(),operation:o.operation,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review}"
+   ]
+  }
+ ],
+ "renderer/src/runtime.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "path",
+    "{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/v7-case.json'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'overview')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "path"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'models/native')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'models/actions')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "path",
+    "pending.body"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(p.ref,'models/native')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(p.ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects/actions/'+encodeURIComponent(p.body.key)"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "liveAtlasPath()+`/files/${f.file_ref}/${f.sha256}`"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/native/answer'",
+    "{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'models/actions'",
+    "{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "''",
+    "{topic}",
+    "null"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'confirm'",
+    "{...liveBound(),choices:[{field:'geography',status:geography,value:geography==='specified'?geographyValue:null,reason:note,user_input:note}],formal_target:Number(document.querySelector('[data-live-target]').value),priority_reading_target:Number(document.querySelector('[data-live-priority]').value),resource_envelope:'No model or external search authorized by this scope confirmation.',budgets:{model_calls:0,seconds:0,search_calls:0,source_reads:0,rounds:0},consent:{external_search:false,public_source_read:false,browser_fallback:false},user_input:note,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/deliver'",
+    "{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,ledger_state_sha256:offer.ledger_state_sha256,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/review-stage2-input'",
+    "{...liveBound(),artifact_ref:c.artifact_ref,manifest_sha256:c.manifest_sha256,context_sha256:c.context_sha256,decision:document.querySelector('[data-live-decision]').value,user_input:rt.draft,confirmed:true}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/v7-case.json'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects'"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/projects'"
+   ]
+  }
+ ],
+ "stage2_display.js": [
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "d.text_url"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref, \"stage2/continuation\")",
+    "submit ? { key: state.key, input_version: inputVersion, brief_sha256: brief, confirmed: true, } : undefined"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'stage2/selection')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'overview')"
+   ]
+  }
+ ],
+ "v9-continuation.js": [
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/packets/'+encodeURIComponent(id)"
+   ]
+  }
+ ],
+ "v9-materials.js": [
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/materials'"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/draft'",
+    "{id:m.id,revision:d?.revision||0,note:d?.note||'',target_stage:d?.target_stage||2,selection:m9Choice()}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/upload/start'",
+    "{name:file.name,bytes:file.size,sha256:pin,project_ref:ref,stage}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/upload/chunk'",
+    "{id:entry.id,offset,base64:btoa(binary)}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/upload/finish'",
+    "{id:entry.id}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/register'",
+    "{delivery_id:b.dataset.n9Delivery,project_ref:ref}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/workflow/prepare'",
+    "{id:m.id,expected_sha256:m.sha256}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/workflows/'+b.dataset.n9Inspect"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/draft'",
+    "{id:m.id,revision:d?.revision||0,note:m9.notes[m.id]??d?.note??'',target_stage:m9.target[m.id]??d?.target_stage??m.stage}"
+   ]
+  },
+  {
+   "callee": "fetch",
+   "args": [
+    "'/api/v9/files/'+m.id",
+    "{headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential},cache:'no-store'}"
+   ]
+  },
+  {
+   "callee": "canonicalOldRequest",
+   "args": [
+    "'/api/v9/import-packet'",
+    "{project_ref:ref,packet_path:m9.importPath,source_root:m9.sourcePath,sha256:m9.packetHash.trim().toLowerCase()}"
+   ]
+  }
+ ],
+ "v9-research-guide-contract.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "path",
+    "{headers:{Authorization:'Bearer ' + window.RESEARCH_PROJECTS.credential}, credentials:'same-origin', cache:'no-store', redirect:'error', signal}"
+   ]
+  }
+ ],
+ "v9-stage-connections.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(basis.project_ref, 'connections')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(basis.project_ref, 'overview')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(basis.project_ref,'stage2')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(basis.project_ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'connections')",
+    "body"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "pending.path",
+    "body"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "pending.path"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'history')"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'overview')"
+   ]
+  }
+ ],
+ "v9-stage3-bridge.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(basis.project_ref,'stage3/planning')"
+   ]
+  }
+ ],
+ "v9-stage3-feedback.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(context.binding.project_ref,'stage3/planning/'+operation.action)",
+    "JSON.parse(JSON.stringify(operation.body))"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(context.binding.project_ref,'stage3/planning')"
+   ]
+  }
+ ],
+ "v9-stage3-materials.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/v9/upload/start'",
+    "{project_ref:context.binding.project_ref,stage:3,purpose:'stage3-planning-material',name:upload.file.name,bytes:bytes.length,sha256:pin,restart_aborted:true}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/v9/upload/chunk'",
+    "{id:identity,offset,base64:btoa(binary)}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/v9/upload/finish'",
+    "{id:identity}"
+   ]
+  },
+  {
+   "callee": "fetch",
+   "args": [
+    "'/api/v9/files/'+ref.file_id",
+    "{headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential},cache:'no-store',credentials:'omit',redirect:'error',signal:controller.signal}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "'/api/v9/upload/abort'",
+    "{id:item.id,expected_generation:item.upload_attempt||1}"
+   ]
+  }
+ ],
+ "wiki-chat.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "'/api/v9/chat/state?project=' + encodeURIComponent(here.ref) + '&stage=' + here.stage",
+    "{headers:wikiChatHeaders(false), cache:'no-store', credentials:'same-origin'}"
+   ]
+  },
+  {
+   "callee": "fetch",
+   "args": [
+    "'/api/v9/chat/' + route",
+    "{method:'POST', headers:wikiChatHeaders(true), cache:'no-store', credentials:'same-origin', body:JSON.stringify(body)}"
+   ]
+  },
+  {
+   "callee": "wikiChatPost",
+   "args": [
+    "'send'",
+    "{project_ref:here.ref, stage:here.stage, text:draft, key:ctl.pendingSend.key, session_id:session, input_version:project.input_version, brief_sha256:project.brief_sha256}"
+   ]
+  },
+  {
+   "callee": "wikiChatPost",
+   "args": [
+    "'answer'",
+    "{turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value}"
+   ]
+  },
+  {
+   "callee": "wikiChatPost",
+   "args": [
+    "'answer'",
+    "{turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value:false}"
+   ]
+  },
+  {
+   "callee": "wikiChatPost",
+   "args": [
+    "route",
+    "{turn_id:turnId}"
+   ]
+  }
+ ],
+ "wiki-harness-record.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref, 'harness-record/stage-' + stage)"
+   ]
+  }
+ ],
+ "wiki-home.js": [
+  {
+   "callee": "livePost",
+   "args": [
+    "''",
+    "question ? {topic, needs:[{need_id:'main', question}]} : {topic}",
+    "null"
+   ]
+  }
+ ],
+ "wiki-stage1-grant.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "projectPath(ref, 'stage1-run-grant')",
+    "{headers: {Authorization: 'Bearer ' + window.RESEARCH_PROJECTS.credential}, cache: 'no-store', credentials: 'same-origin'}"
+   ]
+  },
+  {
+   "callee": "fetch",
+   "args": [
+    "projectPath(ref, 'stage1-run-grant')",
+    "{method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: {Authorization: 'Bearer ' + window.RESEARCH_PROJECTS.credential, 'Content-Type': 'application/json'}, body: JSON.stringify(body)}"
+   ]
+  }
+ ],
+ "wiki-stage1-ops.js": [
+  {
+   "callee": "fetch",
+   "args": [
+    "projectPath(ref,'progression')",
+    "{headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential}, cache:'no-store', credentials:'same-origin'}"
+   ]
+  },
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref,'progression')",
+    "{input_version:p.input_version, brief_sha256:p.brief_sha256, confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'confirm'",
+    "{...liveBound(), choices:[{field:'geography', status:values.geography, value:values.geography === 'specified' ? String(values.geographyValue).trim() : null, reason:note, user_input:note}], formal_target:target, priority_reading_target:priority, resource_envelope:'No model or external search authorized by this scope confirmation.', budgets:{model_calls:0, seconds:0, search_calls:0, source_reads:0, rounds:0}, consent:{external_search:false, public_source_read:false, browser_fallback:false}, user_input:note, confirmed:true}"
+   ]
+  },
+  {
+   "callee": "livePost",
+   "args": [
+    "'stage1/initialize'",
+    "{...liveBound(), offer_ref:offer.offer_ref, offer_sha256:offer.offer_sha256, confirmed:true}"
+   ]
+  },
+  {
+   "callee": "wsPrevRequest",
+   "args": [
+    "path",
+    "body"
+   ]
+  }
+ ],
+ "wiki-stage3-decision.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref, 'stage3/planning/decide')",
+    "body"
+   ]
+  }
+ ],
+ "wiki-stage3-plan-request.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "projectPath(ref, 'stage3/planning/' + act)",
+    "body"
+   ]
+  }
+ ],
+ "wiki-v1-global.js": [
+  {
+   "callee": "liveRequest",
+   "args": [
+    "path + `/files/${f.file_ref}/${f.sha256}`"
+   ]
+  }
+ ]
+}
