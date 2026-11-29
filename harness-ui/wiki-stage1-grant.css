@@ -21,3 +21,8 @@
 .ws-reason textarea { font:inherit; font-weight:400; min-height:56px; }
 .ws-reason small { color:#566772; font-weight:400; }
 .ws-reason .ws-check { display:flex; font-weight:500; }
+.ws-op-note { display:block; color:#566772; font-weight:400; margin-top:2px; }
+.ws-grant-coverage { margin:12px 0; border:1px solid #c4d1cd; border-radius:8px; background:#f8faf9; padding:10px 14px; max-width:720px; font-size:14px; }
+.ws-grant-coverage h3, .ws-grant-coverage h4 { margin:4px 0; font-size:14px; }
+.ws-grant-coverage ul { margin:4px 0 8px 18px; padding:0; }
+

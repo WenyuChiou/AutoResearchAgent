@@ -4,7 +4,10 @@
 const WSG_LIMIT_NAMES = v1Lazy([['model_calls', '模型调用'], ['search_calls', '检索'], ['source_reads', '读取来源'], ['rounds', '轮数'], ['seconds', '总秒数']]);
 const WSG_OPS = v1Lazy([
  ['query', '检索（联网搜索公开文献）'], ['source', '取原文（读取公开来源）'], ['analyze-full-paper', '模型阅读全文'],
- ['records', '整理记录'], ['delivery', '生成交付']]);
+ ['agent-adoption', '自动采纳阅读结果（放权：读完每篇后台直接采纳，不用你逐篇确认）'], ['records', '整理记录'], ['delivery', '生成交付']]);
+// Backend (project_stage1_run_grant.py OPERATIONS) accepts agent-adoption with no consent flag and no budget check, so it is
+// never greyed out; it is opt-in (never ticked by default) because it hands the per-paper adoption decision to the agent.
+const WSG_OPT_IN = ['agent-adoption'];
 const WSG_REASONS = v1Lazy({
  'stage1-run-grant-zero-limits': '这次启动的运行上限是 0（或没有可用秒数），不会创建运行许可。要真实运行，请本机操作者用非零的运行上限重新启动。',
  'stage1-run-grant-not-enabled': '这次启动没有开启整轮运行（--enable-stage1-run，需要内容模型和公开来源），所以不能创建运行许可。',
@@ -146,13 +149,15 @@ function wsgOpsAllowed(project) {
   query: consent.external_search === true && budgets.search_calls > 0 ? '' : v1t('课题没勾「同意外部检索」，或检索额度是 0'),
   source: consent.public_source_read === true && budgets.source_reads > 0 ? '' : v1t('课题没勾「同意读取公开来源」，或读取额度是 0'),
   'analyze-full-paper': budgets.model_calls > 0 ? '' : v1t('课题的模型调用额度是 0'),
-  records: '', delivery: ''};
+  'agent-adoption': '', records: '', delivery: ''};
 }
 function wsgSelectedOps(project) {
  const form = wsgFormFor(rt.ref), allowed = wsgOpsAllowed(project);
- const base = form.ops || WSG_OPS.map(o => o[0]).filter(id => !allowed[id]);
+ const base = form.ops || WSG_OPS.map(o => o[0]).filter(id => !allowed[id] && !WSG_OPT_IN.includes(id));
  return base.filter(id => !allowed[id]);
 }
+function wsgAdoptionOn(project) { return wsgSelectedOps(project).includes('agent-adoption'); }
+function wsgStepDelay() { return typeof WS_STEP_DELAY_MS === 'number' ? WS_STEP_DELAY_MS : 600; }
 function wsgSubmitGate(summary, project) {
  const form = wsgFormFor(rt.ref);
  if (wsgReadonlyNow()) return v1t('这是历史归档，不能在这里改');
@@ -198,6 +203,42 @@ function wsgResultNote(form) {
  const extra = result.recorded ? ' ' + v1t('这次尝试已作为失败记录保存，重试会用新的请求键。') : ' ' + v1t('没有写入任何东西。');
  return `<div class="live-error ws-err" role="alert">${wsTag('err', v1t('被拒绝'))} ${esc(result.reason || v1t('服务没有给出原因'))}${extra}</div>`;
 }
+// Next to the agent-adoption box: what ticking means, and the one thing the page can only advise on (backend does not enforce it).
+function wsgOpNote(id, chosen) {
+ if (id !== 'agent-adoption') return '';
+ const lone = chosen.has(id) && !chosen.has('analyze-full-paper');
+ return `<small class="ws-op-note" data-wsg-op-note="${id}" role="note">${v1t('勾了：允许后台在读完每篇论文后自动采纳阅读结果，不用你逐篇确认。这是放权，默认不勾。不勾的话，按调研，读完第一篇后会停在采纳这一步。')}</small>`
+  + (lone ? `<small class="ws-why" data-wsg-adoption-alone role="note">${v1t('没勾「模型阅读全文」，就没有阅读结果可以采纳。后端不强制这一点，页面只是提醒。')}</small>` : '');
+}
+// What the grant covers and what still needs the researcher. "Confirmed" lines come from backend source
+// (project_stage1_run_actions.py, project_stage1_run_continuation.py); anything not read in code says 未确认.
+function wsgCoverageHtml() {
+ const rows = [
+  v1t('能自动做：已勾选的检索、取原文、模型阅读全文、整理记录、生成交付；勾了「自动采纳阅读结果」时，还包括登记待定的筛选观察、采纳阅读结果、覆盖复核和记录轮次。'),
+  v1t('筛选决定：后台只记「待定」，不会替你把论文判为纳入。采纳阅读结果只生成代理观察，不算接受科学结论。是否还要你逐篇筛：未确认。'),
+  v1t('阅读审阅：勾了自动采纳，读完的结果由后台直接采纳，不逐篇问你。没勾，读完后会停在采纳这一步。'),
+  v1t('证据主张：这条自动链里没有看到建证据主张的步骤，是否要你逐条建：未确认。')];
+ const later = [
+  v1t('交付之前或之后还要你来：内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行。'),
+  v1t('失败的篇：一篇模型阅读失败，整个队列会停，现在不会自动跳过这一篇。'),
+  v1t('许可只管授权。要让后台真的往下跑，还要由本机操作者带着同意书重新启动服务：先建课题，再写同意书，再重启。做法见快速上手文档的「真实运行」一节。')];
+ return `<div class="ws-grant-coverage" data-wsg-coverage><h3>${v1t('这份许可覆盖到哪一步，之后哪一步还要你来')}</h3>
+ <ul>${rows.map(row => `<li>${esc(row)}</li>`).join('')}</ul>
+ <h4>${v1t('之后仍然要你')}</h4><ul>${later.map(row => `<li>${esc(row)}</li>`).join('')}</ul></div>`;
+}
+// The step before the grant is really created, only when agent-adoption is ticked (the only delegation in this form).
+function wsgGrantConfirmStep(summary, project) {
+ const form = wsgFormFor(rt.ref);
+ if (!form.grantConfirming || !wsgAdoptionOn(project)) return '';
+ const chosen = new Set(wsgSelectedOps(project));
+ const early = Date.now() - (form.grantConfirmingAt || 0) < wsgStepDelay() ? v1t('请先看清上面的说明，半秒后可点') : '';
+ const gate = wsgSubmitGate(summary, project) || early;
+ return `<div class="ws-consent-step" data-wsg-grant-confirm-step role="group" aria-label="${v1t('创建许可之前，请确认这一项放权')}">
+ <h3>${v1t('创建许可之前，请确认这一项放权')}</h3>
+ <p class="ws-blocked" role="alert" data-wsg-adoption-line>${wsTag('block', v1t('放权'))} ${v1t('{name}：{detail}', {name: `<b>${v1t('自动采纳阅读结果')}</b>`, detail: v1t('勾了。后台读完每篇论文后会自动采纳阅读结果，不再逐篇问你。这份许可创建后不能改。')})}</p>
+ ${chosen.has('analyze-full-paper') ? '' : `<p class="ws-why" role="note">${v1t('没勾「模型阅读全文」，就没有阅读结果可以采纳。')}</p>`}
+ <div class="ws-actions">${wsBtn(v1t('确认放权并创建运行许可'), 'data-wsg-submit', gate, 'hs-button-primary')}<button type="button" class="hs-button" data-wsg-grant-cancel>${v1t('返回修改')}</button></div></div>`;
+}
 function wsgFormHtml(summary, project) {
  const form = wsgFormFor(rt.ref), allowed = wsgOpsAllowed(project), chosen = new Set(wsgSelectedOps(project));
  const max = summary.grant_creation.max_seconds, gate = wsgSubmitGate(summary, project);
@@ -205,12 +246,14 @@ function wsgFormHtml(summary, project) {
  return `<div class="ws-grant-form">
  <label class="ws-wide ws-grant-words">${v1t('只用于创建这份运行许可的授权理由（原话，必填，原样保存）')}<textarea data-wsg-words rows="3" placeholder="${v1t('例如：我授权这一轮 Stage 1 只在上限内检索和读取，到上限就停。')}">${esc(form.words)}</textarea>
  <small data-wsg-count>${bytes > WSG_MAX_BYTES ? `${v1t('超过 {WSG_MAX_BYTES} 字节', {WSG_MAX_BYTES})}` : `${v1t('{bytes} / {WSG_MAX_BYTES} 字节。这句话只用于创建许可，不会用到别的授权。', {bytes, WSG_MAX_BYTES})}`}</small></label>
- <fieldset class="ws-grant-ops"><legend>${v1t('这份许可允许做什么')}</legend>${WSG_OPS.map(([id, name]) => `<label class="ws-check"><input type="checkbox" data-wsg-op="${id}" ${chosen.has(id) ? 'checked' : ''} ${allowed[id] ? 'disabled' : ''}> <span>${esc(name)}${allowed[id] ? `<small class="ws-why" role="note">${esc(allowed[id])}</small>` : ''}</span></label>`).join('')}</fieldset>
+ <fieldset class="ws-grant-ops"><legend>${v1t('这份许可允许做什么')}</legend>${WSG_OPS.map(([id, name]) => `<label class="ws-check"><input type="checkbox" data-wsg-op="${id}" ${chosen.has(id) ? 'checked' : ''} ${allowed[id] ? 'disabled' : ''}> <span>${esc(name)}${allowed[id] ? `<small class="ws-why" role="note">${esc(allowed[id])}</small>` : ''}${wsgOpNote(id, chosen)}</span></label>`).join('')}</fieldset>
+ ${wsgCoverageHtml()}
  <div class="ws-grid"><label>${v1t('最长总秒数（最多 {n}）', {n: esc(max)})}<input data-wsg-seconds type="number" min="1" max="${esc(max)}" value="${esc(form.seconds || max)}"></label>
  <label>${v1t('动作数上限（最多 512）')}<input data-wsg-actions type="number" min="1" max="512" value="${esc(form.actions)}"></label></div>
  <p class="wiki-s1-muted">${v1t('有效期最长 {n}（取这次启动的秒数上限、课题保存的秒数和服务的 3 小时上限里最小的）。过期不会自动续期。', {n: esc(wsgDuration(max))})}</p>
  <label class="ws-check"><input type="checkbox" data-wsg-confirm ${form.confirmed ? 'checked' : ''}> <span>${v1t('我确认：这份许可只在上面的上限内、对这个课题的这个版本和这份检索计划有效。选方向和对评审的决定仍然由我本人做。')}</span></label>
- <div class="ws-actions">${wsBtn(v1t('创建 Stage 1 运行许可'), 'data-wsg-submit', gate, 'hs-button-primary')}</div></div>`;
+ <div class="ws-actions">${wsBtn(v1t('创建 Stage 1 运行许可'), 'data-wsg-submit', gate, 'hs-button-primary')}</div>
+ ${wsgGrantConfirmStep(summary, project)}</div>`;
 }
 function wsgCardHtml() {
  const project = rt.overview?.project, cache = rt.wsg;
@@ -255,6 +298,17 @@ async function wsgSubmit() {
  const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const project = rt.overview?.project, cache = rt.wsg, form = wsgFormFor(rt.ref);
  if (!project || cache?.state !== 'read' || wsgSubmitGate(cache.value, project)) return;
+ if (wsgAdoptionOn(project)) {
+  // agent-adoption hands the per-paper decision to the agent: the first press only opens the step, the grant goes out on the next
+  if (!form.grantConfirming) {
+   form.grantConfirming = true; form.grantConfirmingAt = Date.now();
+   livePaint();
+   setTimeout(() => livePaint(), wsgStepDelay() + 50); // the final button is enabled by the repaint
+   return;
+  }
+  if (Date.now() - (form.grantConfirmingAt || 0) < wsgStepDelay()) return; // second press of a double click
+ }
+ form.grantConfirming = false;
  const max = cache.value.grant_creation.max_seconds, ref = rt.ref;
  form.key = form.key || 'wsg-' + (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2));
  if (typeof v1Precheck === 'function' && v1Precheck('stage1-run-grant', trigger)) return;
@@ -385,12 +439,14 @@ document.addEventListener('change', event => {
   const chosen = new Set(wsgSelectedOps(rt.overview?.project));
   if (target.checked) chosen.add(target.dataset.wsgOp); else chosen.delete(target.dataset.wsgOp);
   form.ops = [...chosen];
+  form.grantConfirming = false;
   livePaint();
  }
 });
 document.addEventListener('click', event => {
  const cancel = event.target.closest?.('[data-wsg-confirm-cancel]');
  if (cancel) { wsgFormFor(rt.ref).confirming = null; livePaint(); return; }
+ if (event.target.closest?.('[data-wsg-grant-cancel]')) { wsgFormFor(rt.ref).grantConfirming = false; livePaint(); return; }
  const button = event.target.closest?.('[data-wsg-submit]');
  if (button && !button.disabled) wsgSubmit();
 });
