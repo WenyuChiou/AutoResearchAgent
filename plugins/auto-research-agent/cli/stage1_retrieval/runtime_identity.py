@@ -82,6 +82,11 @@ def request_scope():
         _scope.trees = None
 
 
+def in_read_scope():
+    """True only inside ``request_scope``, the marker for a read-only request."""
+    return getattr(_scope, "trees", None) is not None
+
+
 def tree_files(root, *, code_only=False):
     """Include executable/cache bytes and detect additions, not just old filenames."""
     trees = getattr(_scope, "trees", None)
