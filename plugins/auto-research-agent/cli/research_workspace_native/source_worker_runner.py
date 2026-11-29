@@ -29,8 +29,13 @@ from .atlas_local_source import (
     unlinked,
 )
 from .bounded_public_source import request_binding
-from .project_stage1_source_service import ProjectStage1SourceService, SourceJobRunner
+from .project_stage1_source_service import (
+    ProjectStage1SourceService,
+    SourceJobRunner,
+    public_verification_code,
+)
 from .session_api import SessionApiError
+from .source_guard_wait import GuardWait, bind
 from .project_source_permit import configuration as source_configuration
 from .source_worker_process import WindowsJobProcess, WindowsJobWatchdog
 
@@ -271,11 +276,17 @@ class _Streams:
 
 
 class ContainedSourceJobRunner(SourceJobRunner):
-    """One server-registered runner; a hung guard permanently poisons reuse.
+    """One server-registered runner; a poisoned runner refuses further jobs.
 
     check_current is read-only, may acquire the intake lock, and returns None on
     successful saved checks. A watchdog never waits on that lock. Its daemon
     cannot be forcibly cancelled; at most one can remain per poisoned runner.
+
+    Poison has two kinds. ``hard`` (a changed or tampered file or configuration,
+    invalid cleanup, an observation that could not be persisted) is never
+    cleared. ``uncertain`` (a guard that timed out or whose completion was not
+    observed) is cleared only after the stuck check has really finished and a
+    full re-verification of every pinned file passes; nothing is resent.
     """
 
     def __init__(self, config):
@@ -283,6 +294,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
         self.config_sha256 = sha(canonical(self.config))
         self._lock, self._poisoned, self._observations = threading.Lock(), False, []
         self._guard_thread = None
+        self._poison_kind = self._poison_reason = None
 
     @property
     def binding_sha256(self):
@@ -309,9 +321,51 @@ class ContainedSourceJobRunner(SourceJobRunner):
             < configured["caps"]["timeout_seconds"],
             "source-worker-cleanup-reserve-invalid",
         )
-        require(not self._poisoned and os.name == "nt", "source-worker-unavailable")
+        require(os.name == "nt", "source-worker-unavailable")
+        self._recover_if_possible()
+        self._require_not_poisoned()
         self._pins()
         return True
+
+    def _poison(self, kind, reason):
+        """Refuse further jobs; a hard poison is never downgraded or replaced."""
+        if self._poisoned and (self._poison_kind == "hard" or kind == "uncertain"):
+            return
+        self._poisoned, self._poison_kind, self._poison_reason = True, kind, reason
+
+    @staticmethod
+    def _poison_for(error):
+        """How an error that ended a run poisons: a timed-out guard is uncertain."""
+        text = str(error)
+        if isinstance(error, TimeoutError) and text.startswith("source-worker-guard-"):
+            return "uncertain", text
+        return "hard", (text if text.startswith("source-") else type(error).__name__)
+
+    def _recover_if_possible(self):
+        """Clear an uncertain poison after a finished check and a clean re-verification."""
+        if not self._poisoned or self._poison_kind != "uncertain":
+            return not self._poisoned
+        thread = self._guard_thread
+        if thread is not None and thread.is_alive():
+            return False  # the stuck check is still running; at most one daemon
+        try:
+            self._pins()
+        except BaseException:
+            return False
+        if self._poison_kind == "uncertain":
+            self._poisoned = False
+            self._poison_kind = self._poison_reason = None
+        return not self._poisoned
+
+    def _require_not_poisoned(self):
+        if not self._poisoned:
+            return
+        require(
+            False,
+            "source-worker-poisoned-restart-required"
+            if self._poison_kind == "hard"
+            else "source-worker-retry-after-verification",
+        )
 
     def create_service(self, intake, stage1, *, config, pipeline=None, run_grants=None):
         """Register only this sealed root/runner into the unchanged broker."""
@@ -329,9 +383,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 )
                 return self.verify_configuration(service_config)
             except (LauncherError, OSError, KeyError, TypeError) as error:
-                raise SessionApiError(
-                    "source-worker-configuration-unverified"
-                ) from error
+                raise SessionApiError(public_verification_code(error)) from error
 
         service = ProjectStage1SourceService(
             intake,
@@ -359,8 +411,13 @@ class ContainedSourceJobRunner(SourceJobRunner):
             "source-worker-guard-still-running",
         )
         done = queue.Queue(maxsize=1)
+        wait = GuardWait()
 
         def verify():
+            # Only this guard thread meters its waits for the shared project
+            # lock; see source_guard_wait. The thread starts with an empty
+            # context, so nothing else inherits the meter.
+            bind(wait)
             try:
                 value = callback()
                 done.put((value, None))
@@ -368,16 +425,30 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 done.put((None, error))
 
         self._guard_thread = threading.Thread(target=verify, daemon=True)
-        guard_end = min(cutoff, time.monotonic() + self.config["guard_timeout_seconds"])
+        started = time.monotonic()
+
+        def guard_end():
+            # The check's own 2 s, plus (capped) time it spent queueing for the
+            # project lock, never past the job's own cutoff: the authorization's
+            # real expiry is not extended.
+            return min(
+                cutoff,
+                started + self.config["guard_timeout_seconds"] + wait.seconds(),
+            )
+
         self._guard_thread.start()
-        try:
-            value, error = done.get(timeout=max(0, guard_end - time.monotonic()))
-        except queue.Empty as error:
-            self._poisoned = True
-            raise TimeoutError("source-worker-guard-deadline") from error
-        self._guard_thread.join(max(0, guard_end - time.monotonic()))
-        if self._guard_thread.is_alive() or time.monotonic() >= guard_end:
-            self._poisoned = True
+        while True:
+            remaining = guard_end() - time.monotonic()
+            try:
+                value, error = done.get(timeout=max(0.0, min(remaining, 0.05)))
+                break
+            except queue.Empty as empty:
+                if guard_end() - time.monotonic() <= 0:
+                    self._poison("uncertain", "source-worker-guard-deadline")
+                    raise TimeoutError("source-worker-guard-deadline") from empty
+        self._guard_thread.join(max(0, guard_end() - time.monotonic()))
+        if self._guard_thread.is_alive() or time.monotonic() >= guard_end():
+            self._poison("uncertain", "source-worker-guard-completion-unobserved")
             raise TimeoutError("source-worker-guard-completion-unobserved")
         require(time.monotonic() < cutoff, "source-worker-guard-late")
         require(
@@ -505,7 +576,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
             "source-worker-lock-deadline",
         )
         try:
-            require(not self._poisoned, "source-worker-poisoned")
+            self._recover_if_possible()
+            self._require_not_poisoned()
             require(os.name == "nt", "source-worker-platform-unavailable")
             self._pins()
             require(
@@ -921,7 +993,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
             )
         except BaseException as error:
             primary = error
-            self._poisoned = True
+            self._poison(*self._poison_for(error))
             row.update(
                 status="failed-or-unknown",
                 failure_type=type(error).__name__,
@@ -965,7 +1037,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                         )
             except BaseException as error:
                 primary = primary or error
-                self._poisoned = True
+                self._poison(*self._poison_for(error))
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,
@@ -986,7 +1058,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 and not row.get("watchdog", {}).get("errors")
             )
             if not valid_cleanup or time.monotonic() >= end:
-                self._poisoned = True
+                self._poison("hard", "source-worker-cleanup-or-deadline-unobserved")
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,
@@ -1011,7 +1083,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                         self._guard(callback, end)
                 except BaseException as error:
                     primary = error
-                    self._poisoned = True
+                    self._poison(*self._poison_for(error))
                     row.update(
                         status="failed-or-unknown",
                         source_acquisition_observed=False,
@@ -1028,7 +1100,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 saved["observation_persisted"] = True
                 _save(control / "outcome.json", saved)
                 if time.monotonic() >= end and primary is None:
-                    self._poisoned = True
+                    self._poison("hard", "source-worker-outcome-late")
                     row.update(
                         status="failed-or-unknown",
                         source_acquisition_observed=False,
@@ -1041,7 +1113,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                     primary = TimeoutError("source-worker-outcome-late")
                 row["observation_persisted"] = True
             except BaseException:
-                self._poisoned = True
+                self._poison("hard", "source-worker-observation-not-persisted")
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,

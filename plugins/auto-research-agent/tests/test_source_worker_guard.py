@@ -1,0 +1,276 @@
+"""The source worker's owner check waits for the project lock; that wait is not the check's 2 s.
+
+Real run, mainline 66a43916: an acquisition failed with ``TimeoutError`` about a
+minute after it was started although the machine was healthy, and the worker
+then refused every later acquisition until the Host process was restarted. The
+owner check takes the project lock, which an ``/overview`` read holds for tens
+of seconds; the guard allowed it 2 s and poisoned the runner for good.
+"""
+
+from pathlib import Path
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN / "cli"))
+# ruff: noqa: E402 -- load the repository CLI without installing it.
+from research_workspace_native import source_guard_wait, source_worker_runner
+from research_workspace_native.atlas_local_source import LauncherError
+from research_workspace_native.project_stage1_source_service import (
+    failure_record,
+    public_verification_code,
+)
+from research_workspace_native.source_guard_wait import guard_waited
+from research_workspace_native.source_worker_runner import ContainedSourceJobRunner
+from stage1_deliverable.common import canonical, sha
+
+
+def make_runner(guard_timeout=0.3):
+    """A runner with only what the guard and the recovery path touch."""
+    runner = object.__new__(ContainedSourceJobRunner)
+    runner.config = dict(
+        guard_timeout_seconds=guard_timeout,
+        cleanup_reserve_seconds=1,
+        runtime_sha256="r" * 64,
+        execution_source_sha256="e" * 64,
+    )
+    runner.config_sha256 = sha(canonical(runner.config))
+    runner._lock = threading.Lock()
+    runner._poisoned = False
+    runner._observations = []
+    runner._guard_thread = None
+    runner._poison_kind = None
+    runner._poison_reason = None
+    return runner
+
+
+def identity(value):
+    return value
+
+
+class Holder:
+    """Another request holding the shared project lock for a while."""
+
+    def __init__(self, lock, seconds):
+        self.entered = threading.Event()
+        self.thread = threading.Thread(target=self._hold, args=(lock, seconds))
+
+    def _hold(self, lock, seconds):
+        with lock:
+            self.entered.set()
+            time.sleep(seconds)
+
+    def __enter__(self):
+        self.thread.start()
+        assert self.entered.wait(5)
+        return self
+
+    def __exit__(self, *exc):
+        self.thread.join(10)
+
+
+class GuardLockWaitTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", identity
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_waiting_for_the_project_lock_is_not_charged_to_the_guard(self):
+        runner = make_runner(guard_timeout=0.3)
+        lock = threading.RLock()
+
+        def owner_check():
+            with guard_waited(lock):
+                return None
+
+        with Holder(lock, 0.9):
+            started = time.monotonic()
+            runner._guard(owner_check, time.monotonic() + 30)
+            waited = time.monotonic() - started
+        self.assertGreaterEqual(waited, 0.5)
+        self.assertFalse(runner._poisoned)
+
+    def test_a_check_that_hangs_on_its_own_still_times_out(self):
+        runner = make_runner(guard_timeout=0.2)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with self.assertRaises(TimeoutError) as caught:
+            runner._guard(lambda: release.wait(5), time.monotonic() + 30)
+        self.assertEqual(str(caught.exception), "source-worker-guard-deadline")
+        self.assertTrue(runner._poisoned)
+        self.assertEqual(runner._poison_kind, "uncertain")
+        self.assertEqual(runner._poison_reason, "source-worker-guard-deadline")
+
+    def test_the_lock_wait_credit_is_capped(self):
+        runner = make_runner(guard_timeout=0.2)
+        lock = threading.RLock()
+
+        def owner_check():
+            with guard_waited(lock):
+                return None
+
+        with mock.patch.object(source_guard_wait, "GUARD_LOCK_WAIT_CAP_SECONDS", 0.4):
+            with Holder(lock, 3):
+                started = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    runner._guard(owner_check, time.monotonic() + 30)
+                spent = time.monotonic() - started
+        self.assertLess(spent, 1.5)
+        self.assertTrue(runner._poisoned)
+
+    def test_the_credit_never_passes_the_jobs_own_cutoff(self):
+        runner = make_runner(guard_timeout=0.2)
+        lock = threading.RLock()
+
+        def owner_check():
+            with guard_waited(lock):
+                return None
+
+        with Holder(lock, 3):
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                runner._guard(owner_check, time.monotonic() + 0.4)
+            spent = time.monotonic() - started
+        self.assertLess(spent, 1.2)
+
+    def test_a_plain_lock_outside_the_guard_is_untouched(self):
+        lock = threading.RLock()
+        with guard_waited(lock):
+            self.assertTrue(lock.acquire(blocking=False))
+            lock.release()
+
+
+class PoisonRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", identity
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def poisoned(self, kind, reason="test"):
+        runner = make_runner()
+        runner._poison(kind, reason)
+        return runner
+
+    def test_uncertain_poison_clears_after_a_clean_full_reverification(self):
+        runner = self.poisoned("uncertain", "source-worker-guard-deadline")
+        with mock.patch.object(runner, "_pins") as pins:
+            self.assertTrue(runner._recover_if_possible())
+        pins.assert_called_once()
+        self.assertFalse(runner._poisoned)
+        self.assertIsNone(runner._poison_kind)
+
+    def test_uncertain_poison_stays_while_the_stuck_check_is_still_running(self):
+        runner = self.poisoned("uncertain")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        runner._guard_thread = threading.Thread(target=release.wait, daemon=True)
+        runner._guard_thread.start()
+        with mock.patch.object(runner, "_pins") as pins:
+            self.assertFalse(runner._recover_if_possible())
+        pins.assert_not_called()
+        self.assertTrue(runner._poisoned)
+
+    def test_uncertain_poison_stays_when_the_reverification_fails(self):
+        runner = self.poisoned("uncertain")
+        with mock.patch.object(
+            runner,
+            "_pins",
+            side_effect=LauncherError("source-worker-inventory-bytes-differ"),
+        ):
+            self.assertFalse(runner._recover_if_possible())
+        self.assertTrue(runner._poisoned)
+
+    def test_a_hard_poison_is_never_cleared(self):
+        runner = self.poisoned("hard", "source-worker-cleanup-or-deadline-unobserved")
+        with mock.patch.object(runner, "_pins") as pins:
+            self.assertFalse(runner._recover_if_possible())
+        pins.assert_not_called()
+        self.assertTrue(runner._poisoned)
+
+    def test_a_hard_poison_is_not_downgraded_by_a_later_uncertain_one(self):
+        runner = self.poisoned("hard", "first")
+        runner._poison("uncertain", "later")
+        self.assertEqual(runner._poison_kind, "hard")
+        self.assertEqual(runner._poison_reason, "first")
+
+    def test_a_hard_poison_replaces_an_uncertain_one(self):
+        runner = self.poisoned("uncertain", "first")
+        runner._poison("hard", "tampered")
+        self.assertEqual(runner._poison_kind, "hard")
+        self.assertEqual(runner._poison_reason, "tampered")
+
+    def verify(self, runner):
+        service_config = dict(
+            runtime_sha256="r" * 64,
+            execution_source_sha256="e" * 64,
+            caps=dict(timeout_seconds=10),
+        )
+        with (
+            mock.patch.object(
+                source_worker_runner, "source_configuration", lambda value: value
+            ),
+            mock.patch.object(source_worker_runner.os, "name", "nt"),
+        ):
+            return runner.verify_configuration(service_config)
+
+    def test_verify_configuration_recovers_instead_of_refusing_forever(self):
+        runner = self.poisoned("uncertain", "source-worker-guard-deadline")
+        with mock.patch.object(runner, "_pins"):
+            self.assertTrue(self.verify(runner))
+        self.assertFalse(runner._poisoned)
+
+    def test_the_two_refusals_have_different_codes(self):
+        hard = self.poisoned("hard")
+        with self.assertRaises(LauncherError) as caught:
+            self.verify(hard)
+        self.assertEqual(
+            str(caught.exception), "source-worker-poisoned-restart-required"
+        )
+
+        stuck = self.poisoned("uncertain")
+        with mock.patch.object(stuck, "_pins", side_effect=LauncherError("x")):
+            with self.assertRaises(LauncherError) as caught:
+                self.verify(stuck)
+        self.assertEqual(
+            str(caught.exception), "source-worker-retry-after-verification"
+        )
+
+
+class PublicCodeTests(unittest.TestCase):
+    def test_the_poison_codes_reach_the_page(self):
+        for code in (
+            "source-worker-poisoned-restart-required",
+            "source-worker-retry-after-verification",
+        ):
+            self.assertEqual(public_verification_code(LauncherError(code)), code)
+
+    def test_other_verification_errors_stay_generic(self):
+        self.assertEqual(
+            public_verification_code(LauncherError("source-worker-config-changed")),
+            "source-worker-configuration-unverified",
+        )
+        self.assertEqual(
+            public_verification_code(OSError("disk")),
+            "source-worker-configuration-unverified",
+        )
+
+    def test_a_failed_job_keeps_the_specific_reason(self):
+        record = failure_record(TimeoutError("source-worker-guard-deadline"))
+        self.assertEqual(record["code"], "source-job-failed-or-unobserved")
+        self.assertEqual(record["error_type"], "TimeoutError")
+        self.assertEqual(record["reason"], "source-worker-guard-deadline")
+
+    def test_free_text_errors_are_not_copied_into_the_record(self):
+        record = failure_record(ValueError("C:\\Users\\someone\\secret path failed"))
+        self.assertNotIn("reason", record)
+
+
+if __name__ == "__main__":
+    unittest.main()

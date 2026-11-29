@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import time
@@ -37,6 +38,7 @@ from .project_source_permit import configuration, proposal, _selected
 from .project_stage1 import ProjectStage1Service, _basis
 from . import project_source_run as run_adapter
 from .session_api import SessionApiError, _check, _hash
+from .source_guard_wait import guard_waited
 
 STORE = "stage1_source_operations"
 PROOF = "stage1-source-service-proof"
@@ -47,6 +49,37 @@ MAX_ITEMS = 128
 MAX_JSON = 1024 * 1024
 TERMINAL = {"source-observation-saved", "failed-observed", "refused-known-unsent"}
 UNSETTLED = {"intent-recorded", "queued", "dispatching", "execution-unknown"}
+
+# Codes the registered runner may raise from its pre-reservation check that the
+# page can act on; every other verification error stays one generic code.
+PUBLIC_VERIFICATION_CODES = {
+    "source-worker-poisoned-restart-required",
+    "source-worker-retry-after-verification",
+}
+_REASON = re.compile(r"[a-z][a-z0-9-]{2,79}")
+
+
+def public_verification_code(error):
+    """The code a failed runner verification shows; never free text from the error."""
+    text = str(error)
+    if isinstance(error, ValueError) and text in PUBLIC_VERIFICATION_CODES:
+        return text
+    return "source-worker-configuration-unverified"
+
+
+def failure_record(error):
+    """Saved evidence of a failed job: the error type plus its code, when it is one.
+
+    Only a short machine code (``source-worker-guard-deadline``) is copied; free
+    text, paths and exception chains are never stored.
+    """
+    record = dict(
+        code="source-job-failed-or-unobserved", error_type=type(error).__name__
+    )
+    reason = str(error)
+    if _REASON.fullmatch(reason):
+        record["reason"] = reason
+    return record
 
 
 class SourceJobRunner(ABC):
@@ -979,7 +1012,9 @@ class ProjectStage1SourceService:
             def current():
                 if pipeline_deadline is not None:
                     pipeline_deadline.check()
-                with self.intake._lock:
+                # The runner's guard gives this check 2 s of its own work; the
+                # wait for the shared project lock is queueing, not that work.
+                with guard_waited(self.intake._lock):
                     _, actual = self._job_current(principal, ref, key)
                     _check(
                         actual["status"] == "dispatching", "source-job-dispatch-lost"
@@ -1033,17 +1068,14 @@ class ProjectStage1SourceService:
             if self.pipeline is not None and result["body_complete"]:
                 self.pipeline.run_saved(self, credential, ref, key, pipeline_deadline)
         except BaseException as error:
-            error_type = type(error).__name__
+            failure = failure_record(error)
 
             def unknown(actual, _state):
                 actual.update(
                     status="execution-unknown",
                     runner_invoked=entered,
                     invocation_observation="raised" if entered else "unobserved",
-                    failure=dict(
-                        code="source-job-failed-or-unobserved",
-                        error_type=error_type,
-                    ),
+                    failure=dict(failure),
                 )
 
             # Losing ownership forbids success, but failure evidence never adopts a new epoch.
