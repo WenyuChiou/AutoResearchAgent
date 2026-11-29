@@ -40,7 +40,7 @@ const wsWhy = reason => `<small class="ws-why" role="note" ${reason ? '' : 'hidd
 // A button is only clickable when no reason blocks it; the reason is always written under it. After a click the same
 // place shows what happened to that click: sent and waiting, saved, refused with a plain reason, or not sent at all.
 function wsBtn(label, attrs, reason, cls='') {
- const act = wsActSlot(attrs);
+ const act = wsActSlot(attrs, reason);
  return `<span class="ws-btn"><button type="button" class="hs-button ${cls}" data-v1-write ${attrs} ${reason ? 'disabled' : ''}>${esc(label)}</button>${act.busy ? '' : wsWhy(reason)}${act.html}</span>`;
 }
 // ---------- what happened to a click (one helper for every write; the state is rt.act, set in real-runtime.js) ----------
@@ -69,6 +69,8 @@ const wsActCodes = v1Lazy({
  'cross-site-rejected': ['服务拒绝了这次请求：页面不是从 Wiki 服务打开的。', '用启动脚本打印的地址重新打开页面。'],
  'credential-rejected': ['服务不接受页面带的访问凭据。', '用启动脚本打印的地址重新打开页面。'],
  'credential-required': ['页面没有带访问凭据。', '用启动脚本打印的地址重新打开页面。'],
+ 'intake-text-required': ['这一项文字不能为空：服务要求每个筛选决定都写一句理由。', '写一句理由（不超过 4096 字节）后再点一次。'],
+ 'intake-text-too-large': ['这一项文字太长，超过了 4096 字节。', '缩短后再点一次。'],
  'saved-view-readonly': ['这是历史归档，不能在这里改。', '回到当前课题再操作。']});
 function wsActReasonFor(code) {
  if (/^coverage-schema/.test(code)) return [v1t('修订没有通过校验。服务给的原文：{raw}。校验每次只报第一个不合格项，改好这一处后可能还会露出下一处。', {raw: code}), v1t('按原文改好，再点一次「校验并保存修订」。')];
@@ -83,13 +85,13 @@ function wsActKind(kind) {
  if (kind === 'not-sent') return [v1t('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。'), ''];
  return [v1t('这次提交没有完成，结果还要核对；不会自动重发，原因见下面的技术细节。'), v1t('先点「刷新进度」或到操作历史核对有没有保存，再决定要不要重试。')];
 }
-function wsActNotSent(a) {
+function wsActNotSent(a, reason) {
  const lock = typeof wsLock === 'function' ? wsLock() : '';
  if (a.why === 'locked') {
   if (!lock) return [v1t('刚才那次点击没有发出。页面已经读完，现在可以再点一次。'), ''];
   return [v1t('这次点击没有发出：{why}', {why: lock}), v1t('读完（几秒到几十秒）后再点一次。')];
  }
- if (a.why === 'blocked') return [v1t('这次点击没有发出：{why}', {why: a.detail || v1t('现在不能做这一步')}), ''];
+ if (a.why === 'blocked') return reason ? [v1t('这次点击没有发出：{why}', {why: a.detail || v1t('现在不能做这一步')}), ''] : [v1t('刚才那次点击没有发出。页面已经读完，现在可以再点一次。'), ''];
  const table = {
   'offer-missing': [v1t('服务当时没有给出这个操作'), v1t('先点「刷新进度」，读完后再看这个按钮能不能点。')],
   'record-not-current': [v1t('这篇的保存记录已经不是最新的'), v1t('先点左边这篇论文重新读取，再操作。')],
@@ -112,20 +114,22 @@ function wsActDone(a) {
  if (a.tail === 'stage1/sources/works') return v1t('已读取来源获取条件。');
  return v1t('已提交，服务已接受。');
 }
-function wsActText(a) {
+function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}`;
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
- if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
+ if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a, reason); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
  if (a.state === 'fail') {
   const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || wsActKind(a.kind);
   return `${wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
  }
  return '';
 }
-function wsActSlot(attrs) {
+// A fold that holds a button must not hide what happened to its click: it stays open while its action's record is on the page.
+function wsActShown(ids) { const a = rt.act; return !!(a && a.ref === rt.ref && ids.includes(a.id)); }
+function wsActSlot(attrs, reason) {
  const a = rt.act;
  if (!a || a.ref !== rt.ref || !a.id || a.id !== wsActIdFromAttrs(attrs)) return {html: '', busy: false};
- const html = wsActText(a);
+ const html = wsActText(a, reason);
  return html ? {html: `<small class="ws-act ws-act-${a.state}" role="${a.state === 'busy' || a.state === 'done' ? 'status' : 'alert'}" data-ws-act="${a.state}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
 }
 // A read that did not give the page what it needs (the paper record, the candidate list) says so where the result would be.
@@ -723,9 +727,9 @@ function wsPaperProcess(workId) {
  <div class="ws-step"><h5>${v1t('筛选决定')} <span class="ws-tag ws-idle">${v1t('现在：{n}', {n: esc(current)})}</span></h5>
   <div class="ws-choices" role="radiogroup" aria-label="${v1t('筛选决定')}">${[['include',v1t('纳入')],['exclude',v1t('排除')],['pending',v1t('待定')]].map(([v, l]) => `<label class="choice"><input type="radio" name="ws-screen" value="${v}" data-ws-screen-radio> ${l}</label>`).join('')}</div>
   <select data-v7-screen hidden aria-hidden="true"><option value="pending">${v1t('待定')}</option><option value="include">${v1t('纳入')}</option><option value="exclude">${v1t('排除')}</option></select>
-  <label>${v1t('决定理由（可选，最多 4096 字节）')}<textarea data-v7-screen-note rows="2" maxlength="4096"></textarea></label>
+  <label>${v1t('决定理由（必填，最多 4096 字节）')}<textarea data-v7-screen-note rows="2" maxlength="4096"></textarea></label>
   ${wsBtn(v1t('保存筛选决定'), 'data-v7-workflow="screen" data-ws-needs-screen', lock || v1t('请先选一个'))}<small class="wiki-s1-muted">${v1t('筛选决定只更新这一篇；来源获取和阅读要单独做')}</small></div>
- <details class="ws-step" ${sourceKind === 'run' || sourceKind === 'err' ? 'open' : ''}><summary><b>${v1t('来源与许可范围')}</b> ${wsTag(sourceKind, sourceLabel)} ${esc(sourceNote)}</summary>${wsRaw(sourceCodes || [])}
+ <details class="ws-step" ${sourceKind === 'run' || sourceKind === 'err' || wsActShown(['v7-workflow=source-preview', 'v7-workflow=source-authorize', 'v7-workflow=source-execute']) ? 'open' : ''}><summary><b>${v1t('来源与许可范围')}</b> ${wsTag(sourceKind, sourceLabel)} ${esc(sourceNote)}</summary>${wsRaw(sourceCodes || [])}
   ${sourceKind === 'done' && d.reading_offer?.available ? `<p>${v1t('已有可读来源，不再需要授权。')}</p>` : `
   <div class="ws-actions">${wsBtn(v1t('查看公开来源获取条件'), 'data-v7-workflow="source-preview"', lock || sourceOff)}</div>
   ${offer ? `<p>${v1t('来源获取条件：{n}', {n: esc(wsPlain(offer.status || offer.blocked_reason || offer.refusal))})}</p><details class="ws-tech"><summary>${v1t('技术细节：来源与许可范围原文')}</summary><pre>${esc(JSON.stringify(offer, null, 2))}</pre></details>

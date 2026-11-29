@@ -157,7 +157,10 @@ test('gap 9: a click on a disabled button is caught by its wrapper and answered 
  await h.click(wrap);
  assert.equal(h.rt.act.state, 'not-sent');
  assert.equal(h.rt.act.id, 'real-action=query-execute');
- assert.match(strip(card(h, 'data-real-action="query-execute"')), /这次点击没有发出：现在还不能做这一步：服务当时没有给出这个操作/);
+ assert.match(strip(card(h, 'data-real-action="query-execute"', '现在还不能做这一步：服务当时没有给出这个操作')), /这次点击没有发出：现在还不能做这一步：服务当时没有给出这个操作/);
+ // once the reason is gone (the service gave the offer), the old answer no longer says the button is blocked
+ assert.match(strip(card(h, 'data-real-action="query-execute"', '')), /刚才那次点击没有发出。页面已经读完，现在可以再点一次/);
+ assert.doesNotMatch(strip(card(h, 'data-real-action="query-execute"', '')), /现在还不能做这一步/);
  // a click on the button's own reason text, or on a button that is not disabled, is not answered this way
  h.rt.act = null;
  await h.click(h.control({}, {closest: selector => selector === '.ws-btn' ? wrap : null}));
@@ -223,4 +226,27 @@ test('the feedback sits inside the button wrapper in the card, so the card gate 
  assert.doesNotMatch(card(h, SCREEN), /ws-act/);
  h.rt.act.ref = 'p'; h.rt.act.id = 'real-action=query-execute';
  assert.doesNotMatch(card(h, SCREEN), /ws-act/);
+});
+
+test('gap 13: a screening decision with an empty reason is refused on the page with the reason in words (the service requires one, the label says so)', async () => {
+ const h = await loaded();
+ current(h); fields(h, 'include', '   ');
+ await h.click(button(h, {'data-v7-workflow': 'screen'}));
+ assert.equal(h.fetchLog.filter(call => call.method === 'POST').length, 0, 'nothing was sent');
+ assert.equal(h.rt.act.state, 'not-sent');
+ assert.equal(h.rt.act.why, 'invalid');
+ assert.match(strip(card(h, SCREEN)), /这次点击没有发出|填的内容没通过检查：请填写完整文字/);
+ // the same refusal from the service is explained too
+ assert.match(strip(h.context.wsActText({state: 'fail', kind: 'refused', code: 'intake-text-required'})), /服务要求每个筛选决定都写一句理由.*写一句理由/);
+ assert.match(read('wiki-stage1-ops.js'), /决定理由（必填/, 'the label no longer says the reason is optional');
+});
+
+test('a fold that holds the button stays open while the record of its click is shown (the source fold used to close on repaint and hide the reason)', async () => {
+ const h = await loaded();
+ h.run(require('node:fs').readFileSync(require('node:path').join(require('./v1_feedback_harness.cjs').ROOT, 'wiki-stage1-ops.js'), 'utf8').match(/function wsActShown[^\n]*\n/)[0]);
+ h.rt.act = {id: 'v7-workflow=source-preview', ref: 'p', tail: 'stage1/sources/works', state: 'fail', code: 'project-source-consent-required', kind: 'refused'};
+ assert.equal(h.context.wsActShown(['v7-workflow=source-preview']), true);
+ h.rt.act.ref = 'other';
+ assert.equal(h.context.wsActShown(['v7-workflow=source-preview']), false);
+ assert.match(read('wiki-stage1-ops.js'), /class="ws-step" \$\{sourceKind === 'run' \|\| sourceKind === 'err' \|\| wsActShown\(/, 'the source fold asks');
 });

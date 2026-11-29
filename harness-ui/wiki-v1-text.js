@@ -964,7 +964,7 @@ const v1Text = {
  "未筛选": {en:"Not screened", tw:"未篩選"},
  "来源获取现在不可用": {en:"Source retrieval is not available now", tw:"來源取得現在不可用"},
  "现在：{n}": {en:"Now: {n}", tw:"現在：{n}"},
- "决定理由（可选，最多 4096 字节）": {en:"Decision reason (optional, up to 4096 bytes)", tw:"決定理由（選填，最多 4096 位元組）"},
+ "决定理由（必填，最多 4096 字节）": {en:"Decision reason (required, up to 4096 bytes)", tw:"決定理由（必填，最多 4096 位元組）"},
  "保存筛选决定": {en:"Save screening decision", tw:"儲存篩選決定"},
  "筛选决定只更新这一篇；来源获取和阅读要单独做": {en:"A screening decision only updates this one paper; source retrieval and reading must be done separately", tw:"篩選決定只更新這一篇；來源取得和閱讀要單獨做"},
  "来源与许可范围": {en:"Source and permit scope", tw:"來源與許可範圍"},
@@ -1991,7 +1991,11 @@ const v1Text = {
  "用启动脚本打印的地址重新打开页面。": {en:"Reopen the page with the address the start script printed.", tw:"用啟動腳本印出的位址重新開啟頁面。"},
  "服务不接受页面带的访问凭据。": {en:"The service does not accept the access credential the page sent.", tw:"服務不接受頁面帶的存取憑證。"},
  "页面没有带访问凭据。": {en:"The page did not send an access credential.", tw:"頁面沒有帶存取憑證。"},
- "回到当前课题再操作。": {en:"Go back to the current topic and try again.", tw:"回到目前課題再操作。"}
+ "回到当前课题再操作。": {en:"Go back to the current topic and try again.", tw:"回到目前課題再操作。"},
+ "这一项文字不能为空：服务要求每个筛选决定都写一句理由。": {en:"This text cannot be empty: the service requires a one-line reason for every screening decision.", tw:"這一項文字不能為空：服務要求每個篩選決定都寫一句理由。"},
+ "写一句理由（不超过 4096 字节）后再点一次。": {en:"Write a one-line reason (up to 4096 bytes), then click again.", tw:"寫一句理由（不超過 4096 位元組）後再按一次。"},
+ "这一项文字太长，超过了 4096 字节。": {en:"This text is too long: over 4096 bytes.", tw:"這一項文字太長，超過了 4096 位元組。"},
+ "缩短后再点一次。": {en:"Shorten it and click again.", tw:"縮短後再按一次。"}
 };
 
 const V1_MARK = '⁠'; // word joiner: zero width, appended to every text that fell back to Simplified
