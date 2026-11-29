@@ -116,6 +116,10 @@ $StopNote = Join-Path $StateDir 'stop-failed.txt'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $ModeName = 'zero-quota'
 if ($Real) { $ModeName = 'real' }
+if ($EnableRunGrant -and -not $Real) {
+    Write-Host '[run-grant-needs-real] -EnableRunGrant 只在真实模式下有效：请同时加 -Real，或去掉 -EnableRunGrant。零额度模式不能创建整轮运行许可。' -ForegroundColor Red
+    exit 2
+}
 # Filled by Initialize-Real (only with -Real).
 $RealQueryRuntime = ''; $RealMaterials = ''; $RealCodex = ''; $RealCodexHome = ''; $RealLimitsFile = ''; $RealSha = ''
 

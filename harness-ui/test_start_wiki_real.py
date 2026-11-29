@@ -223,6 +223,13 @@ class StartWikiRealTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.command_of(out), '"' + sys.executable + '" ' + self.expected_zero())
 
+    def test_enable_run_grant_without_real_is_refused_not_ignored(self):
+        code, out = self.run_script(["-PrintCommand", "-Python", sys.executable, "-DataDir", str(self.data), "-EnableRunGrant"])
+        self.assertEqual(code, 2, out)
+        self.assertIn("[run-grant-needs-real]", out)
+        self.assertNotIn("--enable-stage1-run", out)
+        self.assert_nothing_created()
+
 
 @unittest.skipUnless(POWERSHELL and os.name == "nt", "needs Windows PowerShell")
 class StartWikiRunningInstanceTests(unittest.TestCase):
