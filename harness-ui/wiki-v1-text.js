@@ -2111,6 +2111,10 @@ function v1Locale() {
  const lang = typeof apps !== 'undefined' ? apps[0]?.lang : undefined;
  return lang === 'en' || lang === 'tw' ? lang : 'zh';
 }
+// Separators written next to markup (a label followed by its text, a sentence end after an interpolation) follow the language:
+// English gets ': ' and '. ', Chinese keeps the full-width colon and full stop. Use these instead of typing '：' or '。' in a template.
+function v1Colon() { return v1Locale() === 'en' ? ': ' : '：'; }
+function v1Stop() { return v1Locale() === 'en' ? '. ' : '。'; }
 // Date text follows the interface language.
 function v1DateLocale() {
  return ({zh:'zh-CN', en:'en-US', tw:'zh-TW'})[v1Locale()];

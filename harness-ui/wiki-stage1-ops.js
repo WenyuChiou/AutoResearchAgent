@@ -465,7 +465,7 @@ function wsInflightNote() {
   'bootstrap-expired': v1t('这一步的结果没法确认，后台目前没有恢复办法，需要重开课题或等后台修复。')}[f.kind];
  const title = f.kind === 'owner' ? v1t('这个课题需要恢复所有权，页面现在读不到检索记录') : v1t('有一条动作还没有结果：{step}（状态：{status}）', {step, status: f.status});
  return `<section class="wiki-s1-card ws-inflight" data-ws-inflight="${f.kind}" role="status">${wsTag(f.kind === 'active' ? 'run' : 'block')} <b>${esc(title)}</b>
- <p>${esc(when)}。${esc(v1t('候选和查询记录要等这条动作有结果才会出现；这不是「没有查询」。'))}</p>
+ <p>${esc(when)}${v1Stop()}${esc(v1t('候选和查询记录要等这条动作有结果才会出现；这不是「没有查询」。'))}</p>
  <p>${esc(can)}</p>
  <div class="ws-actions">${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}</div>
  <details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${f.codes.map(esc).join('<br>')}</code></details></section>`;
