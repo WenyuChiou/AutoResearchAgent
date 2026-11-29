@@ -1,6 +1,7 @@
 """Operational coverage stopping; scientific truth remains externally reviewed."""
 
 from stage1_ledger.semantics import SUCCESS
+from .rounds import PROVIDER_TOTAL_RULE
 
 
 def pending_reviews(state):
@@ -50,9 +51,49 @@ def query_complete(state, query):
         query["outcome"] in SUCCESS
         and set(query["attempted_backends"])
         == set(state.backends_for(query["arguments"]))
-        and state.receipts.get(query["event_id"], {}).get("truncated") is False
-        and query["result_count"] < state.binding["limit"]
+        and state.truncation(query) != "truncated"
     )
+
+
+def truncation_statement(backends):
+    """Plain wording for readers: never 'complete', always the numbers."""
+    return "; ".join(
+        f"Read the first {row['retrieved_count']} of {row['provider_total']} "
+        f"results reported by {row['backend']}; the researcher accepted this limit"
+        for row in backends
+    )
+
+
+def acknowledged_truncations(state):
+    """Carry each accepted truncation, its provider facts and reason verbatim."""
+    rows = []
+    for event_id, query in state.completed.items():
+        if state.truncation(query) != "acknowledged":
+            continue
+        receipt = state.receipts[event_id]
+        value = receipt["truncation_acknowledgment"]
+        binding = query["arguments"].get("coverage", {})
+        planned = state.queries.get(binding.get("planned_query_id"), {})
+        rows.append(
+            dict(
+                query_event_id=event_id,
+                receipt_event_id=receipt["event_id"],
+                coverage=binding,
+                cluster_id=planned.get("cluster_id"),
+                purpose=planned.get("purpose"),
+                query=query["arguments"].get("query"),
+                operation=query["arguments"].get("operation", "search"),
+                limit=state.binding["limit"],
+                truncated_backends=value["truncated_backends"],
+                statement=truncation_statement(value["truncated_backends"]),
+                rationale=value["rationale"],
+                acknowledged_by=value["acknowledged_by"],
+                acknowledged_at=receipt.get("created_at"),
+                reviewed_state_sha256=value["reviewed_state_sha256"],
+                note=receipt["note"],
+            )
+        )
+    return rows
 
 
 def evaluate(state):
@@ -155,7 +196,7 @@ def evaluate(state):
             if claim_id is not None:
                 ref = state.evidence.claims[claim_id]["source_ref"]
                 refs[ref["artifact_id"]] = ref
-    return dict(
+    result = dict(
         clusters=coverage,
         recent_complete=recent_complete,
         closest_verified_work_ids=verified,
@@ -169,3 +210,7 @@ def evaluate(state):
         scope="operational-stop-based-on-recorded-reviews",
         scientific_truth="not-evaluated",
     )
+    if state.rule() == PROVIDER_TOTAL_RULE:
+        result["truncation_rule"] = PROVIDER_TOTAL_RULE
+        result["acknowledged_truncations"] = acknowledged_truncations(state)
+    return result
