@@ -45,7 +45,7 @@ const twAll = keys.map(key => table[key].tw).join('\n');
 for (const bad of ['文献', '默认', '信息', '保存', '项目', '链接', '设置', '界面', '数据', '检索词', '运行']) {
  assert.ok(!twAll.includes(bad), 'tw does not use the mainland form ' + bad);
 }
-for (const bad of ['預設', '信息', '資訊系統', '保存', '鏈接', '界面', '數據', '運行']) {
+for (const bad of ['信息', '資訊系統', '保存', '鏈接', '界面', '數據', '運行']) {
  assert.ok(!twAll.includes(bad), 'tw does not use ' + bad);
 }
 

@@ -156,6 +156,11 @@ function wsgSelectedOps(project) {
  const base = form.ops || WSG_OPS.map(o => o[0]).filter(id => !allowed[id] && !WSG_OPT_IN.includes(id));
  return base.filter(id => !allowed[id]);
 }
+// While the confirm step is open only its own button may send; the original create button is off.
+function wsgStepOpen(project) { return !!wsgFormFor(rt.ref).grantConfirming && wsgAdoptionOn(project); }
+function wsgMainGate(summary, project) {
+ return wsgStepOpen(project) ? v1t('请在下面的确认步骤里点确认') : wsgSubmitGate(summary, project);
+}
 function wsgAdoptionOn(project) { return wsgSelectedOps(project).includes('agent-adoption'); }
 function wsgStepDelay() { return typeof WS_STEP_DELAY_MS === 'number' ? WS_STEP_DELAY_MS : 600; }
 function wsgSubmitGate(summary, project) {
@@ -207,23 +212,29 @@ function wsgResultNote(form) {
 function wsgOpNote(id, chosen) {
  if (id !== 'agent-adoption') return '';
  const lone = chosen.has(id) && !chosen.has('analyze-full-paper');
- return `<small class="ws-op-note" data-wsg-op-note="${id}" role="note">${v1t('勾了：允许后台在读完每篇论文后自动采纳阅读结果，不用你逐篇确认。这是放权，默认不勾。不勾的话，按调研，读完第一篇后会停在采纳这一步。')}</small>`
+ return `<small class="ws-op-note" data-wsg-op-note="${id}" role="note">${v1t('勾了：后台读完每篇论文后会自动采纳阅读结果，写入代理筛选决定和证据主张，不用你逐篇确认。这是放权，默认不勾。')}</small>`
   + (lone ? `<small class="ws-why" data-wsg-adoption-alone role="note">${v1t('没勾「模型阅读全文」，就没有阅读结果可以采纳。后端不强制这一点，页面只是提醒。')}</small>` : '');
 }
-// What the grant covers and what still needs the researcher. "Confirmed" lines come from backend source
-// (project_stage1_run_actions.py, project_stage1_run_continuation.py); anything not read in code says 未确认.
+// What the grant covers and what still needs the researcher. Every statement is read from backend source:
+// adopt writes the model's screening decision (project_agent_analysis.py:298, decision from project_analysis_events.py:244-252,
+// include/exclude/pending project_semantic_analysis.py:126,179-181) and the model's claims (:310-320, project_analysis_events.py:195-222);
+// the coverage gate does not tell agent from person (stage1_coverage/policy.py:7-18, blocker :171-173); agent-marked, not human reviewed
+// (project_agent_analysis.py:349-352); reviews left to a person (project_stage1_run_continuation.py:320-324).
 function wsgCoverageHtml() {
- const rows = [
-  v1t('能自动做：已勾选的检索、取原文、模型阅读全文、整理记录、生成交付；勾了「自动采纳阅读结果」时，还包括登记待定的筛选观察、采纳阅读结果、覆盖复核和记录轮次。'),
-  v1t('筛选决定：后台只记「待定」，不会替你把论文判为纳入。采纳阅读结果只生成代理观察，不算接受科学结论。是否还要你逐篇筛：未确认。'),
-  v1t('阅读审阅：勾了自动采纳，读完的结果由后台直接采纳，不逐篇问你。没勾，读完后会停在采纳这一步。'),
-  v1t('证据主张：这条自动链里没有看到建证据主张的步骤，是否要你逐条建：未确认。')];
+ const effects = [
+  v1t('按模型的判断，写入一条纳入、排除或待定的代理筛选决定。'),
+  v1t('把模型提出的证据主张写进账本。'),
+  v1t('这些决定和主张计入覆盖门。覆盖门不区分人和代理：代理写下的纳入或排除，会让这篇不再算待审，影响能否停止检索。'),
+  v1t('它们都标为代理产生，不算你本人已审，也不算接受科学结论。')];
  const later = [
-  v1t('交付之前或之后还要你来：内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行。'),
+  v1t('之后仍要你本人做的审阅（后端列为必须由人完成的外部审阅）：内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行。'),
   v1t('失败的篇：一篇模型阅读失败，整个队列会停，现在不会自动跳过这一篇。'),
   v1t('许可只管授权。要让后台真的往下跑，还要由本机操作者带着同意书重新启动服务：先建课题，再写同意书，再重启。做法见快速上手文档的「真实运行」一节。')];
  return `<div class="ws-grant-coverage" data-wsg-coverage><h3>${v1t('这份许可覆盖到哪一步，之后哪一步还要你来')}</h3>
- <ul>${rows.map(row => `<li>${esc(row)}</li>`).join('')}</ul>
+ <p>${v1t('能自动做：已勾选的检索、取原文、模型阅读全文、整理记录、生成交付。')}</p>
+ <p><b>${v1t('勾了「自动采纳阅读结果」后，后台读完每篇论文会做这四件事：')}</b></p>
+ <ol data-wsg-adoption-effects>${effects.map(row => `<li>${esc(row)}</li>`).join('')}</ol>
+ <p>${v1t('没勾自动采纳：后台没有权限做上面四件事，读完后会停在采纳这一步，不会写入任何筛选决定或证据主张。')}</p>
  <h4>${v1t('之后仍然要你')}</h4><ul>${later.map(row => `<li>${esc(row)}</li>`).join('')}</ul></div>`;
 }
 // The step before the grant is really created, only when agent-adoption is ticked (the only delegation in this form).
@@ -235,13 +246,13 @@ function wsgGrantConfirmStep(summary, project) {
  const gate = wsgSubmitGate(summary, project) || early;
  return `<div class="ws-consent-step" data-wsg-grant-confirm-step role="group" aria-label="${v1t('创建许可之前，请确认这一项放权')}">
  <h3>${v1t('创建许可之前，请确认这一项放权')}</h3>
- <p class="ws-blocked" role="alert" data-wsg-adoption-line>${wsTag('block', v1t('放权'))} ${v1t('{name}：{detail}', {name: `<b>${v1t('自动采纳阅读结果')}</b>`, detail: v1t('勾了。后台读完每篇论文后会自动采纳阅读结果，不再逐篇问你。这份许可创建后不能改。')})}</p>
+ <p class="ws-blocked" role="alert" data-wsg-adoption-line>${wsTag('block', v1t('放权'))} ${v1t('{name}：{detail}', {name: `<b>${v1t('自动采纳阅读结果')}</b>`, detail: v1t('勾了。后台读完每篇论文后，会按模型的判断写入纳入、排除或待定的代理筛选决定，并把模型提出的证据主张写进账本。这些计入覆盖门，但标为代理产生，不算你本人已审。不再逐篇问你，许可创建后不能改。')})}</p>
  ${chosen.has('analyze-full-paper') ? '' : `<p class="ws-why" role="note">${v1t('没勾「模型阅读全文」，就没有阅读结果可以采纳。')}</p>`}
- <div class="ws-actions">${wsBtn(v1t('确认放权并创建运行许可'), 'data-wsg-submit', gate, 'hs-button-primary')}<button type="button" class="hs-button" data-wsg-grant-cancel>${v1t('返回修改')}</button></div></div>`;
+ <div class="ws-actions">${wsBtn(v1t('确认放权并创建运行许可'), 'data-wsg-submit data-wsg-final', gate, 'hs-button-primary')}<button type="button" class="hs-button" data-wsg-grant-cancel>${v1t('返回修改')}</button></div></div>`;
 }
 function wsgFormHtml(summary, project) {
  const form = wsgFormFor(rt.ref), allowed = wsgOpsAllowed(project), chosen = new Set(wsgSelectedOps(project));
- const max = summary.grant_creation.max_seconds, gate = wsgSubmitGate(summary, project);
+ const max = summary.grant_creation.max_seconds, gate = wsgMainGate(summary, project);
  const bytes = wsgBytes(form.words);
  return `<div class="ws-grant-form">
  <label class="ws-wide ws-grant-words">${v1t('只用于创建这份运行许可的授权理由（原话，必填，原样保存）')}<textarea data-wsg-words rows="3" placeholder="${v1t('例如：我授权这一轮 Stage 1 只在上限内检索和读取，到上限就停。')}">${esc(form.words)}</textarea>
@@ -324,6 +335,7 @@ async function wsgSubmit() {
   form.result = response.ok ? {ok: true, replayed: value.replayed, expires_at: value.expires_at}
    : {ok: false, reason: value.reason || value.error || 'HTTP ' + response.status, recorded: value.recorded_as_failed === true};
   form.key = null; // an answer arrived; the next attempt is a new request
+  if (response.ok) form.ops = null; // the opt-in delegation must not stay ticked for the next permit in this page session
  } catch (error) {
   form.result = error?.v1Refused ? {ok: false, reason: error.v1Text || v1t('这次没有发送：请切到简体中文再继续'), recorded: false, notSent: true, key: null}
    : {ok: false, reason: v1t('没连上服务，结果不确定：先刷新看运行许可状态，不要重复提交'), recorded: false};
@@ -353,7 +365,7 @@ function wsgPatchSubmit(app) {
  const cache = rt.wsg, project = rt.overview?.project;
  const button = app.el.querySelector('[data-wsg-submit]');
  if (!button || cache?.state !== 'read' || !project) return;
- const reason = wsgSubmitGate(cache.value, project);
+ const reason = wsgMainGate(cache.value, project);
  button.disabled = !!reason || button.dataset.v1Gated === '1';
  const why = button.parentElement.querySelector('.ws-why');
  if (why) { why.textContent = reason; why.hidden = !reason; }
