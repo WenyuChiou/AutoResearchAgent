@@ -1,4 +1,4 @@
-"""Play the U.S. household spending case study using Edtrace and the v95 manuscript.
+"""Play the U.S. household spending case study using Edtrace and the v96 manuscript.
 
 Run this file with Python 3.11 or newer. The companion folders contain the
 player runtime, the study figures, and the recorded prompt. Use --export-pages
@@ -197,9 +197,9 @@ def workflow_figure() -> str:
 def main() -> None:
     text("## 01 · Introduction")
 
-    text("### 1.1 Population Aging and Spending")
-    text("- As the population ages, **what households buy changes**. In the U.S., the share of residents aged 65 or older rose from 12.4% in 2004 to 18.0% in 2024. [U.S. Census Bureau](https://www.census.gov/newsroom/press-releases/2025/older-adults-outnumber-children.html)")
-    text("- That change can shift **what households buy**. Cravino et al. estimate that aging explained about one fifth of the rise in the U.S. spending share devoted to services from 1982 to 2016. [Cravino et al., 2022](https://doi.org/10.1257/mac.20200371)")
+    text("### 1.1 Population Aging and Spending\n\nThis case study follows a study plan developed with the **research harness**.")
+    text("- The U.S. population is **getting older**. The share of residents aged 65 or older rose from 12.4% in 2004 to 18.0% in 2024. [U.S. Census Bureau](https://www.census.gov/newsroom/press-releases/2025/older-adults-outnumber-children.html)")
+    text("- A change in the age mix can change **what the country buys**. Cravino et al. estimate that aging explained about one fifth of the rise in the U.S. spending share devoted to services from 1982 to 2016. [Cravino et al., 2022](https://doi.org/10.1257/mac.20200371)")
     text("- One approach combines **spending by age** with population projections. The U.S. Council of Economic Advisers used this approach to estimate what households will buy. [CEA, 2013, Box 2-4](https://www.govinfo.gov/content/pkg/ERP-2013/pdf/ERP-2013.pdf)")
     text("- **Demand systems** estimate how households divide a changing budget. Lührmann projected spending across eight categories in Germany. [Lührmann, 2005](https://www.mpisoc.mpg.de/fileadmin/user_upload/datapool/publications/gtyzs5eximf4u8v9_95-2005.pdf)")
     text("- Over a lifetime, spending also depends on saving. Faruqee used a **life-cycle simulation** to study how those choices shape the effects of aging. [Faruqee, 2002](https://www.imf.org/en/publications/wp/issues/2016/12/30/population-aging-and-its-macroeconomic-implications-a-framework-for-analysis-15590)")
@@ -256,25 +256,28 @@ def main() -> None:
     text(workflow_cue("return-price"))  # @stepover
     text(workflow_cue("overview"))  # @stepover
 
-    text("- On the same price and income projections, we use the **same household decisions**. To simulate aging, we give older households more weight when we add up spending.")
-    text("- We use two forecasts as **benchmarks**. The **CPI basket** updates starting spending with prices. The **seasonal ridge** also estimates group and seasonal patterns from earlier BLS spending. [BLS Consumer Price Index](https://www.bls.gov/cpi/) · [Hoerl and Kennard, 1970](https://doi.org/10.1080/00401706.1970.10488634)")
+    text("- Both simulations carry forward **spending history**. The **two-way simulation** also feeds back gasoline prices. We simulate aging by giving older households more weight.")
+    text("- The **CPI basket** updates spending for prices. **Seasonal ridge** uses earlier BLS spending to adjust that estimate by region, age, and season. Ridge regression shrinks the fitted coefficients to limit overfitting. [BLS Consumer Price Index](https://www.bls.gov/cpi/) · [Hoerl and Kennard, 1970](https://doi.org/10.1080/00401706.1970.10488634)")
 
     text("## 03 · Results")
     text("### SQ1 · Historical Spending")
-    text("- We compare the **LLM and two conventional forecasts** with BLS survey spending. We check how far off the spending estimates are and how often they capture the direction of change.")
-    text(with_note('In all eight groups, the LLM’s <strong>quarterly swings are smaller</strong> than the survey’s.', study_figure(SQ1_COMPARISON, "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age", "Figure 3.", "Lines show typical quarterly spending for each age group and region. The LLM results use adjustments informed by BLS. Shading shows the middle half of simulated household spending.")))  # @stepover
-    text(with_note('The LLM gets <strong>51 of 80 directions right</strong> and has a <strong>14.61% level error</strong>. Seasonal ridge has the lowest level error at 12.36%.', table("Table 3. Agreement with BLS. Lower level error and more correct directions indicate a closer fit.", SQ1_SCORES)))  # @stepover
+    text("- We compare **quarterly spending medians** from the LLM and both forecasts with BLS for **2023 Q1–2025 Q2**. We score **level error** and **correct rises or falls**.")
+    text(with_note('The LLM fits spending levels best for <strong>South 65+</strong> (6.42% error). It shows smaller quarterly swings in all eight groups.', study_figure(SQ1_COMPARISON, "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age", "Figure 3.", "Quarterly median spending per consumer unit by region and age, 2023 Q1–2025 Q2. The LLM uses adjustments informed by BLS. Shading shows the middle half of simulated spending.")))  # @stepover
+    text(with_note('The LLM gets <strong>51 of 80 directions right</strong> and has a <strong>14.61% level error</strong>. Seasonal ridge has the lowest level error at 12.36%.', table("Table 3. Level error is absolute error as a share of BLS spending, averaged across groups. Correct rises or falls counts matching quarterly directions out of 80.", SQ1_SCORES)))  # @stepover
+    text("- The LLM **partly reproduces historical spending patterns**. Its level error falls between the two benchmarks, and it gets **51 of 80 quarterly directions** right. It **understates the size of quarterly swings**.")
     text("The historical comparison looks at typical spending. To estimate **total spending** in the next section, we multiply each group’s average by the number of households it represents.")
 
     text("### SQ2 · Spending under Population Aging")
-    text("- Keep prices and income the same across age scenarios. By 2030, increase the share of households in the **65+ group** by 5, 10, or 15 percentage points.")
-    text(with_note('With a <strong>10-point rise in the 65+ share</strong>, 2030 spending is <strong>3.42% lower</strong> than with fixed age shares under the main price and income projections.', study_figure(AGING, "LLM spending differences from the fixed age mix in four regions and the United States", "Figure 4.", "Lines show how spending compares with the fixed age mix, using the middle result across five projections for prices and income. Shading shows the full range across those projections.")))  # @stepover
-    text("- **Total spending still rises**, but it grows more slowly as households that spend less make up a larger share.")
+    text("- In the **one-way simulation**, the age scenarios share a price and income path. By 2030, the **65+ share** rises by 5, 10, or 15 percentage points above the fixed mix.")
+    text(with_note('On the main economic path, compare both age mixes in <strong>2030</strong>. Annual U.S. spending is <strong>3.42% lower</strong> in the +10-point scenario than with fixed age shares.', study_figure(AGING, "LLM spending differences from the fixed age mix in four regions and the United States", "Figure 4.", "Lines show the median gap across five price and income paths. Shading shows their full range. Shared price and income changes largely cancel in the gap. Gasoline prices are set in advance.")))  # @stepover
+    text("- With preset prices in the **one-way simulation**, aging **slows spending growth**. On the main path, annual U.S. spending grows **7.00%** from 2026 to 2030 in the +10-point case, compared with **10.03%** with fixed age shares.")
+    text("What changes if gasoline purchases affect later prices?")
 
     text("### SQ3 · Spending with Gasoline Feedback")
-    text("- We compare the same aging scenarios under **two gasoline price rules**. One uses the government’s projected price. The other lets purchases affect later pump prices. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [How storage affects prices](https://www.eia.gov/energyexplained/gasoline/price-fluctuations.php)")
-    text(with_note('For the +10-point case, feedback adds a <strong>0.11% reduction</strong> in 2030 spending relative to the fixed-age total. Lower pump prices explain most of that difference.', study_figure(FEEDBACK, "Additional LLM spending difference from gasoline feedback by region and for the United States", "Figure 5.", "Lines show how gasoline price feedback changes the spending gap, as a share of spending with fixed age shares and projected gas prices. Shading spans four ways to estimate fuel purchases.")))  # @stepover
+    text("- We compare each aging scenario with the fixed age mix twice. In one comparison, **gasoline prices follow the forecast**. In the other, **household purchases affect later pump prices**. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [How storage affects prices](https://www.eia.gov/energyexplained/gasoline/price-fluctuations.php)")
+    text(with_note('In the +10-point case, feedback widens the 2030 spending gap by <strong>0.11 percentage points</strong> of fixed-age spending. Lower pump prices explain most of that change.', study_figure(FEEDBACK, "Additional LLM spending difference from gasoline feedback by region and for the United States", "Figure 5.", "Lines show how gasoline price feedback changes the spending gap, as a share of spending with fixed age shares and projected gas prices. Shading spans four ways to estimate fuel purchases.")))  # @stepover
     text("- All four fuel purchasing rules point in the **same direction** for the U.S. total in 2030. The size of the effect is less certain when gasoline in storage falls outside past levels.")
+    text("- **Two-way gasoline price feedback** slightly widens the 2030 spending gap in all three aging scenarios. At +10 points, annual U.S. spending is **3.53% below fixed-age spending**, compared with **3.42%** with preset prices. Lower pump prices account for most of the extra reduction.")
 
     text("## 04 · Discussion")
     text("### National Spending in 2030")
@@ -283,9 +286,9 @@ def main() -> None:
     text("- Read the results as **differences between scenarios**. The LLM underestimates U.S. spending in 2025, and our shifts in age shares are larger than the published projection. [Harvard JCHS projections, Table A-1](https://www.jchs.harvard.edu/sites/default/files/research/files/harvard_jchs_household_projections_mccue_2024.pdf)")
 
     text("## 05 · Conclusion")
-    text("- The **LLM** comes close to typical spending in some groups. Its quarterly swings are smaller than those in the survey.")
-    text("- A larger share of older households can **slow spending growth** even as total spending rises.")
-    text("- Letting gasoline prices respond makes the **aging-related spending gap slightly wider**, mainly through lower pump prices.")
+    text("- The LLM **reproduces part of the historical spending pattern**. It comes close to typical spending for some groups, with smaller quarterly swings than in the survey.")
+    text("- On the same price and income path, a larger share of older households **slows spending growth**. Total spending still rises.")
+    text("- **Gasoline price feedback** slightly widens the spending gap. The **change in age shares** accounts for most of it.")
 def record() -> bytes:
     """Run the published Edtrace recorder with the report's module as its input."""
     TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
