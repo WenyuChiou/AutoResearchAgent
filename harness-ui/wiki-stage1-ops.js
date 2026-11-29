@@ -176,6 +176,9 @@ async function wsProgLoad(force=false) {
  rt.wsProg = {key, state:'loading'};
  let next;
  try {
+  // /v7-case.json says whether the Host registered the route (run_v9_progression.py). A Host that says no is not asked: the
+  // browser would log a 404 for every revision. A Host that does not say (an older one) is still probed.
+  if (rt.meta?.stage_progression_registered === false) { rt.wsProg = {key, state:'absent'}; livePaint(); return; }
   const response = await fetch(projectPath(ref,'progression'), {headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential},
    cache:'no-store', credentials:'same-origin'});
   const value = await response.json().catch(() => ({}));

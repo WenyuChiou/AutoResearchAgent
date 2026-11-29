@@ -87,6 +87,8 @@ def metadata(args, inventory, renderer, limits):
         "content_model_registered": bool(args.enable_content_model),
         "query_runtime_registered": args.stage1_query_runtime is not None,
         "source_worker_requested": bool(args.enable_public_sources),
+        # GET/POST /api/projects/<ref>/progression exists only on a Host started with run_v9_progression.py.
+        "stage_progression_registered": False,
         "stage2": "canonical-import-only; native execution unconnected",
         "stages3_to6": "planned/unconnected",
     }
