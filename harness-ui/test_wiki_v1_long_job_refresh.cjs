@@ -76,16 +76,7 @@ test('a model reading (analyze-full-paper) waits for started_at + reservation_se
  assert.equal(overviews(h), 1);
 });
 
-test('a bootstrap waits for the query permit limit (expires_at_unix)', async () => {
- const h = build();
- serve(h, body => { body.stage1.query_execution = {status: 'running', jobs: {q1: {key: 'q1', status: 'running'}}, expires_at_unix: sec(h) + 200}; });
- await h.run('liveRefresh')('p');
- h.fetchLog.length = 0;
- h.clock.now += 100000; await tick(h);
- assert.equal(overviews(h), 0);
- h.clock.now += 101000; await tick(h);
- assert.equal(overviews(h), 1);
-});
+// a bootstrap is no longer held until its permit limit: it is read every 30 s (test_wiki_v1_refresh_policy.cjs)
 
 test('no limit from the service: a fixed estimate (300 s), and the page says it is an estimate', async () => {
  const h = build();

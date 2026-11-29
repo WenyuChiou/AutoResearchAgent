@@ -2081,10 +2081,14 @@ const v1Text = {
  "作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。": {en:"A job is running. Automatic refresh is paused so it does not interfere; the page will look at the result in about {n} seconds{est}. Click Refresh progress to look now.", tw:"作業進行中，為避免干擾暫停自動重新整理，預計 {n} 秒後查看結果{est}。想現在看，按「重新整理進度」。"},
  "（页面估计，服务没有给出作业上限）": {en:" (a page estimate; the service gives no limit for the job)", tw:"（頁面估計，服務沒有給出作業上限）"},
  "正在等结果": {en:"Waiting for the result", tw:"正在等結果"},
- "正在等结果：服务已收下这次提交，页面每 10 秒读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。": {en:"Waiting for the result: the service took this submission in. The page reads progress every 10 seconds ({n} reads so far) and this line goes away when the result is in. Do not click again.", tw:"正在等結果：服務已收下這次送出，頁面每 10 秒讀一次進度（已讀 {n} 次），出結果後這行會消失。不要重複按。"},
+ "正在等结果：服务已收下这次提交，页面会定期读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。": {en:"Waiting for the result: the service took this submission in. The page reads progress now and then ({n} reads so far) and this line goes away when the result is in. Do not click again.", tw:"正在等結果：服務已收下這次送出，頁面會定期讀一次進度（已讀 {n} 次），出結果後這行會消失。不要重複按。"},
  "还没有结果": {en:"No result yet", tw:"還沒有結果"},
  "等了 {n} 分钟，结果仍然没有出现：服务还没有给出这次提交的结果，页面不再自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。": {en:"Waited {n} minutes and the result still has not appeared: the service has not given a result for this submission, and the page has stopped reading on its own. Nothing is re-sent. Click Refresh progress to read once more, or come back later.", tw:"等了 {n} 分鐘，結果仍然沒有出現：服務還沒有給出這次送出的結果，頁面不再自動讀取。不會自動重送；按「重新整理進度」再讀一次，或稍後回來看。"},
  "之前选中的论文已经不在候选里了，请重新选一篇。": {en:"The paper you had selected is no longer in the candidates; pick one again.", tw:"之前選中的論文已經不在候選裡了，請重新選一篇。"},
+ "现在可以做：等着，页面每 {n} 秒自动刷新一次（这类作业读得太勤会拖慢后台）；也可以点「刷新进度」。": {en:"What you can do now: wait. The page refreshes every {n} seconds (reading more often would slow the backend for this kind of job); you can also click Refresh progress.", tw:"現在可以做：等著，頁面每 {n} 秒自動重新整理一次（這類作業讀得太勤會拖慢後台）；也可以按「重新整理進度」。"},
+ "现在读取可能打断正在进行的取源/阅读并使其失败，确定吗？": {en:"Reading now may interrupt the source fetch or reading that is running and make it fail. Are you sure?", tw:"現在讀取可能打斷正在進行的取得來源／閱讀並使其失敗，確定嗎？"},
+ "确定读取": {en:"Yes, read now", tw:"確定讀取"},
+ "取消": {en:"Cancel", tw:"取消"},
  "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"},
  "这个课题的检索所有权已经在用了，不需要再恢复。": {en:"Search ownership of this topic is already in use; nothing needs restoring.", tw:"這個課題的檢索所有權已經在使用了，不需要再恢復。"},
  "点「刷新进度」确认当前状态。": {en:"Click Refresh progress to confirm the current state.", tw:"按「重新整理進度」確認目前狀態。"},
@@ -2271,6 +2275,7 @@ function v1GateEvent(event) {
 // (an entry 'name=value' only matches that value, for attributes that also carry write actions).
 // test_wiki_v1_write_inventory.cjs reads this list: a visible control that is neither marked data-v1-write nor listed here fails.
 const V1_NOT_A_WRITE = [
+ 'data-ws-refresh-confirm', // answers the "read now?" question; the read it allows is a GET
  'data-page', 'data-stage', 'data-v1-menu', 'data-v1-goto', 'data-v1-home', 'data-v1-open',
  'data-v1-reload', 'data-v1g-guide', 'data-v1g-open', 'data-v1g-close', 'data-v1g-filter', 'data-v1g-raw',
  'data-v1g-download', 'data-v1-leave', 'data-v1-alert-close', 'data-v1-recover', 'data-v1-later', 'data-wiki-home-open',

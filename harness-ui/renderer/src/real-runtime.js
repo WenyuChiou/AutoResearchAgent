@@ -394,33 +394,67 @@ function realOutcome(value){
 // ---- Long jobs and the backend lock. GET /overview (project_host.py overview) holds the project store lock, projects._lock, for the whole
 // read (10-45 s on the real data). Every other project GET takes the same lock: history (project_intake.py:852), models/actions and
 // models read (project_model.py), stage1/stage2/contract views (project_host.py:505, 608, 920), the project list and read
-// (project_intake.py:159, 807), the source and query reads (project_stage1_source_service.py:1130, project_stage1_queries.py:191).
-// So there is no read that avoids it. A source job's guard, which waits 2 s for that lock, loses to a refresh that started first.
-// While a long job runs, the timer therefore sends nothing; the page waits for the job's own limit and reads once afterwards.
-// Limits the service shows: a source job's grant expires_at (unix s, source service view), a model job's started_at + reservation_seconds
-// (project_model.py _public_job), the query permit's expires_at_unix. None of them? A fixed estimate, and the page says it is one.
+// (project_intake.py:159, 807), the source and query reads (project_stage1_source_service.py:1130, project_stage1_queries.py:191),
+// and the progression read (wiki_project_progression.py:173 intake.read, wiki_project_progression_http.py:22). No read avoids it.
+// What the page does about it is this table, and only this table: when the backend lock is fixed, change the rows.
+//   mode "every": the timer reads /overview at most once per `seconds`, and stops when the overview shows no such job any more.
+//   mode "hold":  nothing is read until the job's own limit (the service's grant expires_at / model started_at + reservation_seconds;
+//                 none given: REAL_LONG_FALLBACK_S, and the page says it is an estimate), then once, then at most once a minute.
+// Several kinds in flight: the strictest row wins (one hold row and nothing is read). The same table decides whether a write that has
+// just started such a job is followed by a read (it is not: realLongDispatch). Ordinary writes (scope, screening) read at once.
+const REAL_LONG_POLICY={
+ // Prepare-query-run. #584 (mainline) counts a bootstrap worker's waits for the intake lock separately, capped at 30 s
+ // (project_stage1_queries.py BOOTSTRAP_LOCK_WAIT_CAP_SECONDS); measured on the real run: about 2 minutes to finish. Includes its dispatch-unobserved.
+ bootstrap:{mode:'every',seconds:30},
+ // Executing the planned query. Real run: about 3 minutes per query until the observation is saved; page reads during that time caused no failure.
+ query:{mode:'every',seconds:30},
+ // Source fetch. The job's guard waits only 2 s for the lock; losing the race poisons source fetching for the whole Host (the backend fix is not merged).
+ source:{mode:'hold'},
+ // Codex reading (analyze-full-paper and other model runs, not plan-search): same lock, same guard exposure as the source fetch; hold.
+ reading:{mode:'hold'}
+};
 const REAL_LONG_ACTIVE=['reserved','intent-recorded','queued','dispatching','running','acquiring','parsing','submitted','in_progress'];
 const REAL_LONG_FALLBACK_S=300,REAL_LONG_RECHECK_S=60;
-let realLongPause=null;
+let realLongPause=null,realLongLocal=null,realLastOverviewAt=0,realReadDue=false;
 function realUnixSeconds(value){return typeof value==='number'&&Number.isFinite(value)?value:typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value)/1000:null;}
-function realLongJob(){
- const s=rt.overview?.stage1,m=rt.overview?.models,keys=[],limits=[];
- const add=(key,limit)=>{keys.push(key);limits.push(realUnixSeconds(limit));};
- for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status))add('source:'+j.key,s.source_execution.grants?.[j.grant_ref]?.expires_at);
- const modelJobs=[...Object.values(m?.jobs||{}),...(m?.active_jobs||[])];
- for(const j of modelJobs)if(j&&j.operation!=='plan-search'&&REAL_LONG_ACTIVE.includes(j.status)&&!keys.includes('model:'+j.key)){const start=realUnixSeconds(j.started_at);add('model:'+j.key,start!==null&&Number.isFinite(j.reservation_seconds)?start+j.reservation_seconds:null);}
+// The long jobs the overview shows: [{kind, key, limit (unix s | null)}]
+function realLongJobs(){
+ const s=rt.overview?.stage1,m=rt.overview?.models,out=[],seen=new Set();
+ for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status))out.push({kind:'source',key:'source:'+j.key,limit:realUnixSeconds(s.source_execution.grants?.[j.grant_ref]?.expires_at)});
+ for(const j of [...Object.values(m?.jobs||{}),...(m?.active_jobs||[])])if(j&&j.operation!=='plan-search'&&REAL_LONG_ACTIVE.includes(j.status)&&!seen.has(j.key)){seen.add(j.key);const start=realUnixSeconds(j.started_at);out.push({kind:'reading',key:'model:'+j.key,limit:start!==null&&Number.isFinite(j.reservation_seconds)?start+j.reservation_seconds:null});}
  const q=s?.query_execution;
- if(q){const jobs=Object.values(q.jobs||{}).filter(j=>REAL_LONG_ACTIVE.includes(j.status));if(jobs.length||REAL_LONG_ACTIVE.includes(q.status)||q.status==='dispatch-unobserved')add('query:'+jobs.map(j=>j.key).join(','),q.expires_at_unix);}
- if(!keys.length)return null;
- return {key:keys.join('|'),until:limits.some(x=>x===null)?null:Math.max(...limits)};
+ if(q){
+  const jobs=Object.values(q.jobs||{}).filter(j=>REAL_LONG_ACTIVE.includes(j.status));
+  const last=(q.query_history?.history||[]).at(-1);
+  if(jobs.length)out.push({kind:'bootstrap',key:'bootstrap:'+jobs.map(j=>j.key).join(','),limit:realUnixSeconds(q.expires_at_unix)});
+  else if(REAL_LONG_ACTIVE.includes(q.status)||q.status==='dispatch-unobserved'||last?.status==='dispatching'||String(s.stage1_status??'').startsWith('query-action-'))out.push({kind:'query',key:'query',limit:realUnixSeconds(q.expires_at_unix)});
+ }
+ return out;
+}
+const realIsHold=kind=>REAL_LONG_POLICY[kind]?.mode==='hold';
+// A source fetch or reading is in flight (shown by the overview, or just dispatched by this page): reading now can break it.
+function realHoldInFlight(){
+ if(realLongLocal&&realIsHold(realLongLocal.kind)&&realLongLocal.ref===rt.ref&&Date.now()<realLongLocal.until)return true;
+ return realLongJobs().some(j=>realIsHold(j.kind));
 }
 // true: do not read /overview on this tick
 function realRefreshPaused(){
- const job=realLongJob(),now=Date.now();
- if(!job){realLongPause=null;return false;}
- if(!realLongPause||realLongPause.key!==job.key){
-  const limit=job.until===null?null:job.until*1000;
-  realLongPause={key:job.key,estimated:limit===null,until:limit===null?now+REAL_LONG_FALLBACK_S*1000:Math.min(limit,now+86400000)};
+ const now=Date.now();
+ if(realLongLocal){
+  if(realLongLocal.ref===rt.ref&&now<realLongLocal.until)return true;
+  realLongLocal=null;realLongPause=null;realReadDue=true;return false; // the limit has passed: this tick reads once, then the overview decides
+ }
+ const jobs=realLongJobs();
+ if(!jobs.length){realLongPause=null;return false;}
+ const hold=jobs.filter(j=>realIsHold(j.kind));
+ if(!hold.length){
+  realLongPause=null;
+  return now-realLastOverviewAt<Math.min(...jobs.map(j=>REAL_LONG_POLICY[j.kind].seconds))*1000;
+ }
+ const key=hold.map(j=>j.key).join('|'),limits=hold.map(j=>j.limit);
+ if(!realLongPause||realLongPause.key!==key){
+  const limit=limits.some(x=>x===null)?null:Math.max(...limits)*1000;
+  realLongPause={key,estimated:limit===null,until:limit===null?now+REAL_LONG_FALLBACK_S*1000:Math.min(limit,now+86400000)};
   realLongPause.seconds=Math.max(0,Math.ceil((realLongPause.until-now)/1000));
   livePaint();
  }
@@ -430,6 +464,45 @@ function realRefreshPaused(){
  return false;
 }
 function realLongPauseNote(){return realLongPause&&Date.now()<realLongPause.until?{seconds:realLongPause.seconds,estimated:realLongPause.estimated}:null;}
+// "every" jobs in flight (the in-flight card says the page reads every N seconds)
+function realEverySeconds(){const rows=realLongJobs().filter(j=>!realIsHold(j.kind));return rows.length?Math.min(...rows.map(j=>REAL_LONG_POLICY[j.kind].seconds)):0;}
+// A write that has just started a long job. The overview the page holds does not show the job yet, and reading it now is what must not happen:
+// the job is noted here from the write's answer plus the overview the page already has. Hold rows: limit = the grant's expires_at (source fetch),
+// the offer's max_seconds (model run), none or past: the estimate. Every rows: the row's interval. Outcomes that count: dispatched, queued, and
+// accepted (a bootstrap or a model run answers bootstrap-queued / running, which realOutcome calls accepted).
+function realLongDispatch(tail,body,answer){
+ if(!liveReal()||!answer||typeof answer!=='object')return false;
+ const s=rt.overview?.stage1,now=Date.now();let kind,limit=null;
+ if(tail==='stage1/sources/execute'){kind='source';limit=realUnixSeconds(s?.source_execution?.grants?.[body?.grant_ref]?.expires_at);}
+ else if(tail==='models/actions'){
+  const o=realModelOffers().find(x=>x.offer_ref===body?.offer_ref);
+  if(!o||o.operation==='plan-search')return false;
+  kind='reading';limit=Number.isFinite(o.max_seconds)&&o.max_seconds>0?now/1000+o.max_seconds:null;
+ }
+ else if(tail==='stage1/query-bootstrap')kind='bootstrap';
+ else if(tail==='stage1/query-execute')kind='query';
+ else return false;
+ if(!['dispatched','queued','accepted'].includes(realOutcome(answer)))return false;
+ if(realIsHold(kind)){
+  const known=limit!==null&&limit*1000>now,until=known?Math.min(limit*1000,now+86400000):now+REAL_LONG_FALLBACK_S*1000;
+  realLongLocal={ref:rt.ref,kind,until};
+  realLongPause={key:'local:'+tail+':'+now,estimated:!known,until,seconds:Math.max(0,Math.ceil((until-now)/1000))};
+ }else{realLongLocal={ref:rt.ref,kind,until:now+REAL_LONG_POLICY[kind].seconds*1000};}
+ return true;
+}
+// The manual "look now" button. While a source fetch or reading is in flight it asks first (the page's own confirm, rt.refreshConfirm).
+function realRefreshByHand(){
+ if(realHoldInFlight()){rt.refreshConfirm=true;livePaint();return;}
+ return liveRefresh(rt.ref,{list:true});
+}
+document.addEventListener('click',async e=>{
+ const choice=e.target.closest('[data-ws-refresh-confirm]');
+ if(!choice)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ const yes=choice.dataset.wsRefreshConfirm==='yes';
+ rt.refreshConfirm=false;
+ if(yes)await liveRefresh(rt.ref,{list:true});else livePaint();
+});
 // ---- Waiting for the result of a write. A write that the service only dispatched or queued (realOutcome) is read again, on the
 // timer, until the overview shows an end or REAL_WAIT_LIMIT_MS has passed; the page says it is waiting, then says it gave up.
 // "End" = nothing is in flight any more and the overview either was seen busy meanwhile or differs from the one read before the write
@@ -464,16 +537,20 @@ function realWaitCheck(){
 function realWaitAfterRefresh(){if(realWait){realWait.act.reads=(realWait.act.reads||1)+1;realWaitCheck();}}
 // What the timer asks: should it read again for a reason of this file?
 function realAutoRefreshWanted(){
+ if(realReadDue){realReadDue=false;return true;} // the pause after a long-job dispatch is over: one read
  if(realWaitCheck())return true;
- if(!realWaitingRows().some(row=>row.status==='dispatch-unobserved')){realDispatchSince=null;return false;}
- if(realDispatchSince===null)realDispatchSince=Date.now();
- return Date.now()-realDispatchSince<=REAL_WAIT_LIMIT_MS;
+ if(realWaitingRows().some(row=>row.status==='dispatch-unobserved')){
+  if(realDispatchSince===null)realDispatchSince=Date.now();
+  return Date.now()-realDispatchSince<=REAL_WAIT_LIMIT_MS;
+ }
+ realDispatchSince=null;
+ return realLongJobs().length>0; // bootstrap / query in flight (the policy table sets how often); a hold row is kept back by realRefreshPaused
 }
 // Every POST passes here once: whether one was sent and how it ended is read from realLastPost, never guessed.
 const realOldRequest=liveRequest;
 liveRequest=async function(path,body,...rest){
  realReqSeq++;
- if(!body)return realOldRequest(path,body,...rest);
+ if(!body){const value=await realOldRequest(path,body,...rest);if(/\/overview$/.test(String(path)))realLastOverviewAt=Date.now();return value;}
  realPostSeq++;
  try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path,value};return value;}
  catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
