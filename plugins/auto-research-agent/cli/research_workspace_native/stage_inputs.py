@@ -4,7 +4,9 @@ Stage1 checkpoint runs on an action-owned ledger copy. Stage2 completion replays
 saved delivery/evaluation evidence. Nothing authorizes native/model execution.
 """
 
+from contextlib import nullcontext
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,7 @@ from stage1_deliverable.common import (
 )
 from stage1_ledger.store import Ledger
 from stage1_ledger.validation import validate_run
+from stage1_retrieval.verification_clock import local_verification
 from stage2_workflow.completion import inspect_completion
 from research_workspace_native.session_api import SessionApiError
 
@@ -135,6 +138,103 @@ def source_digest(files):
                 for name, raw in files.items()
             }
         )
+    )
+
+
+# Streaming ledger fingerprints keep no file bytes, so memory stays flat; these
+# proposed bounds only cap walk and hash time for a growing query ledger.
+TREE_MAX_BYTES, TREE_MAX_FILES = 2 * 1024 * 1024 * 1024, 4096
+TREE_CHUNK_BYTES = 1024 * 1024
+# Headroom one more planned query may add before the next fingerprint. A real
+# 13-query ledger grew about 5.4 MB and 17 files per query (raw/ and captures/
+# both included); the reserve keeps about 12x that in bytes and 15x in files so
+# admission refuses while the post-query fingerprint can still be saved.
+QUERY_LEDGER_RESERVE_BYTES, QUERY_LEDGER_RESERVE_FILES = 64 * 1024 * 1024, 256
+
+
+# Local-verification allowance for one streamed walk (verification_clock):
+# each file counts one unit, plus one unit per VERIFY_BYTES_PER_UNIT bytes. A
+# unit is PER_FILE_SECONDS (5 ms), so 512 KiB per 5 ms is 100 MiB/s, about
+# 1.6-2x below the 0.33-0.44 s measured for a 70 MB copied ledger (warm). At
+# the 2 GiB / 4096-file bounds one walk may exclude about 41 s + 1 s per pass;
+# the meter's 600 s scope cap still bounds the total.
+VERIFY_BYTES_PER_UNIT = 512 * 1024
+# Smaller walks (plan roots, parent ledgers, young query ledgers) hash in well
+# under 0.1 s and are not marked, so they never spend the meter's pass bound
+# (MAX_PASSES = 64): one planned query fingerprints the plan, parent and
+# working ledger several times per admission event.
+VERIFY_MIN_METERED_BYTES = 8 * 1024 * 1024
+
+
+def tree_digest(root, *, metered=True):
+    """Equal to source_digest(snapshot_inputs(ledger_root=root)), streamed."""
+    return tree_usage(root, metered=metered)["sha256"]
+
+
+def query_ledger_has_room(usage):
+    """True when one more planned query fits under every streamed bound."""
+    return (
+        usage["bytes"] + QUERY_LEDGER_RESERVE_BYTES <= TREE_MAX_BYTES
+        and usage["files"] + QUERY_LEDGER_RESERVE_FILES <= TREE_MAX_FILES
+        and usage["entries"] + QUERY_LEDGER_RESERVE_FILES * 4 <= TREE_MAX_FILES * 4
+    )
+
+
+def verification_units(files, total):
+    return files + -(-total // VERIFY_BYTES_PER_UNIT)
+
+
+def tree_usage(root, *, metered=True):
+    """Streamed ledger fingerprint plus the byte/file/entry totals it walked.
+
+    All link, type and bound checks run on the lstat walk first; the hashing
+    is one local verification pass (pure local reads; it only moves business
+    clocks under an active meter and never changes a check). metered=False is
+    for a fingerprint that must not gain a new budget failure point.
+    """
+    source = Path(root)
+    _check(source.is_absolute(), "absolute-input-root-required", 400)
+    source = private_output(source).resolve()
+    _check(source.is_dir(), "input-directory-required", 400)
+    listed, total, entries = [], 0, 0
+    for base, directories, names in os.walk(
+        source, followlinks=False, onerror=_walk_error
+    ):
+        entries += len(directories) + len(names)
+        _check(entries <= TREE_MAX_FILES * 4, "input-entry-bound")
+        directories.sort()
+        for directory in directories:
+            reject_links(Path(base) / directory)  # Before os.walk descends.
+        for filename in sorted(names):
+            path = Path(base) / filename
+            reject_links(path)
+            info = os.lstat(path)
+            _check(
+                stat.S_ISREG(info.st_mode) and info.st_size <= TREE_MAX_BYTES - total,
+                "input-file-bound",
+            )
+            _check(len(listed) < TREE_MAX_FILES, "input-snapshot-bound")
+            total += info.st_size
+            listed.append((path, info.st_size))
+    digests = {}
+    units = verification_units(len(listed), total)
+    marked = metered and total >= VERIFY_MIN_METERED_BYTES
+    with local_verification(units) if marked else nullcontext():
+        for path, expected in listed:
+            digest, size = hashlib.sha256(), 0
+            with path.open("rb") as stream:
+                # Read at most one byte past the stat size to detect growth.
+                while size <= expected:
+                    chunk = stream.read(min(TREE_CHUNK_BYTES, expected - size + 1))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    size += len(chunk)
+            _check(size == expected, "input-file-changed")
+            key = f"stage1/ledger_root/{path.relative_to(source).as_posix()}"
+            digests[key] = {"sha256": digest.hexdigest(), "size": size}
+    return dict(
+        sha256=sha(canonical(digests)), bytes=total, files=len(digests), entries=entries
     )
 
 
