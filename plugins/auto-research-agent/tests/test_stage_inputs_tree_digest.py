@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from research_workspace_native import planned_query_contract as contract
 from research_workspace_native import stage_inputs as mod
 from research_workspace_native.session_api import SessionApiError
 from stage1_deliverable.common import DeliverableError
+from stage1_retrieval import verification_clock
 
 
 class TreeDigestTests(unittest.TestCase):
@@ -107,6 +109,69 @@ class TreeDigestTests(unittest.TestCase):
             self.assertTrue(mod.query_ledger_has_room(usage))
         with patch.object(mod, "TREE_MAX_FILES", room - 1):
             self.assertFalse(mod.query_ledger_has_room(usage))
+
+    def slow_open(self, delay):
+        original = Path.open
+
+        class Slow(io.BytesIO):
+            def read(self, count=-1):
+                time.sleep(delay)
+                return super().read(count)
+
+        def opened(value, *args, **kwargs):
+            if value.is_relative_to(self.root):
+                with original(value, "rb") as stream:
+                    return Slow(stream.read())
+            return original(value, *args, **kwargs)
+
+        return patch.object(Path, "open", autospec=True, side_effect=opened)
+
+    def test_large_walk_is_one_metered_pass_and_moves_business_clock(self):
+        self.populate()
+        usage = mod.tree_usage(self.root)
+        meter = verification_clock.Meter()
+        with (
+            patch.object(mod, "VERIFY_MIN_METERED_BYTES", 0),
+            verification_clock.metering(meter),
+            self.slow_open(0.02),
+        ):
+            self.assertEqual(mod.tree_digest(self.root), usage["sha256"])
+            excluded = verification_clock.excluded()
+        snapshot = meter.snapshot()
+        self.assertEqual(snapshot["passes"], 1)
+        self.assertEqual(
+            snapshot["files"], mod.verification_units(usage["files"], usage["bytes"])
+        )
+        self.assertGreaterEqual(excluded, 0.02 * usage["files"])
+
+    def test_small_unmetered_and_meterless_walks_do_not_mark_passes(self):
+        self.populate()
+        expected = self.snapshot_digest()
+        meter = verification_clock.Meter()
+        with verification_clock.metering(meter):
+            self.assertEqual(mod.tree_digest(self.root), expected)  # Below 8 MiB.
+            with patch.object(mod, "VERIFY_MIN_METERED_BYTES", 0):
+                self.assertEqual(mod.tree_digest(self.root, metered=False), expected)
+        self.assertEqual(meter.snapshot()["passes"], 0)
+        with patch.object(mod, "VERIFY_MIN_METERED_BYTES", 0):
+            self.assertEqual(mod.tree_digest(self.root), expected)  # No meter.
+
+    def test_budget_overrun_raises_only_under_enforcing_meter(self):
+        self.populate()
+        expected = self.snapshot_digest()
+        tight = dict(base_seconds=0, pass_seconds=0, per_file_seconds=0)
+        with (
+            patch.object(mod, "VERIFY_MIN_METERED_BYTES", 0),
+            self.slow_open(0.01),
+        ):
+            with verification_clock.metering(verification_clock.Meter(**tight)):
+                with self.assertRaises(
+                    verification_clock.LocalVerificationBudgetExceeded
+                ):
+                    mod.tree_digest(self.root)
+            relaxed = verification_clock.Meter(enforce=False, **tight)
+            with verification_clock.metering(relaxed):
+                self.assertEqual(mod.tree_digest(self.root), expected)
 
     def test_size_change_during_hash_is_refused(self):
         self.populate()
