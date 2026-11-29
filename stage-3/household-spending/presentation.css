@@ -246,7 +246,7 @@ kbd {
 
 #root .renderings {
     display: block;
-    max-width: 62rem;
+    max-width: 69rem;
     width: 100%;
     overflow-wrap: anywhere;
 }
@@ -273,7 +273,7 @@ kbd {
 
 #root .markdown p,
 #root .markdown ul {
-    max-width: 77ch;
+    max-width: 85ch;
     margin-block: .1rem;
 }
 
