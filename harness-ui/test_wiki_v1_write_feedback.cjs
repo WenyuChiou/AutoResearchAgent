@@ -403,7 +403,14 @@ for (const [name, answer, outcome, say] of SHAPES) {
   await h.settle();
   assert.equal(h.rt.act.outcome, outcome);
   // while the job is in flight the wait is shown; once it has finished the note goes (see batch3)
-  if (outcome === 'dispatched' || outcome === 'queued') h.rt.overview.stage1.stage1_status = 'query-action-dispatching';
+  if (outcome === 'dispatched' || outcome === 'queued') {
+   // the service had not landed it when the page read right after the write: the page is waiting and says so (test_wiki_v1_refresh_after_write.cjs);
+   // the text of the answer itself is what shows once the wait is over and the action is still in flight
+   assert.equal(h.rt.act.waiting, true);
+   assert.match(strip(card(h, 'data-real-action="query-execute"')), /正在等结果/);
+   h.rt.act.waiting = false;
+   h.rt.overview.stage1.stage1_status = 'query-action-dispatching';
+  }
   const text = strip(card(h, 'data-real-action="query-execute"'));
   assert.match(text, say);
   if (outcome !== 'confirmed') assert.doesNotMatch(text, /已保存/, 'only a committed result is called saved');

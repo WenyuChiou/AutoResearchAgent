@@ -3,7 +3,17 @@
 // Capabilities, limits and available action offers still come from the current project.
 const liveReal = () => rt.meta?.kind === 'V7RuntimeConfiguration' || rt.meta?.evidence === 'own-account-live';
 const savedRuntimeRender=render;
-render=function(app){savedRuntimeRender(app);if(liveReal()){liveRestorePanels(app);realRuntimeChrome(app);}};
+render=function(app){const keep=realScrollKeep(app);savedRuntimeRender(app);if(liveReal()){liveRestorePanels(app);realRuntimeChrome(app);}realScrollBack(app,keep);};
+// A repaint replaces the page's DOM, which resets the scroll of the page and of the tables. The positions go back after it.
+const REAL_SCROLL_BOXES='.ws-scroll,.live-table-scroll,.wiki-s1-list';
+function realScrollKeep(app){try{return{y:window.scrollY||0,boxes:Array.from(app.el.querySelectorAll(REAL_SCROLL_BOXES)||[],box=>box.scrollTop||0)};}catch(_){return null;}}
+function realScrollBack(app,keep){
+ if(!keep)return;
+ try{
+  Array.from(app.el.querySelectorAll(REAL_SCROLL_BOXES)||[]).forEach((box,i)=>{if(keep.boxes[i]>0&&box.scrollTop!==keep.boxes[i])box.scrollTop=keep.boxes[i];});
+  if(keep.y>0&&window.scrollY!==keep.y&&typeof window.scrollTo==='function')window.scrollTo(0,keep.y);
+ }catch(_){}
+}
 function realChromeStatus(){
  const p=rt.overview?.project,current=!!p&&p.project_ref===rt.ref,s=current?rt.overview.stage1:null,a=rt.atlas;
  const candidates=current?(s?.ledger?.counts?.works??(s?.ledger===null?0:'Unknown')):'Unknown';
@@ -29,7 +39,9 @@ const savedRefresh=liveRefresh;
 // A write made elsewhere changes it; the service then answers 409 and the page used to stay silent.
 const REAL_STALE_READS=new Set(['stage1-library-ledger-state-stale','stage1-library-projection-stale','stage1-library-input-version-stale']);
 let realRestating=null;
-function realSyncBasis(){if(rt.workflowBasis!==realBasis()){rt.paperDetail=null;rt.sourceOffer=null;rt.readingView=null;rt.coverageIndex=null;rt.workflowBasis=realBasis();}}
+// The record under a selected paper is bound to the ledger hash, so a write makes it stale. The paper stays selected: its work_ref is
+// kept here and the record is read again under the new hash after the next refresh (realRestorePaper).
+function realSyncBasis(){if(rt.workflowBasis!==realBasis()){if(rt.paperDetail?.row?.work_id)rt.paperKeep={ref:rt.ref,work:rt.paperDetail.row.work_id,source:!!rt.sourceOffer};rt.paperDetail=null;rt.sourceOffer=null;rt.readingView=null;rt.coverageIndex=null;rt.workflowBasis=realBasis();}}
 // Re-read only the overview (one request) so the next request carries the current hash.
 function realRestate(ref=rt.ref){
  if(realRestating)return realRestating;
@@ -60,18 +72,49 @@ async function realLoadLibrary(ref){
 }
 liveRefresh=async function(...args){
  await savedRefresh(...args);
+ try{await realRefreshDetails();}finally{realWaitAfterRefresh();}
+};
+async function realRefreshDetails(){
  if(!liveReal())return;
  const ref=rt.ref,epoch=rt.epoch,p=rt.overview?.project,s=rt.overview?.stage1;
  realSyncBasis();
  if(!rt.realPhasePinned&&s?.progress?.next_action?.phase_id){rt.phase=s.progress.next_action.phase_id;livePaint();}
+ // the candidate pages the researcher had opened are read again (a refresh used to cut the list back to its first page)
+ const keepRows=rt.library?.rows?.length||rt.libraryKeepRows||0;rt.libraryKeepRows=keepRows;
  rt.library=null;rt.libraryError=null;
  if(!p||!s?.ledger)return;
  try{
-  const value=await realLoadLibrary(ref);
+  const value=await realLoadLibraryPages(ref,keepRows);
   if(ref!==rt.ref||epoch!==rt.epoch)return;
-  rt.library=value;livePaint();
+  rt.library=value;rt.libraryKeepRows=0;livePaint();
+  await realRestorePaper(ref,epoch);
  }catch(error){if(epoch===rt.epoch){rt.error=error.message;rt.libraryError={code:error.message,afterRetry:error.afterRetry===true};livePaint();}}
-};
+}
+// First page under the current hash, then the following pages until as many rows are back as before (bounded; a failure keeps what was read).
+async function realLoadLibraryPages(ref,target){
+ let value=await realLoadLibrary(ref);
+ if(!value)return value;
+ const p=rt.overview.project,s=rt.overview.stage1;
+ try{
+  for(let n=0;n<50&&value.next_offset!==null&&value.next_offset!==undefined&&value.rows.length<target;n++){
+   const page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${value.next_offset}/${value.projection_sha256}`));
+   if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==value.projection_sha256||page.offset!==value.next_offset)break;
+   value={...page,rows:[...value.rows,...page.rows]};
+  }
+ }catch(_){}
+ return value;
+}
+// The paper that was selected before the write is selected again, read under the new record; one that is gone is dropped and the page says so.
+async function realRestorePaper(ref,epoch){
+ const keep=rt.paperKeep;
+ if(!keep||keep.ref!==ref||rt.paperDetail||rt.paperLoading!=null||rt.paperError)return;
+ const row=(rt.library?.rows||[]).find(item=>item.work_id===keep.work);
+ if(!row){rt.paperKeep=null;rt.paperError={code:'paper-selection-gone',afterRetry:false,index:null};livePaint();return;}
+ rt.paperLoading=row.index;livePaint();
+ if(await realFetchPaperRecord(ref,epoch,row.index,true)!==true)return;
+ rt.paperKeep=null;
+ if(keep.source){try{await realRead('stage1/sources/works/'+encodeURIComponent(keep.work),'sourceOffer');}catch(_){}}
+}
 // The paper read was overtaken by a refresh (every 10 s while something runs): its answer is dropped, and the page says so.
 function realPaperSuperseded(index){rt.paperLoading=null;rt.paperError={code:'paper-read-superseded',afterRetry:false,index};livePaint();}
 function realLibrary(){
@@ -111,7 +154,7 @@ livePost = async function(tail,body,ref=rt.ref){
   const id=realActHintTake()||realActId(typeof v1Trigger==='function'?v1Trigger()?.control:null)||'tail='+tail;
   // livePost returns without a word while the page is busy or reading; the click must still be answered on the page.
   if(rt.busy||rt.loading||rt.pending||rt.controlHeld){realActNotSent(id,tail,'locked');return;}
-  const act=realActBegin(id,tail,body),seq=realPostSeq;
+  const act=realActBegin(id,tail,body),seq=realPostSeq,before=realSig();
   await savedPost(tail,body,ref);
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
   const post=realLastPost;
@@ -119,6 +162,7 @@ livePost = async function(tail,body,ref=rt.ref){
   // a restored owner needs no second tick: the confirmation belongs to this one restore
   if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
   realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
+  if(post.ok&&!rt.pending&&rt.act===act&&(act.outcome==='dispatched'||act.outcome==='queued'||(realWaitingRows().length>0&&realSig()!==before)))realWaitStart(act,before);
   livePaint();
 };
 liveHeader = app => {
@@ -245,24 +289,29 @@ liveReason = reason => {
  const messages={'reading-registration-required':['请完成当前文献的阅读审阅登记','Review and register the current saved reading notes'],'plan-required':['等待运行查询规划','Awaiting query planning'],'uncertain-action':['操作结果需检查；原始失败已保留','Inspect the operation outcome; original failure retained'],'unknown-state':['阶段状态未确认，已有记录可在下方查看','Stage state unconfirmed; inspect the saved records below']};
  return liveReal()&&messages[reason]?rl(...messages[reason]):savedReason(reason);
 };
+// Reads one paper's record (a GET). restore=true: the read belongs to a refresh, not to a click, so being overtaken is silent (the next refresh restores again).
+function realPaperLost(index,restore){if(restore){rt.paperLoading=null;livePaint();}else realPaperSuperseded(index);return false;}
+async function realFetchPaperRecord(ref,epoch,index,restore){
+ const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`));};
+ try{
+  let value;
+  try{value=await fetchDetail();}
+  catch(error){
+   // The ledger changed since the page read it: read the state again, reload the list under the new hash, ask once more.
+   if(!REAL_STALE_READS.has(error?.message))throw error;
+   await realRestate(ref);if(ref!==rt.ref)return false;if(epoch!==rt.epoch)return realPaperLost(index,restore);
+   rt.library=await realLoadLibrary(ref);if(ref!==rt.ref)return false;if(epoch!==rt.epoch)return realPaperLost(index,restore);
+   if(!rt.library)throw error;
+   try{value=await fetchDetail();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
+  }
+  if(ref!==rt.ref)return false;if(epoch!==rt.epoch)return realPaperLost(index,restore);if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;rt.paperLoading=null;livePaint();return true;
+ }catch(error){if(ref===rt.ref){rt.error=error.message;rt.paperError={code:error.message,afterRetry:error.afterRetry===true,index};rt.paperLoading=null;rt.paperKeep=null;livePaint();}return false;}
+}
 document.addEventListener('click',async e=>{
   const paperButton=e.target.closest('[data-real-paper]');
   if(paperButton&&liveReal()){
-   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperLoading=index;livePaint();
-   const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`));};
-   try{
-    let value;
-    try{value=await fetchDetail();}
-    catch(error){
-     // The ledger changed since the page read it: read the state again, reload the list under the new hash, ask once more.
-     if(!REAL_STALE_READS.has(error?.message))throw error;
-     await realRestate(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
-     rt.library=await realLoadLibrary(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
-     if(!rt.library)throw error;
-     try{value=await fetchDetail();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
-    }
-    if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;rt.paperLoading=null;livePaint();
-   }catch(error){if(ref===rt.ref){rt.error=error.message;rt.paperError={code:error.message,afterRetry:error.afterRetry===true,index};rt.paperLoading=null;livePaint();}}return;
+   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
+   await realFetchPaperRecord(ref,epoch,index,false);return;
   }
   const outputButton=e.target.closest('[data-real-output]');
   if(outputButton){e.preventDefault();const ref=rt.ref,epoch=rt.epoch,r0=rt.modelHistory.actions[Number(outputButton.dataset.realOutput)],r=r0.result||r0;let text='',offset=0;try{for(let n=0;n<32;n++){const part=await liveRequest(projectPath(ref,`models/outputs/${r.output_ref}/${offset}`));if(ref!==rt.ref||epoch!==rt.epoch)return;if(part.project_ref!==ref||part.output_ref!==r.output_ref||part.output_sha256!==r.output_sha256||part.offset!==offset)throw new Error('model-output-binding-mismatch');text+=part.text;if(part.next_offset===null)break;offset=part.next_offset;}rt.modelOutput={ref,sha:r.output_sha256,text};livePaint();}catch(err){rt.error=err.message;livePaint();}return;}
@@ -381,6 +430,45 @@ function realRefreshPaused(){
  return false;
 }
 function realLongPauseNote(){return realLongPause&&Date.now()<realLongPause.until?{seconds:realLongPause.seconds,estimated:realLongPause.estimated}:null;}
+// ---- Waiting for the result of a write. A write that the service only dispatched or queued (realOutcome) is read again, on the
+// timer, until the overview shows an end or REAL_WAIT_LIMIT_MS has passed; the page says it is waiting, then says it gave up.
+// "End" = nothing is in flight any more and the overview either was seen busy meanwhile or differs from the one read before the write
+// (the service had not landed it when the first read ran: that read shows the old state, which is not an end). Reads only; the write is
+// never repeated. A dispatch-unobserved action with no write behind it (page opened later) is read for the same limit.
+const REAL_WAIT_LIMIT_MS=5*60*1000;
+let realWait=null,realDispatchSince=null;
+function realSig(){
+ const p=rt.overview?.project,s=rt.overview?.stage1;
+ if(!p)return '';
+ const states=value=>Object.values(value?.jobs||{}).map(j=>j&&j.status);
+ return JSON.stringify([p.revision,s?.ledger?.state_sha256??null,s?.stage1_status??null,s?.query_execution?.status??null,states(s?.query_execution),states(s?.source_execution),(s?.query_execution?.query_history?.history||[]).length,(rt.overview?.models?.active_jobs||[]).length,states(rt.overview?.models),s?.progress?.next_action?.reason??null]);
+}
+function realWaitingRows(){return typeof wsInflightRows==='function'?wsInflightRows().filter(row=>row.kind==='active'||row.status==='dispatch-unobserved'):[];}
+function realWaitStart(act,before){
+ realWait={act,ref:rt.ref,before,t0:Date.now(),seenBusy:false};
+ act.waiting=true;act.waitTimedOut=false;act.reads=1;
+ realWaitCheck();
+}
+// true: still waiting (the timer reads again)
+function realWaitCheck(){
+ const w=realWait;
+ if(!w)return false;
+ const end=fields=>{Object.assign(w.act,fields,{waiting:false});realWait=null;livePaint();return false;};
+ if(w.ref!==rt.ref||rt.act!==w.act)return end({});
+ const busy=realWaitingRows().length>0;
+ if(busy)w.seenBusy=true;
+ if(!busy&&(w.seenBusy||realSig()!==w.before))return end({});
+ if(Date.now()-w.t0>REAL_WAIT_LIMIT_MS)return end({waitTimedOut:true,waitMinutes:Math.round(REAL_WAIT_LIMIT_MS/60000)});
+ return true;
+}
+function realWaitAfterRefresh(){if(realWait){realWait.act.reads=(realWait.act.reads||1)+1;realWaitCheck();}}
+// What the timer asks: should it read again for a reason of this file?
+function realAutoRefreshWanted(){
+ if(realWaitCheck())return true;
+ if(!realWaitingRows().some(row=>row.status==='dispatch-unobserved')){realDispatchSince=null;return false;}
+ if(realDispatchSince===null)realDispatchSince=Date.now();
+ return Date.now()-realDispatchSince<=REAL_WAIT_LIMIT_MS;
+}
 // Every POST passes here once: whether one was sent and how it ended is read from realLastPost, never guessed.
 const realOldRequest=liveRequest;
 liveRequest=async function(path,body,...rest){

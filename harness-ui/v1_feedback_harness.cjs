@@ -16,6 +16,7 @@ const sha = char => char.repeat(64);
 
 function build({lang = 'zh'} = {}) {
  const handlers = {};
+ const hooks = {}; // hooks.render: what the page's render does (the real one repaints the whole page)
  // a clock the test moves by hand (Date.now and new Date() follow it)
  const clock = {now: 1_700_000_000_000};
  class FakeDate extends Date { constructor(...args) { super(...(args.length ? args : [clock.now])); } static now() { return clock.now; } }
@@ -66,12 +67,12 @@ function build({lang = 'zh'} = {}) {
   apps: [app], document: documentStub, console: {warn() {}, error() {}, log() {}}, TextEncoder,
   crypto: {randomUUID: () => 'k-' + Math.random().toString(16).slice(2), subtle: require('node:crypto').webcrypto.subtle},
   sessionStorage: {getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)},
-  window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}}, fetch: fetchImpl, Date: FakeDate,
+  window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}, scrollY: 0, scrollTo(x, y) { this.scrollY = y; }}, fetch: fetchImpl, Date: FakeDate,
   setTimeout: (fn, ms) => { const t = {fn, ms, done: false}; timers.push(t); return t; }, clearTimeout: t => { if (t) t.done = true; },
   esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
   rt: {busy: false, loading: false, pending: null, controlHeld: false, ref: 'p', error: '', epoch: 0, list: [], overview: null, atlas: null, history: null, native: null, modelHistory: null, meta: {kind: 'V7RuntimeConfiguration'}, selected: null, mode: 3},
   translated: (appArg, triple) => ({zh: triple[0], en: triple[1], tw: triple[2]})[appArg.lang] ?? triple[0],
-  render() {}, liveControls: () => '', liveAssistant: () => '', liveHeader: () => '', liveResults: () => '', liveModelOutputs: () => '', otherPage: () => '', liveReason: () => '',
+  render(...args) { hooks.render?.(...args); }, liveControls: () => '', liveAssistant: () => '', liveHeader: () => '', liveResults: () => '', liveModelOutputs: () => '', otherPage: () => '', liveReason: () => '',
   liveFeedback: () => '', liveReceiptBound: async () => false, liveHomeProject: () => 'p', liveRememberProject() {}, liveProjectRoute() {}, liveSelectProject: async () => {}, liveEmptyLibrary: () => false,
   liveRestorePanels() {}, realRuntimeChrome() {}, realServiceLabels: () => ({model: ''}), liveRecover: async () => {}, liveDisabled: () => '',
   wikiHomeProjectOpened: undefined, v1WriteGuardNotes: [], rows: () => []});
@@ -114,7 +115,7 @@ function build({lang = 'zh'} = {}) {
   const event = {type: 'click', target, preventDefault() {}, stopImmediatePropagation() { stopped = true; }, composedPath: () => [target]};
   for (const fn of handlers.click || []) { if (stopped) break; await fn(event); }
  };
- return {context, run, server, fetchLog, timers, clock, handlers, control, click, app, documentStub, rt: context.rt, sha,
+ return {context, run, server, fetchLog, timers, clock, hooks, handlers, control, click, app, documentStub, rt: context.rt, sha,
   settle: async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); },
   fireTimers: () => { for (const t of timers.splice(0)) if (!t.done) t.fn(); }};
 }

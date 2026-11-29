@@ -128,6 +128,8 @@ function wsActDone(a) {
 }
 function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
+ if (a.state === 'done' && a.waiting) return `${wsTag('run', v1t('正在等结果'))} ${esc(v1t('正在等结果：服务已收下这次提交，页面每 10 秒读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。', {n: a.reads || 1}))}`;
+ if (a.state === 'done' && a.waitTimedOut) return `${wsTag('block', v1t('还没有结果'))} ${esc(v1t('等了 {n} 分钟，结果仍然没有出现：服务还没有给出这次提交的结果，页面不再自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。', {n: a.waitMinutes || 5}))} ${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}`;
  if (a.state === 'done' && a.outcome === 'queued') return `${wsTag('part', v1t('已排队'))} ${esc(v1t('已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'dispatched') return `${wsTag('run', v1t('已派发'))} ${esc(v1t('已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'unknown') return `${wsTag('block', v1t('结果未知'))} ${esc(v1t('结果未知：服务回应了，但没有确认结果。不会自动重发，先点「刷新进度」或到操作历史核对。'))}`;
@@ -145,14 +147,14 @@ function wsActShown(ids) { const a = rt.act; return !!(a && a.ref === rt.ref && 
 function wsActSlot(attrs, reason) {
  const a = rt.act;
  if (!a || a.ref !== rt.ref || !a.id || a.id !== wsActIdFromAttrs(attrs)) return {html: '', busy: false};
- if ((a.outcome === 'dispatched' || a.outcome === 'queued') && a.state === 'done' && !wsInflight()) return {html: '', busy: false}; // it has finished: the page shows the result, not the wait
+ if ((a.outcome === 'dispatched' || a.outcome === 'queued') && a.state === 'done' && !a.waiting && !a.waitTimedOut && !wsInflight()) return {html: '', busy: false}; // it has finished: the page shows the result, not the wait
  const html = wsActText(a, reason);
  return html ? {html: `<small class="ws-act ws-act-${a.state}" role="${a.state === 'busy' || a.state === 'done' ? 'status' : 'alert'}" data-ws-act="${a.state}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
 }
 // A read that did not give the page what it needs (the paper record, the candidate list) says so where the result would be.
 function wsReadError(err) {
  const code = String(err.code ?? '');
- const [reason, next] = /^stage1-library-.*-stale$/.test(code)
+ const [reason, next] = code === 'paper-selection-gone' ? [v1t('之前选中的论文已经不在候选里了，请重新选一篇。'), ''] : /^stage1-library-.*-stale$/.test(code)
   ? [v1t('页面依据的记录刚变了，页面自动重新读取了一次，仍然对不上。'), v1t('点「刷新进度」，读完后再点这篇论文。')]
   : wsActReasonFor(code) || wsActKind('read');
  return `<div class="live-error ws-err" role="alert" data-ws-read-error>${wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}
@@ -409,9 +411,10 @@ function wsModelExpiry(operation) {
  const offer = realModelOffers().find(o => o.operation === operation && o.expires_at);
  return offer ? wsExpiryLine(offer.expires_at) : '';
 }
-function wsInflight() {
+// every in-flight row the overview carries (wsInflight picks the one to show; the refresh timer and the wait after a write ask for all of them)
+function wsInflightRows() {
  const s = rt.overview?.stage1;
- if (!s || typeof s !== 'object') return null;
+ if (!s || typeof s !== 'object') return [];
  const found = [];
  const add = (kind, step, status, code, since) => found.push({kind, step, status, code, since: since ?? null});
  const status = String(s.stage1_status ?? '');
@@ -431,6 +434,10 @@ function wsInflight() {
  for (const job of wsRowsOf(rt.overview?.models?.active_jobs)) if (job && typeof job === 'object') add('active', job.operation === 'plan-search' ? 'planning' : 'reading', String(job.status ?? 'running'), 'models.active_jobs', wsSince(job));
  const next = s.progress?.next_action;
  if (next?.reason === 'active-action' || next?.reason === 'uncertain-action') add(next.reason === 'active-action' ? 'active' : 'uncertain', ['reading', 'planning'].includes(next.phase_id) ? next.phase_id : 'query', next.reason, 'progress.next_action.reason=' + next.reason);
+ return found;
+}
+function wsInflight() {
+ const found = wsInflightRows();
  if (!found.length) return null;
  const rank = ['bootstrap-expired', 'uncertain', 'owner', 'active'];
  found.sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind));
