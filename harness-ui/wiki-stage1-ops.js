@@ -726,8 +726,8 @@ document.addEventListener('toggle', event => { if (event.target.matches?.('[data
 // Which request produced the last failure: only a submit (non-GET) refused with 4xx is "rejected" (re-review P2).
 let wsLastFailure = null;
 const wsPrevRequest = liveRequest;
-liveRequest = async function (path, body) {
- try { return await wsPrevRequest(path, body); }
+liveRequest = async function (path, body, ...rest) {
+ try { return await wsPrevRequest(path, body, ...rest); }
  catch (error) {
   wsLastFailure = {message:error.message, kind:!body ? 'read' : error.status >= 400 && error.status < 500 ? 'refused' : 'submit'};
   throw error;
