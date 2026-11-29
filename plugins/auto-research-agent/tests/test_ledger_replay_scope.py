@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -152,6 +153,19 @@ class LedgerReplayScopeTests(unittest.TestCase):
             self.stage1_read()
             self.query_read()
         self.assertEqual(replay.calls, 3)
+
+    def test_write_request_replay_is_excluded_from_the_deadline_every_time(self):
+        replay = Replay(during=lambda: time.sleep(0.1))
+        with self.patched(replay), write_request() as meter:
+            self.scoped()
+            first = verification_clock.excluded()
+            self.scoped()
+            second = verification_clock.excluded()
+            passes = meter.snapshot()["passes"]
+        self.assertEqual(replay.calls, 2)  # a write never reuses a replay
+        self.assertGreaterEqual(first, 0.08)
+        self.assertGreaterEqual(second, first + 0.08)
+        self.assertEqual(passes, 2)
 
     def test_read_scope_without_a_meter_never_reuses(self):
         replay = Replay()

@@ -491,22 +491,26 @@ def _replay_evidence(root, verify_runtime):
 def validate_run_scoped(root, *, verify_runtime=True):
     """``validate_run`` that replays one unchanged ledger once per READ request.
 
-    Reuse needs both an active verification meter and the read-only request
-    scope (``runtime_identity.request_scope``, opened only around a GET). Writes
-    and workers therefore always replay in full, including the runtime
-    verification that must run again right before a write. Without both this is
-    exactly ``validate_run``. A cached report is reused only when the ledger's
-    change evidence still equals the evidence taken before and after the replay
-    that produced it, and only valid reports are kept. Callers get a deep copy.
-    The replay is deterministic local computation (no callbacks, subprocess,
-    network or durable write); it is marked as local verification with a budget
-    sized by file count, although its time also grows with the event count.
+    The replay is always marked as local verification when a meter is active
+    (deterministic local computation: no callbacks, subprocess, network or
+    durable write), so it never counts against a request deadline. Its budget
+    is sized by file count, although its time also grows with the event count.
+
+    Reuse additionally needs the read-only request scope
+    (``runtime_identity.request_scope``, opened only around a GET). Writes and
+    workers therefore replay in full every time, including the runtime
+    verification that must run again right before a write. A cached report is
+    reused only when the ledger's change evidence still equals the evidence
+    taken before and after the replay that produced it, and only valid reports
+    are kept. Callers get a deep copy. Computing the key walks and lstat's every
+    file and hashes the manifest and event log: about 3-4 ms for 8-25 files
+    (2.5-8 MB), but 96-116 ms for an 814-file ledger (mostly the lstat calls).
     """
-    store = (
-        verification_clock.scope_store(REPLAY_STORE)
-        if runtime_identity.in_read_scope()
-        else None
-    )
+    if not runtime_identity.in_read_scope():
+        files = sum(len(names) for _, _, names in os.walk(root))
+        with verification_clock.local_verification(files):
+            return validate_run(root, verify_runtime=verify_runtime)
+    store = verification_clock.scope_store(REPLAY_STORE)
     if store is None:
         return validate_run(root, verify_runtime=verify_runtime)
     key, files = _replay_evidence(root, verify_runtime)
