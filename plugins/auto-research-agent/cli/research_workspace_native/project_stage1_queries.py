@@ -6,7 +6,9 @@ service, loading history or reopening SQLite never initializes/probes a runtime.
 
 from copy import deepcopy
 from contextlib import contextmanager
+import contextvars
 import json
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -18,7 +20,13 @@ from stage1_ledger.validation import validate_run
 from stage1_retrieval import verification_clock
 from stage1_retrieval.runner import execute as execute_backend
 from .planned_queries import PlannedQueryService
-from .planned_query_contract import HASH, KEY, require, tree_sha
+from .planned_query_contract import (
+    HASH,
+    KEY,
+    PROBE_TIMEOUT_SECONDS,
+    require,
+    tree_sha,
+)
 from .project_coverage_hint import coverage_requirement_hint
 from .project_intake_contract import BOUND_FIELDS, _fields, _text
 from .project_query_permit import (
@@ -38,15 +46,70 @@ from . import project_query_run as run_adapter
 FIELDS = BOUND_FIELDS | {"offer_ref", "offer_sha256", "confirmed"}
 
 
+# At most this many seconds of a bootstrap worker's waits for the project lock
+# are left out of its business clock. Kept separate from (though equal to) the
+# probe timeout on purpose: it is a grace for queueing behind other requests,
+# not probe time, and changing one must not silently change the other.
+BOOTSTRAP_LOCK_WAIT_CAP_SECONDS = PROBE_TIMEOUT_SECONDS
+
+
+class _LockWait:
+    """Lock-wait seconds of ONE bootstrap job, counted on its worker thread only."""
+
+    def __init__(self):
+        self.owner = threading.get_ident()
+        self.seconds = 0.0
+
+
+_LOCK_WAIT = contextvars.ContextVar("bootstrap_lock_wait", default=None)
+
+
+@contextmanager
+def _waited(lock):
+    """Take ``lock``; on a bootstrap worker thread, record how long the wait took.
+
+    The worker shares the project lock with the request that queued it (which
+    holds it until its intent is saved) and with every read of the project,
+    each of which holds it through its own full runtime verification. That
+    time is other requests' work, not the probe's, so the worker's business
+    clock does not charge it (bounded, see ``_queued``). Only the worker thread
+    that owns the counter adds to it: a helper thread that inherited the
+    context (contextvars.copy_context) never does, so no wait is added twice.
+    Measured with time.time(), the clock of the saved deadline; a forward wall
+    clock step during a wait counts as waiting, within the cap.
+    """
+    waits = _LOCK_WAIT.get()
+    start = time.time()
+    with lock:
+        if waits is not None and waits.owner == threading.get_ident():
+            waits.seconds += max(0.0, time.time() - start)
+        yield
+
+
+def _queued():
+    """Lock-wait seconds this bootstrap job may skip, capped per job."""
+    waits = _LOCK_WAIT.get()
+    if waits is None or waits.owner != threading.get_ident():
+        return 0.0
+    return min(waits.seconds, BOOTSTRAP_LOCK_WAIT_CAP_SECONDS)
+
+
+def _local_files(root):
+    return sum(len(names) for _, _, names in os.walk(root))
+
+
 def _bootstrap_live(deadline_unix, permit):
     """Saved business deadline minus metered local verification; expiry is hard.
 
     ``deadline_unix`` bounds the probe/I-O work (``bootstrap_probe_seconds``);
-    pure local integrity passes inside the worker's meter do not consume it.
-    The permit's ``expires_at_unix`` is compared with the raw clock.
+    pure local integrity passes inside the worker's meter and (up to
+    BOOTSTRAP_LOCK_WAIT_CAP_SECONDS) the worker's waits for the project lock do
+    not consume it. The permit's ``expires_at_unix`` is compared with the raw
+    clock. Worst-case wall time: business limit + lock-wait cap + the
+    verification cap (verification_clock.MAX_SECONDS).
     """
     return (
-        time.time() - verification_clock.excluded() < deadline_unix
+        time.time() - verification_clock.excluded() - _queued() < deadline_unix
         and time.time() < permit["expires_at_unix"]
     )
 
@@ -420,8 +483,9 @@ class ProjectStage1QueryService:
                     request_sha256=request_hash,
                     permit_sha256=state["stage1_query_authorization"]["sha256"],
                     # Business deadline: checked against time.time() minus
-                    # metered local verification (see _bootstrap_live); a
-                    # status read may show it passed while still dispatching.
+                    # metered local verification and the worker's capped
+                    # project-lock waits (see _bootstrap_live); a status read
+                    # may show it passed while still dispatching.
                     deadline_unix=min(
                         permit["expires_at_unix"],
                         time.time() + permit["limits"]["bootstrap_probe_seconds"],
@@ -461,7 +525,7 @@ class ProjectStage1QueryService:
         )
 
     def _save_job(self, principal, ref, key, change, *, run=None):
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             self.intake.db.execute("BEGIN IMMEDIATE")
             try:
                 state = self.intake._load(principal, ref)
@@ -513,7 +577,7 @@ class ProjectStage1QueryService:
                 raise
 
     def _guard(self, credential, ref, authorization, phase, *, expansion=None):
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             principal, state = self._state(credential, ref)
             require(
                 not self.closing
@@ -543,7 +607,7 @@ class ProjectStage1QueryService:
         )
 
         # Finish this verifier with callback-free byte/binding checks too.
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 current.get("stage1_query_authorization") == authorization,
@@ -575,7 +639,7 @@ class ProjectStage1QueryService:
             403,
         )
         # A trusted admission callback can still mutate settings/config; recheck.
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 not self.closing
@@ -589,7 +653,7 @@ class ProjectStage1QueryService:
             self.verify_source, ref, source_item, phase, execute_backend
         )
 
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 not self.closing
@@ -693,14 +757,20 @@ class ProjectStage1QueryService:
     def _bootstrap_worker(self, credential, ref, request_hash):
         # Local integrity passes get their own file-count budget and do not
         # consume the saved probe deadline; see stage1_retrieval.verification_clock.
-        with verification_clock.metering(verification_clock.Meter()):
-            self._bootstrap_attempt(credential, ref, request_hash)
+        # Waits for the project lock are counted separately, per job and on
+        # this thread only (_waited/_queued).
+        token = _LOCK_WAIT.set(_LockWait())
+        try:
+            with verification_clock.metering(verification_clock.Meter()):
+                self._bootstrap_attempt(credential, ref, request_hash)
+        finally:
+            _LOCK_WAIT.reset(token)
 
     def _bootstrap_attempt(self, credential, ref, request_hash):
         entered, service = False, None
         principal = self.intake._principal(credential)
         try:
-            with self.intake._lock:
+            with _waited(self.intake._lock):
                 _, state = self._state(credential, ref)
                 job = deepcopy(state["stage1_query_jobs"][request_hash])
                 authorization = deepcopy(state["stage1_query_authorization"])
@@ -734,12 +804,15 @@ class ProjectStage1QueryService:
                 _bootstrap_live(job["deadline_unix"], permit),
                 "project-query-bootstrap-expired",
             )
+            # brief_binding takes the project lock itself; measure that wait too.
+            with _waited(self.intake._lock):
+                objective = self.intake.brief_binding(ref, require_confirmed=True)[
+                    "brief"
+                ]["original_description"]
             seed = CoverageLedger.create(
                 parent,
                 run_id="project-search-" + request_hash[:24],
-                objective=self.intake.brief_binding(ref, require_confirmed=True)[
-                    "brief"
-                ]["original_description"],
+                objective=objective,
                 research_hub_pin=self.config["pin"],
             )
             self._guard(credential, ref, authorization, "after-bootstrap-probe")
@@ -750,15 +823,21 @@ class ProjectStage1QueryService:
                 citation_backends=["semantic-scholar"],
             )
             seed.open_round()
-            report = validate_run(parent)
+            # Replay and tree hashes are pure local reads (no process, no
+            # network); the copy between them is a local write and stays counted.
+            with verification_clock.local_verification(_local_files(parent)):
+                report = validate_run(parent)
             require(
                 report["valid"] and _bootstrap_live(job["deadline_unix"], permit),
                 "project-query-bootstrap-replay-or-deadline",
             )
-            parent_hash = tree_sha(parent)
+            with verification_clock.local_verification(_local_files(parent)):
+                parent_hash = tree_sha(parent)
             shutil.copytree(parent, working)
+            with verification_clock.local_verification(_local_files(working)):
+                clone_hash = tree_sha(working)
             require(
-                tree_sha(working) == parent_hash,
+                clone_hash == parent_hash,
                 "project-query-bootstrap-clone-differs",
             )
             receipt = dict(
@@ -792,7 +871,7 @@ class ProjectStage1QueryService:
                 manifest_sha256=receipt["ledger_manifest_sha256"],
                 query_owned=True,
             )
-            with self.intake._lock:
+            with _waited(self.intake._lock):
                 self._save_job(
                     principal,
                     ref,

@@ -47,7 +47,7 @@ let rt = makeRt(false), ctx = load(rt);
 assert.equal(ctx.wsLock(), '');
 rt.controlHeld = true; assert.equal(ctx.wsLock(), '有一条回执还没核对，先到操作历史里核对');
 rt.pending = {}; assert.equal(ctx.wsLock(), '上次提交的结果还没确认，先核对');
-rt.busy = true; assert.equal(ctx.wsLock(), '正在保存，请稍等');
+rt.busy = true; assert.equal(ctx.wsLock(), '正在提交，请稍等');
 rt.loading = true; assert.equal(ctx.wsLock(), '正在读取保存记录');
 
 // Scope page, no consent route: the "没带" card with three-step preview and a gray, explained button.
@@ -76,7 +76,7 @@ assert.match(page, /超过 4096 字节/);
 assert.match(buttonOf(page, 'data-ws-confirm="save"'), /还缺：正式文献目标、范围说明（超过 4096 字节）/);
 rt.scopeDraft = {values:filled};
 rt.busy = true;
-assert.match(buttonOf(ctx.wsScopePage({wikiS1:{}}), 'data-ws-confirm="save"'), /正在保存，请稍等/);
+assert.match(buttonOf(ctx.wsScopePage({wikiS1:{}}), 'data-ws-confirm="save"'), /正在提交，请稍等/);
 rt.busy = false; rt.error = 'boom <x>';
 assert.match(ctx.wsScopePage({wikiS1:{}}), /没有保存：boom &lt;x&gt;，表单内容保留/);
 
@@ -282,7 +282,7 @@ assert.doesNotMatch(card, /data-v7-workflow="source-authorize"/);
 assert.doesNotMatch(buttonOf(card, 'data-v7-workflow="reading-authorize"'), /disabled/);
 // Locked while a write is pending.
 rt.busy = true;
-assert.match(buttonOf(ctx.wsPaperProcess('w1'), 'data-v7-workflow="screen"'), /正在保存，请稍等/);
+assert.match(buttonOf(ctx.wsPaperProcess('w1'), 'data-v7-workflow="screen"'), /正在提交，请稍等/);
 rt.busy = false;
 // A record for another paper is never shown for this one.
 rt.paperDetail.row.work_id = 'other';
