@@ -85,16 +85,18 @@ function wikiStage2OwnsView() {
 }
 
 async function wikiStage2Load(state, submit) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
   if (state !== wikiStage2State || state.busy) return;
   const [ref, inputVersion, brief] = state.basis;
   if (JSON.stringify(wikiStage2Basis()) !== JSON.stringify(state.basis)) return;
+  if (submit && typeof v1Precheck === 'function' && v1Precheck(projectPath(ref, "stage2/continuation"), trigger)) return;
   state.busy = true;
   state.selection = null; state.selectionError = "";
   try {
     if (submit && !state.key) state.key = crypto.randomUUID();
     const result = await liveRequest(projectPath(ref, "stage2/continuation"), submit ? {
       key: state.key, input_version: inputVersion, brief_sha256: brief, confirmed: true,
-    } : undefined);
+    } : undefined, trigger);
     if (result.project_ref !== ref || (state.basis[3] !== undefined && result.project_id !== state.basis[3]) || result.input_version !== inputVersion
         || result.brief_sha256 !== brief) throw Error("project-binding-mismatch");
     state.result = result;
@@ -166,7 +168,7 @@ function wikiStage2RequestBody(state) {
       ? label("暂时无法读取回执，请再查一次保存状态", "The receipt could not be read. Check its saved status again.", "暫時無法讀取回執。請再查一次儲存狀態。")
       : label("候选请求状态待核对，原记录仍保留。", "The candidate request status needs checking. Original records are retained.", "候選請求狀態待核對，原紀錄仍保留。"));
   return `<div data-wiki-stage2-request-row><p role="status">${rx(message)}</p><div class="n9-page-actions">
-      ${status === "ready" && mayRequest ? `<button type="button" class="hs-button hs-button-primary" data-wiki-stage2-action="request" ${state.busy ? "disabled" : ""}>${label("请求生成候选", "Request candidates", "請求產生候選")}</button>` : ""}
+      ${status === "ready" && mayRequest ? `<button type="button" class="hs-button hs-button-primary" data-v1-write data-wiki-stage2-action="request" ${state.busy ? "disabled" : ""}>${label("请求生成候选", "Request candidates", "請求產生候選")}</button>` : ""}
       ${state && !pathConflict ? `<button type="button" class="hs-button" data-wiki-stage2-action="read" ${state.busy ? "disabled" : ""}>${label("查看保存状态", "Check saved status", "查看儲存狀態")}</button>` : ""}
     </div></div>`;
 }

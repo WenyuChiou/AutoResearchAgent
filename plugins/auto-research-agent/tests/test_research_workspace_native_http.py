@@ -710,10 +710,12 @@ class SessionHttpTests(unittest.TestCase):
         # Review P1-2: a pass that starts just before the deadline keeps left()
         # constant; the timer must not re-arm in a tight loop.
         def view(credential, ref):
-            # Start the pass 50 ms before this request's own deadline, however
-            # long parsing and authentication took on a busy machine.
+            # Start the pass 200 ms before this request's own deadline (below
+            # the 0.25 s floor, so an unfloored timer would spin), however long
+            # parsing and authentication took. The margin absorbs sleep
+            # overshoot on loaded CI runners (a 50 ms margin flaked on macOS).
             (until,) = [row[0] for row in server._deadlines.values()]
-            time.sleep(max(0.0, until - 0.05 - time.monotonic()))
+            time.sleep(max(0.0, until - 0.2 - time.monotonic()))
             with verification_clock.local_verification(1):
                 time.sleep(1.5)
             return {"status": "read"}
