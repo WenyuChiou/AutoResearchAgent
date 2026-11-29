@@ -25,13 +25,34 @@ REPO = HERE.parent
 POWERSHELL = shutil.which("powershell")
 MARKER = "SECRET-MARKER-9f3a"
 REAL_ITEMS = ("DataDir", "QueryRuntime", "QueryRuntimeSha256", "Codex", "CodexHome", "RunLimits", "Model")
+PROJECTS_ROOT_LIMIT = 60  # doctor.ps1 refuses a data directory whose <DataDir>/projects is longer than this
+
+
+def short_temp_dir(prefix="sw"):
+    """A temporary directory with a short path. doctor.ps1 refuses a projects root over 60 characters (do not relax that),
+    and the GitHub runner's own TEMP (C:/Users/runneradmin/AppData/Local/Temp) is 39 characters before the random name
+    and <dir>/d/projects are added. So make it directly under a drive root; if that is not writable, use the system temp."""
+    drive = os.environ.get("SystemDrive") or os.path.splitdrive(tempfile.gettempdir())[0] or "C:"
+    try:
+        return tempfile.mkdtemp(prefix=prefix, dir=drive + "\\")
+    except OSError:
+        return tempfile.mkdtemp(prefix=prefix)
+
+
+def assert_short_enough(test, root, tail="d\\projects"):
+    """The next too-long path fails here with a reason, not as a dozen doctor failures."""
+    projects = os.path.join(str(root), tail)
+    test.assertLessEqual(len(projects), PROJECTS_ROOT_LIMIT,
+                         "the test data directory %r is %d characters, doctor.ps1 allows %d: make the temporary root shorter "
+                         "(tempdir is %r)" % (projects, len(projects), PROJECTS_ROOT_LIMIT, tempfile.gettempdir()))
 
 
 @unittest.skipUnless(POWERSHELL and os.name == "nt", "needs Windows PowerShell")
 class StartWikiRealTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="sw"))
+        self.tmp = Path(short_temp_dir("sw"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        assert_short_enough(self, self.tmp)
         self.data = self.tmp / "d"
         self.data.mkdir()
         self.mat = self.data / "materials"
@@ -268,8 +289,8 @@ class StartWikiRunningInstanceTests(unittest.TestCase):
                 time.sleep(0.5)
         else:
             self.fail("fake wiki did not answer")
-        ft = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "(Get-Process -Id %d).StartTime.ToFileTimeUtc()" % proc.pid],
-                            capture_output=True, text=True).stdout.strip()
+        ft = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "[System.Diagnostics.Process]::GetProcessById(%d).StartTime.ToFileTimeUtc()" % proc.pid],
+                            capture_output=True, text=True, env=getattr(self, "ENV", None)).stdout.strip()
         launcher = Path(data) / "launcher"
         launcher.mkdir(exist_ok=True)
         (launcher / "wiki.json").write_text(json.dumps({"pid": proc.pid, "process_started_filetime": int(ft), "port": port,
