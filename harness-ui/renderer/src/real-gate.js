@@ -55,9 +55,12 @@ const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.u
 // limit (realReadWindowUntil).
 let realReadDepth=0,realReadWindowUntil=0,realConfirmUntil=0;
 function realGateBlocked(now=Date.now()){return realReadDepth===0&&realHoldActive(now)&&now>=realReadWindowUntil&&now>=realConfirmUntil;}
-// A read the researcher asked for says so explicitly: fetch(url, {v1User: true}) (liveRequest(path, body, trigger, {user: true}),
-// liveRefresh(ref, {user: true})). Only such a read opens the confirm box when the gate holds it. Every other read (page load, timer,
+// A read the researcher asked for says so explicitly: realAsUser(() => liveRequest(path)) for a single read (the flag is set while the
+// call runs; liveRequest reaches fetch synchronously, so the gate sees it), liveRefresh(ref, {user: true}) for a refresh. Only such a read
+// opens the confirm box when the gate holds it. Every other read (page load, timer,
 // background record reads) only puts 「已暂停自动读取」 in the hold bar (rt.autoReadHeld): no dialog pops up.
+let realUserRead=0;
+function realAsUser(run){realUserRead++;try{return run();}finally{realUserRead--;}}
 function realGateHeld(kind,user){
  if(kind!=='read')return;
  if(user===true){if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}}
@@ -68,7 +71,7 @@ if(realNativeFetch)fetch=function(url,init){
  const kind=realGateKind(url,init&&init.method);
  if(kind&&realGateBlocked()){
   const error=new Error(kind==='read'?'read-held-by-long-job':'write-held-by-long-job');error.v1Held=true;
-  const user=!!(init&&init.v1User===true);
+  const user=realUserRead>0;
   queueMicrotask(()=>{try{realGateHeld(kind,user);}catch(_){}});
   return Promise.reject(error);
  }

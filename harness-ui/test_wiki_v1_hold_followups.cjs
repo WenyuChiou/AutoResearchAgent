@@ -38,7 +38,13 @@ test('R2-P2-1: F5 with a valid hold record and no meta yet: the page becomes liv
  const bar = h.context.realHoldBar();
  assert.match(bar, /data-ws-boot-held/);
  assert.match(strip(bar), /有取源\/阅读在进行，已暂停读取，预计 \d+ 秒后恢复/);
- assert.match(bar, /<button type="button" class="hs-button" data-live-action="refresh">现在查看<\/button>/);
+ assert.match(bar, /<button type="button" class="hs-button " data-v1-write data-live-action="refresh" >现在查看<\/button>/);
+ // greying the writes during the hold leaves the look-now / refresh buttons usable (they only ask)
+ const look = {disabled: false, dataset: {}, matches: s => s === '[data-live-action="refresh"]'}, other = {disabled: false, dataset: {}, matches: () => false};
+ h.app.el = {querySelector: () => null, querySelectorAll: s => s === '[data-v1-write]' ? [look, other] : []};
+ h.context.realGrayWrites(h.app);
+ assert.equal(look.disabled, false, 'look now stays clickable');
+ assert.equal(other.disabled, true);
  assert.match(bar, /data-ws-hold-until="\d+"/, 'the seconds count down');
  h.app.lang = 'en';
  assert.match(strip(h.context.realHoldBar()), /A source fetch or reading is running; reading is paused and resumes in about \d+ seconds Look now/);
@@ -135,9 +141,9 @@ test('P3: liveRefresh(ref, {user: true}) asks, a plain liveRefresh only notes; t
  assert.equal(h.rt.refreshConfirm, true, 'a refresh the researcher asked for asks');
  const g = build();
  holdRecord(g);
- await assert.rejects(g.run('fetch("/api/projects/p/history", {v1User: true})'), /read-held-by-long-job/); await g.settle();
- assert.equal(g.rt.refreshConfirm, true, 'fetch(url, {v1User: true}) asks');
+ await assert.rejects(g.run('realAsUser(() => fetch("/api/projects/p/history"))'), /read-held-by-long-job/); await g.settle();
+ assert.equal(g.rt.refreshConfirm, true, 'a read made inside realAsUser asks');
  assert.doesNotMatch(read('renderer/src/real-gate.js'), /REAL_USER_INTENT_MS|realUserIntentUntil/);
  for (const [file, needle] of [['wiki-home.js', "await liveRefresh(ref, {user:true});"], ['wiki-home.js', "liveRefresh(null, {list:true, user:true})"],
-  ['renderer/src/runtime.js', "liveSelectProject(e.target.value,null,{user:true})"], ['renderer/src/real-runtime.js', "{user:!restore}"]]) assert.ok(read(file).includes(needle), file + ': ' + needle);
+  ['renderer/src/runtime.js', "liveSelectProject(e.target.value,null,{user:true})"], ['renderer/src/real-runtime.js', "return restore?get():realAsUser(get);"], ['renderer/src/real-runtime.js', "page=await realAsUser(()=>liveRequest("]]) assert.ok(read(file).includes(needle), file + ': ' + needle);
 });

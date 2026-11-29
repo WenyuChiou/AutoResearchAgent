@@ -321,7 +321,7 @@ liveReason = reason => {
 // Reads one paper's record (a GET). restore=true: the read belongs to a refresh, not to a click, so being overtaken is silent (the next refresh restores again).
 function realPaperLost(index,restore){if(restore){rt.paperLoading=null;livePaint();}else realPaperSuperseded(index);return false;}
 async function realFetchPaperRecord(ref,epoch,index,restore){
- const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`),undefined,undefined,{user:!restore});}; // a click on a paper, unless restore
+ const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;const get=()=>liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`));return restore?get():realAsUser(get);}; // a click on a paper asked for it; a restore did not
  try{
   let value;
   try{value=await fetchDetail();}
@@ -655,6 +655,7 @@ function realGrayWrites(app){
  if(!realHoldActive()||typeof app?.el?.querySelectorAll!=='function')return;
  for(const button of app.el.querySelectorAll('[data-v1-write]')){
   if(typeof button.matches==='function'&&button.matches(REAL_STOP_SELECTOR))continue; // stop and cancel controls stay usable
+  if(typeof button.matches==='function'&&button.matches('[data-live-action="refresh"]'))continue; // look now / refresh: a read that asks first (realRefreshByHand)
   button.disabled=true;
   if(button.dataset)button.dataset.wsHeld='1';
  }
@@ -870,7 +871,7 @@ document.addEventListener('click',async e=>{
   }
   if(action==='library-next'){
    const l=rt.library;if(!l||l.next_offset===null)return;const ref=rt.ref,basis=realBasis();rt.workflowReading=true;
-   try{let page;try{page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`),undefined,undefined,{user:true});}catch(error){if(!REAL_STALE_READS.has(error?.message))throw error;await realRestate(ref);if(ref!==rt.ref)return;rt.library=await realLoadLibrary(ref);rt.libraryError={code:error.message,afterRetry:false,reloaded:true};livePaint();return;}if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
+   try{let page;try{page=await realAsUser(()=>liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`)));}catch(error){if(!REAL_STALE_READS.has(error?.message))throw error;await realRestate(ref);if(ref!==rt.ref)return;rt.library=await realLoadLibrary(ref);rt.libraryError={code:error.message,afterRetry:false,reloaded:true};livePaint();return;}if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
   }
   if(action==='source-preview'&&work)return await realActRun(actId,'stage1/sources/works',()=>read('stage1/sources/works/'+encodeURIComponent(work),'sourceOffer'));
   if(action==='source-preview'||(action==='screen'&&!work)){realActNotSent(actId,'','record-not-current');return;}

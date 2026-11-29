@@ -153,7 +153,7 @@ function realHoldBar(){
  // one: it says what is paused and for how long, and 「现在查看」 asks before it runs the held first read (runtime.js liveBoot).
  if(rt.bootHeld){
   const boot=esc(v1t('有取源/阅读在进行，已暂停读取，预计 {n} 秒后恢复',{n})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
-  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar data-ws-boot-held>${wsTag('run',v1t('正在等结果'))} ${boot} <button type="button" class="hs-button" data-live-action="refresh">${esc(v1t('现在查看'))}</button>${wsRefreshAsk()}${stop}${unknown}</section>`;
+  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar data-ws-boot-held>${wsTag('run',v1t('正在等结果'))} ${boot} ${wsBtn(v1t('现在查看'),'data-live-action="refresh"')}${wsRefreshAsk()}${stop}${unknown}</section>`;
  }
  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar>${wsTag('run',v1t('正在等结果'))} ${text} ${wsRefreshBtn()}${stop}${unknown}${auto}${after}</section>`;
 }
