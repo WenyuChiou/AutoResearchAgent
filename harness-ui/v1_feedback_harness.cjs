@@ -77,7 +77,8 @@ function build({lang = 'zh'} = {}) {
  context.livePaint = () => { context.paints++; };
  const run = code => vm.runInContext(code, context);
  // copy table and language gates, then the request functions as the page defines them
- run(read('wiki-v1-text.js'));
+ // the shared test shim (v1_text_shim.cjs) may already load the copy table into a context that mentions v1t; probe first
+ if (run('typeof v1t') === 'undefined') run(read('wiki-v1-text.js'));
  const runtime = read('renderer/src/runtime.js');
  run('function livePaint(){ paints++; }'); // the real one renders the whole page; a counter is enough here
  run('const projectPath = (ref,tail=\'\') => \'/api/projects/\'+encodeURIComponent(ref)+(tail?\'/\'+tail:\'\');');

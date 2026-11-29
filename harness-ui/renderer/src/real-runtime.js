@@ -346,7 +346,13 @@ liveRequest=async function(path,body,...rest){
  catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
 };
 // The researcher's own words, written on the page. Without them no authorization is sent.
-function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();realActNotSent(realActHintPeek(),'','reason-required');}return words;}
+function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();realActNotSent(realActHintPeek(),'','reason-required');realFocusReason(action);}return words;}
+// The reason box lives in a card that may be folded: open the fold and put the cursor in the box, instead of only reporting the error.
+function realFocusReason(action){
+ const box=document.querySelector(`[data-wsg-reason-words="${action}"]`);if(!box)return;
+ for(let node=box.parentElement;node;node=node.parentElement)if(node.tagName==='DETAILS'&&!node.open)node.open=true;
+ if(typeof box.scrollIntoView==='function')box.scrollIntoView({block:'center'});if(typeof box.focus==='function')box.focus();
+}
 // livePost returns early (no error) while the page is busy; the request was then never sent, so keep the words.
 function realCanSend(){return !(rt.busy||rt.loading||rt.pending||rt.controlHeld);}
 function realReasonDone(action,wasSent){if(wasSent&&!rt.error&&typeof wsgClearReason==='function'){wsgClearReason(action);livePaint();}}

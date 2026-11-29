@@ -73,6 +73,8 @@ const wsActCodes = v1Lazy({
  'credential-required': ['页面没有带访问凭据。', '用启动脚本打印的地址重新打开页面。'],
  'intake-text-required': ['这一项文字不能为空：服务要求每个筛选决定都写一句理由。', '写一句理由（不超过 4096 字节）后再点一次。'],
  'intake-text-too-large': ['这一项文字太长，超过了 4096 字节。', '缩短后再点一次。'],
+ 'input-file-bound': ['账本太大（超过 64 MiB），后台目前不能恢复所有权，需要后台修复。', '这个课题现在没法恢复所有权；需要后台修复，或重开课题。'],
+ 'project-query-owner-offer-differs': ['恢复提议已经变了，这次没有恢复。', '点「刷新进度」读到新的提议后再试。'],
  'saved-view-readonly': ['这是历史归档，不能在这里改。', '回到当前课题再操作。']});
 function wsActReasonFor(code) {
  if (/^coverage-schema/.test(code)) return [v1t('修订没有通过校验。服务给的原文：{raw}。校验每次只报第一个不合格项，改好这一处后可能还会露出下一处。', {raw: code}), v1t('按原文改好，再点一次「校验并保存修订」。')];
@@ -379,6 +381,23 @@ function wsSince(row) {
  for (const key of ['recorded_at', 'started_at', 'created_at', 'dispatched_at', 'updated_at', 'at']) if (row && row[key] != null && row[key] !== '') return row[key];
  return null;
 }
+// Gap 1 (front end): when does the authorization end, and is what is left enough for one call?
+// Fields the service gives: query_execution.expires_at_unix (seconds) and, for model operations, the offer's expires_at (ISO) with max_seconds.
+// Nothing is shown when the field is absent; WS_CALL_SECONDS is the page's estimate of one model call.
+const WS_CALL_SECONDS = 300;
+function wsExpiryLine(at) {
+ const ms = typeof at === 'number' ? at * 1000 : Date.parse(at);
+ if (!Number.isFinite(ms)) return '';
+ const left = Math.floor((ms - Date.now()) / 1000), time = typeof wsgFmtTime === 'function' ? wsgFmtTime(ms / 1000) : new Date(ms).toISOString();
+ if (left <= 0) return `<p class="ws-expiry ws-expiry-low" data-ws-expiry="expired" role="alert">${wsTag('err', v1t('已过期'))} ${esc(v1t('授权已经过期（{time}），要重新授权才能继续。', {time}))}</p>`;
+ const duration = typeof wsgDuration === 'function' ? wsgDuration(left) : left + 's';
+ const low = left < WS_CALL_SECONDS;
+ return `<p class="ws-expiry${low ? ' ws-expiry-low' : ''}" data-ws-expiry="${low ? 'low' : 'ok'}" role="${low ? 'alert' : 'note'}">${esc(v1t('授权到期：{time}，还剩 {left}', {time, left: duration}))}${low ? ` ${wsTag('block', v1t('时间可能不够'))} ${esc(v1t('剩余时间可能不够一次调用跑完（少于 5 分钟）：跑到一半过期，这次调用会作废。建议重新授权后立刻运行。'))}` : ''}</p>`;
+}
+function wsModelExpiry(operation) {
+ const offer = realModelOffers().find(o => o.operation === operation && o.expires_at);
+ return offer ? wsExpiryLine(offer.expires_at) : '';
+}
 function wsInflight() {
  const s = rt.overview?.stage1;
  if (!s || typeof s !== 'object') return null;
@@ -417,8 +436,8 @@ function wsInflightNote() {
  const when = f.since ? v1t('从 {time} 开始', {time: typeof wsgFmtTime === 'function' ? wsgFmtTime(f.since) : String(f.since)}) : v1t('服务没有给出开始时间');
  const can = {
   active: v1t('现在可以做：等着，页面在有动作进行时每 10 秒自动刷新；也可以点「刷新进度」。'),
-  uncertain: v1t('现在可以做：点「刷新进度」。结果没法确认，不会自动重发；仍不行就要恢复所有权（页面还没有这个按钮）或后台处理。'),
-  owner: v1t('现在可以做：这个课题需要恢复所有权。页面还没有这个按钮，需要后台处理。'),
+  uncertain: v1t('现在可以做：点「刷新进度」。结果没法确认，不会自动重发；仍不行就要恢复所有权（有恢复提议时会出现在「查询与来源」里）或后台处理。'),
+  owner: typeof realQueryOwnerOffer === 'function' && realQueryOwnerOffer() ? v1t('现在可以做：到「运行与操作」的「查询与来源」展开「恢复账本所有权」，勾选确认后点「恢复已保存运行」。') : v1t('现在可以做：这个课题需要恢复所有权，但服务没有给出恢复提议（owner_offer），需要后台处理。'),
   'bootstrap-expired': v1t('这一步的结果没法确认，后台目前没有恢复办法，需要重开课题或等后台修复。')}[f.kind];
  const title = f.kind === 'owner' ? v1t('这个课题需要恢复所有权，页面现在读不到检索记录') : v1t('有一条动作还没有结果：{step}（状态：{status}）', {step, status: f.status});
  return `<section class="wiki-s1-card ws-inflight" data-ws-inflight="${f.kind}" role="status">${wsTag(f.kind === 'active' ? 'run' : 'block')} <b>${esc(title)}</b>
@@ -484,7 +503,7 @@ function wsPlanDetail(consent) {
  const reviewable = wsSavedPlan();
  const stepwise = !consent;
  return `${realPlanningFailure()}${wsPlanFailureBox()}
- ${stepwise && !ro ? `<section class="ws-grant" data-ws-grant="plan"><span class="ws-label">${v1t('授权：检索规划')}</span><p><b>${v1t('会做：')}</b>${v1t('让 Codex 规划查询。')}<b>${v1t('不会做：')}</b>${v1t('不检索、不读来源。')}</p>${wsQuota(true)}<p class="wiki-s1-muted" data-wsg-no-reason>${v1t('授权理由：现在的授权接口没有理由这一项，页面不收集。')}</p>
+ ${stepwise && !ro ? `<section class="ws-grant" data-ws-grant="plan"><span class="ws-label">${v1t('授权：检索规划')}</span><p><b>${v1t('会做：')}</b>${v1t('让 Codex 规划查询。')}<b>${v1t('不会做：')}</b>${v1t('不检索、不读来源。')}</p>${wsQuota(true)}${wsModelExpiry('plan-search')}<p class="wiki-s1-muted" data-wsg-no-reason>${v1t('授权理由：现在的授权接口没有理由这一项，页面不收集。')}</p>
  <label class="ws-check"><input type="checkbox" data-ws-check="plan" ${wsLockedChecks('plan') ? 'checked' : ''}> ${v1t('我确认只授权这一次、这一件事')}</label>
  <div class="ws-actions">${wsBtn(v1t('授权一次检索规划'), 'data-real-action="authorize-plan" data-ws-gate="plan"', authorizeWhy)}${wsBtn(v1t('运行 Codex 检索规划'), 'data-real-action="plan"', planWhy, 'hs-button-primary')}</div></section>` : ''}
  <div class="ws-actions">${reviewable ? wsBtn(v1t('审阅已保存规划'), 'data-real-action="review-plan"', common) : ''}</div>
@@ -503,14 +522,26 @@ function wsPlanDraft() {
  const d = rt.planDraft;
  return `<div class="ws-draft"><label>${v1t('规划原文')}<textarea data-real-plan rows="8" maxlength="65536">${esc(d.text || '')}</textarea></label>${wsBtn(v1t('校验并保存修订'), 'data-real-action="compile-plan"', wsLock())}<p class="wiki-s1-muted" data-ws-note-unsupported>${v1t('后台暂不保存修订说明（需要后台）：这个表单不能附带说明，请把修订原因记在别处。')}</p></div>`;
 }
+// Resume the saved ledger owner after a Host restart (gap 8). The service offers it in query_execution.owner_offer (offer_ref, offer_sha256)
+// only when the status is owner-reopen-required; the request is the one the Host's own page sends (projects.js queryAction):
+// POST stage1/query-restore-owner {revision, input_version, brief_sha256, offer_ref, offer_sha256, confirmed:true}.
+// Not in the design draft: kept as small as it can be, folded, and only after a tick.
+function wsOwnerBlock(common) {
+ const state = apps[0]?.wikiS1 || {}, ok = state.wsOwnerOk === true;
+ return `<details class="ws-owner" data-ws-owner ${state.wsOwnerOpen || wsActShown(['real-action=query-restore-owner']) ? 'open' : ''}><summary><b>${v1t('恢复账本所有权（服务重启后需要）')}</b></summary>
+ <p class="wiki-s1-muted">${v1t('只恢复控制权和历史，不执行查询、不调用模型；下一步仍要你单独操作。')}</p>
+ <p class="wiki-s1-muted">${v1t('账本太大时后台目前恢复不了（input-file-bound），那时需要后台修复。')}</p>
+ <label class="ws-check"><input type="checkbox" data-ws-owner-check ${ok ? 'checked' : ''}> ${v1t('我确认：只恢复这个课题已保存账本的所有权，不重发任何检索')}</label>
+ <div class="ws-actions">${wsBtn(v1t('恢复已保存运行'), 'data-real-action="query-restore-owner"', common || (ok ? '' : v1t('请先勾选确认')))}</div></details>`;
+}
 function wsQueryDetail(consent) {
  const s = rt.overview.stage1, q = s.query_execution, lock = wsLock(), ro = wsReadonly();
  const common = ro ? v1t('这是历史归档，不能在这里改') : lock;
  const step = (key, label, prerequisite) => wsBtn(label, `data-real-action="${key}"`, common || (q?.[prerequisite] ? '' : v1t('现在还不能做这一步：{why}', {why: q ? v1t('服务当时没有给出这个操作') : v1t('查询执行还没接通')})));
  const owner = realQueryOwnerOffer();
- const stepwise = consent ? '' : `<section class="ws-grant" data-ws-grant="query"><span class="ws-label">${v1t('授权：查询')}</span><p><b>${v1t('会做：')}</b>${v1t('按已保存的规划执行查询。')}<b>${v1t('不会做：')}</b>${v1t('不调用模型、不读论文全文。')}</p>${wsQuota()}</section>`;
- return `${stepwise}<div class="ws-actions">${consent ? '' : step('query-authorize', v1t('授权已保存查询'), 'authorization_offer')}${consent ? '' : step('query-bootstrap', v1t('准备查询运行'), 'bootstrap_offer')}${consent ? '' : step('query-execute', v1t('执行当前查询'), 'query_offer')}${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}${owner ? wsBtn(v1t('恢复已保存运行'), 'data-real-action="query-restore-owner"', common) : ''}</div>
- ${owner ? `<p class="wiki-s1-muted">${v1t('只恢复控制权和历史，不执行查询、不调用模型；下一步仍要你单独操作。')}</p>` : ''}
+ const stepwise = consent ? '' : `<section class="ws-grant" data-ws-grant="query"><span class="ws-label">${v1t('授权：查询')}</span><p><b>${v1t('会做：')}</b>${v1t('按已保存的规划执行查询。')}<b>${v1t('不会做：')}</b>${v1t('不调用模型、不读论文全文。')}</p>${wsQuota()}${q?.expires_at_unix != null ? wsExpiryLine(q.expires_at_unix) : ''}</section>`;
+ return `${stepwise}<div class="ws-actions">${consent ? '' : step('query-authorize', v1t('授权已保存查询'), 'authorization_offer')}${consent ? '' : step('query-bootstrap', v1t('准备查询运行'), 'bootstrap_offer')}${consent ? '' : step('query-execute', v1t('执行当前查询'), 'query_offer')}${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}</div>
+ ${owner ? wsOwnerBlock(common) : ''}
  ${consent ? `<p class="wiki-s1-muted">${v1t('这一轮由同意书自动往下走，这里只有查看和刷新。')}</p>` : ''}
  <h4>${v1t('查询')}</h4>${wsQueryTable()}<p class="wiki-s1-muted">${v1t('下一个来源仍要用当前服务给出的操作，不会自动提交。')}</p>`;
 }
@@ -641,6 +672,27 @@ wikiS1Results = function (app) {
 // the fields on the new page, whatever the render order is (review P1-1..3, P2-1).
 const wsSharedSelectors = ['data-v7-reading-review', 'data-v7-coverage-form', 'data-real-plan', 'data-v7-screen', 'data-v7-screen-note',
  'data-v7-reading-consent', 'data-v7-claim-text', 'data-v7-claim-relation', 'data-v7-claim-level', 'data-v7-claim-section'];
+// Gap 12: the old operations panel stays in the document, hidden, because other code reads it. Its buttons carried the same
+// data-real-action / data-v7-workflow as the new ones, so a page had two "执行当前查询". The hidden copies are renamed like the
+// forms above and lose any write mark: one control per action, and it is the visible one.
+const wsRetiredNames = ['data-real-action', 'data-v7-workflow', 'data-live-action'];
+function wsRetireOldControls(root) {
+ for (const host of root.querySelectorAll('[hidden]')) {
+  if (host.closest('[data-wiki-s1]') && !host.closest('.lp-operations') && !host.matches('[data-v7-paper-review],[data-v7-reading-review],section.live-files')) continue;
+  for (const node of [host, ...host.querySelectorAll('[data-real-action],[data-v7-workflow],[data-live-action],[data-v1-write]')]) {
+   for (const name of wsRetiredNames) if (node.hasAttribute?.(name)) { node.setAttribute(name + '-retired', node.getAttribute(name)); node.removeAttribute(name); }
+   node.removeAttribute?.('data-v1-write');
+  }
+ }
+}
+// Gap 2: every check box has a name a person (or a script) can read. Almost all sit inside a <label>; one without text gets this.
+function wsNameCheckboxes(root) {
+ for (const input of root.querySelectorAll('input[type="checkbox"]')) {
+  if (input.getAttribute('aria-label') || input.getAttribute('aria-labelledby')) continue;
+  const label = input.closest?.('label'), text = String(label?.textContent || input.parentElement?.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!text) input.setAttribute('aria-label', v1t('勾选确认'));
+ }
+}
 function wsRetireOldForms(root) {
  for (const name of wsSharedSelectors) {
   for (const node of root.querySelectorAll(`[${name}]`)) {
@@ -661,6 +713,8 @@ v7AfterRender = function (app) {
  for (const node of app.el.querySelectorAll('[data-v7-paper-review],[data-v7-reading-review]')) node.hidden = true;
  for (const node of app.el.querySelectorAll('[data-wiki-s1-output] section.live-files')) if (/^已保存的检索候选/.test(node.querySelector('h3')?.textContent || '')) node.hidden = true;
  wsRetireOldForms(app.el);
+ wsRetireOldControls(app.el);
+ wsNameCheckboxes(app.el);
  const slot = app.el.querySelector('[data-ws-expansion-slot]'), expansion = app.el.querySelector('.lp-operations [data-v7-expansion-panel]');
  if (slot && expansion) slot.append(expansion);
  else if (expansion) expansion.hidden = true;
@@ -787,6 +841,16 @@ function wsDetailFor(workId) {
 }
 // Only an explicit false counts: a project without saved settings is not one that refused.
 function wsSourceConsentOff() { return rt.overview?.project?.settings?.consent?.public_source_read === false; }
+// Values of source_status in a candidate row (project_stage1_library.py): not-acquired, saved-import-bytes-recorded,
+// saved-import-intent-recorded, pending, or the outcome of the last source attempt (stage1_ledger/sources.py).
+const wsSourceStatusWords = v1Lazy({'not-acquired': '还没取源', 'saved-import-bytes-recorded': '已保存来源（含原文字节）', 'saved-import-intent-recorded': '已记录导入，原文字节还没保存',
+ pending: '取源进行中，还没有结果', available: '已取到可读来源', rate_limited: '来源网站限流（429），稍后再取', not_found: '来源不存在（404 或 410）',
+ http_error: '来源网站返回了错误', network_error: '网络没连上，没取到', parse_error: '取到了，但解析失败'});
+function wsSourceStatusCell(value) {
+ if (value == null || value === '') return esc(v1t('未提供'));
+ const text = String(value), known = Object.hasOwn(wsSourceStatusWords, text);
+ return `${esc(known ? wsSourceStatusWords[text] : wsPlain(text))}<details class="ws-tech ws-raw"><summary>${v1t('原值')}</summary><code>${esc(text)}</code></details>`;
+}
 function wsLibraryRowFor(workId) { return (rt.library?.rows || []).find(row => row.work_id === workId); }
 function wsSourceState(d) {
  const source = rt.overview?.stage1?.source_execution, jobs = Object.values(source?.jobs || {}).filter(job => job.work_ref === d.row.work_id);
@@ -843,7 +907,7 @@ function wsPaperProcess(workId) {
   ${sourceKind === 'err' ? `<p class="ws-amber">${esc(sourceNote)}</p>` : ''}</details>
  <div class="ws-step"><h5>${v1t('Codex 阅读')} <span class="ws-tag ws-idle">${rt.readingView && realCurrent(rt.readingView) ? v1t('已有阅读') : v1t('还没有阅读')}</span></h5>
   <p>${v1t('阅读条件：{n}', {n: esc(d.reading_offer?.available ? v1t('已有可读来源') : (d.reading_offer?.blocked_reason ? wsPlain(d.reading_offer.blocked_reason) : v1t('要先获取到可读来源')))})}</p>${d.reading_offer?.available ? '' : wsRaw(d.reading_offer?.blocked_reason)}
-  <section class="ws-grant"><span class="ws-label">${v1t('授权：Codex 阅读')}</span><p>${v1t('只读取这份已保存来源；这段说明保存到授权记录，')}<b>${v1t('不会改 Harness 的阅读提示词')}</b>${v1t('。')}</p>
+  <section class="ws-grant"><span class="ws-label">${v1t('授权：Codex 阅读')}</span><p>${v1t('只读取这份已保存来源；这段说明保存到授权记录，')}<b>${v1t('不会改 Harness 的阅读提示词')}</b>${v1t('。')}</p>${wsModelExpiry('read-paper')}
   <label>${v1t('本次阅读授权说明')}<textarea data-v7-reading-consent rows="2" maxlength="4096" placeholder="${v1t('确认本次只读取这份已保存来源；此说明保存到授权记录。')}"></textarea></label>
   ${wsBtn(v1t('授权一次 Codex 阅读'), 'data-v7-workflow="reading-authorize"', lock || (consentOff ? v1t('这个课题没有同意读取公开来源，读不到来源，所以不能读全文') : realReadingOffer(d) ? '' : v1t('阅读还没有可用的来源或额度')))}
   ${reading.map(o => wsBtn(v1t('运行已授权 Codex 阅读'), `data-v7-workflow="reading-execute" data-v7-index="${offers.indexOf(o)}"`, lock)).join('')}
@@ -859,7 +923,7 @@ function wsCandidatePanel() {
  const selected = current && realCurrent(current) ? current.row?.work_id : null;
  return `<div class="wiki-s1-columns"><section class="wiki-s1-card"><h2>${v1t('已保存的检索候选 · {n}', {n: esc(library.total)})}</h2>
  <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>${rt.libraryError?.reloaded ? `<p class="wiki-s1-muted" role="status">${v1t('候选列表依据的记录变了，已重新读取第一页。想看更多，请再点「读取更多候选」。')}</p>` : ''}
- <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${esc(wsPlain(row.source_status))}${wsRaw(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
+ <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
  ${library.next_offset !== null && library.next_offset !== undefined ? wsBtn(v1t('读取更多候选'), 'data-v7-workflow="library-next"', wsLock()) : ''}</section>
  <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
 }
@@ -942,6 +1006,8 @@ document.addEventListener('click', event => {
  if (!id) return;
  realActNotSent(id, '', wsLock() ? 'locked' : 'blocked', wrap.querySelector('.ws-why')?.textContent || '');
 }, true);
+document.addEventListener('toggle', event => { if (event.target.matches?.('[data-ws-owner]') && event.target.isConnected && apps[0]?.wikiS1) apps[0].wikiS1.wsOwnerOpen = event.target.open; }, true);
+document.addEventListener('change', event => { if (event.target.matches?.('[data-ws-owner-check]') && wsOpsActive(apps[0]) && apps[0].wikiS1) { apps[0].wikiS1.wsOwnerOk = event.target.checked; livePaint(); } });
 document.addEventListener('toggle', event => { if (event.target.matches?.('[data-ws-adv]') && event.target.isConnected) rt.wsAdvOpen = event.target.open; }, true);
 
 // Which request produced the last failure: only a submit (non-GET) refused with 4xx is "rejected" (re-review P2).

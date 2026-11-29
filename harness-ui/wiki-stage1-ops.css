@@ -108,3 +108,6 @@ p.ws-run { background:none; padding:0; }
 .ws-consent-lines .ws-consent-on { background:#e4f0ed; }
 .ws-consent-readback p, .ws-inflight p { margin:6px 0; }
 .ws-inflight { border-left:4px solid #8a5a12; }
+.ws-owner { margin-top:12px; border:1px solid #c4d1cd; border-radius:6px; padding:8px 12px; }
+.ws-expiry { margin:8px 0; font-size:14px; }
+.ws-expiry-low { background:#f8efdf; border-left:4px solid #8a5a12; padding:6px 10px; font-weight:600; }
