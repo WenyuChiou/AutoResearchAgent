@@ -7,54 +7,50 @@ import unittest
 from unittest.mock import patch
 
 from test_retrieval_execution import runtime, synthetic_audit
-from test_stage1_ledger import rewrite_for_tamper_test
-from stage1_ledger.journal import LedgerError
+from test_stage1_ledger import SYNTHETIC, rewrite_for_tamper_test
+from stage1_ledger.journal import canonical
 from stage1_ledger.store import Ledger
 from stage1_ledger.validation import validate_run
 from stage1_retrieval.audit import read_audit
 from stage1_retrieval.runner import execute
-from stage1_retrieval.totals import OFFLINE_SOURCE, provider_total
-
-
-def offline(count):
-    return dict(status="reported", count=count, source=OFFLINE_SOURCE)
+from stage1_retrieval.totals import provider_total
 
 
 class ProviderTotalFactTests(unittest.TestCase):
-    """Step 1: the fact is recorded and replay-checked; no gate decision."""
+    """The fact is recorded and replay-checked; no gate decision here."""
 
-    def audit_files(self, mode, backend="openalex"):
+    def total(self, mode, backend="openalex", operation="search"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "audit"
             synthetic_audit(root, backend, mode, ["search"])
-            return read_audit(root)["files"]
+            return provider_total(
+                read_audit(root)["files"], backend=backend, operation=operation
+            )
 
     def test_openalex_total_is_read_and_everything_else_is_explicit_unknown(self):
         self.assertEqual(
-            provider_total(
-                self.audit_files("total-truncated"),
-                backend="openalex",
-                operation="search",
-            ),
+            self.total("total-truncated"),
             dict(status="reported", count=7, source="openalex:meta.count"),
         )
         self.assertEqual(
-            provider_total(
-                self.audit_files("rows"), backend="openalex", operation="search"
-            ),
+            self.total("rows"),
             dict(status="unknown", reason="provider-total-not-readable"),
         )
-        self.assertEqual(
-            provider_total(
-                self.audit_files("total-truncated", "crossref"),
-                backend="crossref",
-                operation="search",
-            )["status"],
-            "unknown",
-        )
+        self.assertEqual(self.total("total-truncated", "crossref")["status"], "unknown")
         self.assertEqual(
             provider_total({}, backend="openalex", operation="references")["reason"],
             "operation-has-no-total-contract",
+        )
+
+    def test_inconsistent_or_sampled_total_is_unknown_not_complete(self):
+        # meta.count=0 with one returned row is a data anomaly, never "complete".
+        self.assertEqual(
+            self.total("total-inconsistent"),
+            dict(status="unknown", reason="provider-total-inconsistent"),
+        )
+        self.assertEqual(
+            self.total("total-sampled"),
+            dict(status="unknown", reason="provider-request-not-plain-search"),
         )
 
 
@@ -111,29 +107,51 @@ class ExecutedTotalTests(unittest.TestCase):
         rewrite_for_tamper_test(ledger, legacy)
         self.assertTrue(validate_run(ledger.root)["valid"])
 
-    def test_executed_runs_cannot_assert_a_total(self):
+    def test_offline_ledger_cannot_state_a_total(self):
         ledger = Ledger.create(
-            self.root / "run",
+            self.root / "offline",
             run_id="synthetic",
             objective="Synthetic query",
-            research_hub_pin=runtime(self.root, "rows"),
+            clock=lambda: "2026-09-20T00:00:00Z",
         )
         query = ledger.start("search", dict(query="synthetic query", limit=3))
         attempt = ledger.start(
             "backend", {"variant": "base"}, backend="openalex", parent_id=query
         )
-        raw = ledger.save_bytes(b"[]", producer=attempt)
-        with self.assertRaisesRegex(LedgerError, "provider-total-is-derived"):
+        raw = ledger.save_bytes(canonical([SYNTHETIC]), producer=attempt)
+        with self.assertRaises(TypeError):
             ledger.finish(
                 attempt,
-                outcome="success_empty",
+                outcome="success_nonempty",
                 http_status=200,
                 exit_code=0,
                 stdout=raw,
                 stderr=raw,
                 records=raw,
-                provider_total=offline(0),
+                provider_total=dict(status="reported", count=1, source="x"),
             )
+        ledger.finish(
+            attempt,
+            outcome="success_nonempty",
+            http_status=200,
+            exit_code=0,
+            stdout=raw,
+            stderr=raw,
+            records=raw,
+        )
+        self.assertTrue(validate_run(ledger.root)["valid"])
+
+        def assert_total(rows):
+            next(
+                r["payload"] for r in rows if r["payload"]["kind"] == "ActionFinished"
+            )["provider_total"] = dict(
+                status="reported", count=1, source="openalex:meta.count"
+            )
+
+        rewrite_for_tamper_test(ledger, assert_total)
+        report = validate_run(ledger.root)
+        self.assertFalse(report["valid"])
+        self.assertIn("provider-total-without-execution", " ".join(report["errors"]))
 
 
 if __name__ == "__main__":

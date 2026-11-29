@@ -33,7 +33,12 @@ from stage1_export.bundle import (
 def synthetic_audit(root, backend, mode, argv):
     root.mkdir()
     (root / "artifacts").mkdir()
-    totals = {"total-complete": 1, "total-truncated": 7}
+    totals = {
+        "total-complete": 1,
+        "total-truncated": 7,
+        "total-inconsistent": 0,
+        "total-sampled": 1,
+    }
     rows = [SYNTHETIC] if mode in {"rows", "partial", *totals} else []
     status = 429 if mode in {"limited", "partial"} else 410 if mode == "gone" else 200
     outcome = (
@@ -76,7 +81,11 @@ def synthetic_audit(root, backend, mode, argv):
             operation=op,
             backend=backend if i != 1 else None,
             timestamp="2026-01-01T00:00:00Z",
-            parameters={"argv": argv} if i == 1 else {},
+            parameters={"argv": argv}
+            if i == 1
+            else {"params": {"sample": 1}}
+            if op == "http" and mode == "total-sampled"
+            else {},
             outcome=result,
             error_code=None,
             http_status=http,
@@ -161,9 +170,15 @@ def runtime(root, mode="rows"):
         + "\n"
         + "argv=sys.argv[1:]\n"
         + "backend=argv[argv.index('--backend')+1] if '--backend' in argv else 'doi.org' if '--doi' in argv else 'semantic-scholar'\n"
-        + "synthetic_audit(Path(argv[argv.index('--audit-output')+1]), backend, "
+        # A test may choose the next invocation's mode through this file.
+        + "_mode=Path("
+        + repr(str(root / "mode.txt"))
+        + ")\n"
+        + "mode=_mode.read_text() if _mode.exists() else "
         + repr(mode)
-        + ", argv)\nprint('[]')\n",
+        + "\n"
+        + "synthetic_audit(Path(argv[argv.index('--audit-output')+1]), backend, "
+        + "mode, argv)\nprint('[]')\n",
         encoding="utf-8",
     )
     config = root / "config.json"
