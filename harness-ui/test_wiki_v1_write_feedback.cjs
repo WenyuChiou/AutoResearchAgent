@@ -402,6 +402,8 @@ for (const [name, answer, outcome, say] of SHAPES) {
   await h.click(button(h, {'data-real-action': 'query-execute'}));
   await h.settle();
   assert.equal(h.rt.act.outcome, outcome);
+  // while the job is in flight the wait is shown; once it has finished the note goes (see batch3)
+  if (outcome === 'dispatched' || outcome === 'queued') h.rt.overview.stage1.stage1_status = 'query-action-dispatching';
   const text = strip(card(h, 'data-real-action="query-execute"'));
   assert.match(text, say);
   if (outcome !== 'confirmed') assert.doesNotMatch(text, /已保存/, 'only a committed result is called saved');

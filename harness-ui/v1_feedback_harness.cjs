@@ -92,6 +92,7 @@ function build({lang = 'zh'} = {}) {
  run(slice(ops, 'function wsTag(', 'function wsReadonly('));
  run(slice(ops, '// The four fixed reasons from DESIGN 8.0', 'const wsArchiveText'));
  run('const wsScreenNames = v1Lazy({include:\'纳入\', exclude:\'排除\', pending:\'待定\', \'not-screened\':\'未筛选\'}); function wsLibraryRowFor(workId) { return (rt.library?.rows || []).find(row => row.work_id === workId); }');
+ run(slice(ops, 'const WS_ACTIVE', 'function wsInflightNote()'));
  run('const wsReadonly = () => false;');
  // dispatch a click through the page's own document handlers, in registration order, honouring stopImmediatePropagation
  const attrsOf = control => control.attrs;
