@@ -92,6 +92,7 @@ async function liveControlObserve(record,a){
  return true; // The original rt.pending and its storage key are deliberately untouched.
 }
 async function liveRetirementStart(jobRef,userInput,confirmed){
+ const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  if(rt.busy||rt.loading||rt.controlHeld||rt.controlIntent||confirmed!==true||typeof userInput!=='string'||
   !userInput.trim()||new TextEncoder().encode(userInput).length>4096)return false;
  const target=liveRetirementTarget(jobRef);if(!target)return false;
@@ -106,11 +107,12 @@ async function liveRetirementStart(jobRef,userInput,confirmed){
    rt.epoch!==epoch||rt.loading||rt.controlHeld||rt.controlIntent||
    JSON.stringify(liveRetirementTarget(jobRef))!==JSON.stringify(target))return false;
   const {ref,...body}=target;
+  if(typeof v1Precheck==='function'&&v1Precheck(projectPath(ref,'models/retire'),trigger))return false; // refused before the intent is stored
   record={kind:'V7RetirementControlIntent.v1',state:'pending',intent:{ref,path:projectPath(ref,'models/retire'),
    body:{...body,key:crypto.randomUUID(),confirmed:true,user_input:userInput}},
    original_request:original?{ref:original.ref,key:original.body.key,request_sha256:target.job_request_sha256}:null};
   rt.controlIntent=record;rt.controlHeld=true;liveControlStore(record);
-  const result=await liveRequest(record.intent.path,record.intent.body);
+  const result=await liveRequest(record.intent.path,record.intent.body,trigger);
   const observed=await liveControlObserve(record,result);
   if(!observed&&rt.controlIntent===record)rt.controlError='retirement-control-outcome-unconfirmed';
   return observed;
