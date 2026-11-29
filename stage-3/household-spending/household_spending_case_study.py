@@ -282,7 +282,7 @@ def main() -> None:
     text("## 04 · Discussion")
     text("### National Spending in 2030")
     text("- The fixed age mix keeps **2025 age shares**. Spending can still grow as prices and income change.")
-    text(with_note('<strong>Age composition accounts for most of the gap</strong>. Feedback adds <strong>0.23 to 0.40 percentage points</strong> across the three cases in the two-run medians.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
+    text(with_note('At <strong>+10 points</strong>, the narrower gap in gallons offsets <strong>&dollar;7.4</strong> of the <strong>&dollar;194.5</strong> price effect per household. The remaining <strong>&dollar;187.1</strong> is <strong>0.28 percentage points</strong> of reference spending.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
     text("- Read the results as **differences between scenarios**. The LLM underestimates U.S. spending in 2025, and our shifts in age shares are larger than the published projection. [Harvard JCHS projections, Table A-1](https://www.jchs.harvard.edu/sites/default/files/research/files/harvard_jchs_household_projections_mccue_2024.pdf)")
 
     text("## 05 · Conclusion")

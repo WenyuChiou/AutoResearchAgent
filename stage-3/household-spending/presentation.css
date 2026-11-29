@@ -7,7 +7,7 @@
     --accent: #12605b;
     --rule: #d8e4e9;
     --active: #e7f3ef;
-    --report-width: 72rem;
+    --report-width: 86rem;
     --page-gutter: clamp(.65rem, 3vw, 2rem);
     --text-future: .21;
     --figure-future: .14;
@@ -246,7 +246,6 @@ kbd {
 
 #root .renderings {
     display: block;
-    max-width: 69rem;
     width: 100%;
     overflow-wrap: anywhere;
 }
