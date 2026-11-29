@@ -34,6 +34,13 @@ def table(headers, rows):
     )
 
 
+def round_complete_cell(row, accepted_rounds):
+    """A round that passed through accepted truncation is not called complete."""
+    if row["complete"] and row["round_number"] in accepted_rounds:
+        return "passed only with accepted truncation; not complete"
+    return row["complete"]
+
+
 def render(manifest, events, read_ref):
     checkpoints = [i for i, p in enumerate(events) if p["kind"] == "Checkpoint"]
     checkpoint = events[checkpoints[-1]] if checkpoints else None
@@ -139,12 +146,16 @@ def render(manifest, events, read_ref):
         rows,
     )
     text += "\n## Marginal yield\n\n"
+    accepted_rounds = {
+        (row.get("coverage") or {}).get("round_number")
+        for row in (coverage or {}).get("acknowledged_truncations", [])
+    }
     text += table(
         ["Round", "Complete", "New qualified works", "Qualified works"],
         [
             [
                 r["round_number"],
-                r["complete"],
+                round_complete_cell(r, accepted_rounds),
                 len(r["new_qualified_work_ids"]),
                 len(r["qualified_work_ids"]),
             ]
@@ -153,6 +164,8 @@ def render(manifest, events, read_ref):
     )
     if coverage:
         text += f"\nConsecutive complete zero-yield rounds: {coverage['consecutive_complete_zero_yield_rounds']}\n"
+        if accepted_rounds:
+            text += f"\nRounds counted as passed only through accepted truncation: {cell(', '.join(str(n) for n in sorted(accepted_rounds)))}\n"
     text += "\n## Backend failure history\n\n"
     failures = [
         p
