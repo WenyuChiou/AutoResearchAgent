@@ -96,30 +96,36 @@ class CoverageLedger(Ledger):
         closest,
         assessor,
         rationale,
+        assessor_type=None,
     ):
         evidence = self.coverage_state().evidence
         require(
             work_id in evidence.candidates and work_id in evidence.decisions,
             "coverage-review-missing-context",
         )
-        previous = evidence.reviews.get(work_id)
-        return self._coverage_append(
-            dict(
-                kind="CoverageWorkReview",
-                work_id=work_id,
-                version_id=version_id,
-                candidate_event_id=evidence.candidates[work_id]["event_id"],
-                decision_event_id=evidence.decisions[work_id]["event_id"],
-                cluster_claims=cluster_claims,
-                identity_status=identity_status,
-                identity_claims=identity_claims,
-                closest=closest,
-                assessor=assessor,
-                rationale=rationale,
-                scope="reviewer-attestation",
-                replaces_event_id=previous["event_id"] if previous else None,
-            )
+        # Structured actor; omission (historical callers) is read as unrecorded.
+        require(
+            assessor_type in {None, "agent", "human"}, "coverage-review-assessor-type"
         )
+        previous = evidence.reviews.get(work_id)
+        payload = dict(
+            kind="CoverageWorkReview",
+            work_id=work_id,
+            version_id=version_id,
+            candidate_event_id=evidence.candidates[work_id]["event_id"],
+            decision_event_id=evidence.decisions[work_id]["event_id"],
+            cluster_claims=cluster_claims,
+            identity_status=identity_status,
+            identity_claims=identity_claims,
+            closest=closest,
+            assessor=assessor,
+            rationale=rationale,
+            scope="reviewer-attestation",
+            replaces_event_id=previous["event_id"] if previous else None,
+        )
+        if assessor_type is not None:
+            payload["assessor_type"] = assessor_type
+        return self._coverage_append(payload)
 
     @mutation
     def receipt(

@@ -4,7 +4,7 @@ import copy
 import json
 from pathlib import Path
 
-from stage1_deliverable import core_records, screening_records
+from stage1_deliverable import core_records, review_provenance, screening_records
 from stage1_deliverable.common import private_output, reject_links, safe_path, sha
 from stage1_deliverable.records import validate_records
 
@@ -22,6 +22,8 @@ def project_claim(row):
         "version_id": row["version_id"],
         "claim_text": row["text"],
         "core_event_sha256": row["core_event"]["event_sha256"],
+        # The recorded verifier stays visible; an agent claim is not human-checked.
+        "verified_by": review_provenance.claim_verifier(row["core_event"]["payload"]),
         "core_artifact": {
             "path": PREFIX
             + "/"
@@ -40,6 +42,15 @@ def project_claim(row):
             )
         },
     }
+
+
+def stage2_literature(records, included):
+    """Selected Stage 1 papers with actor provenance replayed for legacy labels."""
+    return [
+        {"origin": "stage1", **review_provenance.normalized_paper(row, records)}
+        for row in sorted(records["papers"], key=lambda row: row["work_id"])
+        if row["work_id"] in included
+    ]
 
 
 def _artifact_names(records):
@@ -240,7 +251,10 @@ def validate_core_source(packet, root):
         require(handoff["eligible_for_stage2"] is True, "handoff-ineligible")
         included = set(upstream["included_work_ids"])
         selected = handoff["papers"]
-        papers = {row["work_id"]: row for row in records["papers"]}
+        papers = {
+            row["work_id"]: review_provenance.normalized_paper(row, records)
+            for row in records["papers"]
+        }
         require(
             selected and len({row["work_id"] for row in selected}) == len(selected),
             "handoff-paper-set-invalid",
@@ -253,6 +267,13 @@ def validate_core_source(packet, root):
                 == (row["reviewed_version_id"] or row["listed_version_id"])
                 and paper["title"] == row["title"],
                 "handoff-paper-binding-mismatch",
+            )
+            # The handoff's decision is the one whose actor Stage 2 displays.
+            require(
+                "review_provenance" not in paper
+                or paper["review_provenance"]["screening_decision_event_id"]
+                == row["decision_event_id"],
+                "handoff-screening-decision-mismatch",
             )
         require(
             included == {row["work_id"] for row in handoff["papers"]},
@@ -276,24 +297,40 @@ def validate_core_source(packet, root):
             not any(row["path"].startswith(PREFIX + "/") for row in packet["sources"]),
             "source-path-collides-with-provenance",
         )
-        literature = [
-            {"origin": "stage1", **copy.deepcopy(row)}
-            for row in sorted(records["papers"], key=lambda row: row["work_id"])
-            if row["work_id"] in included
-        ]
-        require(
-            [row for row in packet["literature"] if row["origin"] == "stage1"]
-            == literature,
-            "literature-projection-mismatch",
-        )
+        observed = [row for row in packet["literature"] if row["origin"] == "stage1"]
+        if observed != stage2_literature(records, included):
+            # A packet imported before actor provenance may keep its exact
+            # projection only when it never asserted the old human label.
+            require(
+                not any(
+                    row.get("reading_status") == review_provenance.LEGACY_READING_STATUS
+                    for row in observed
+                ),
+                "legacy-human-review-label-reimport-required",
+            )
+            require(
+                observed
+                == [
+                    {"origin": "stage1", **copy.deepcopy(row)}
+                    for row in sorted(records["papers"], key=lambda row: row["work_id"])
+                    if row["work_id"] in included
+                ],
+                "literature-projection-mismatch",
+            )
         evidence = [
             project_claim(row)
             for row in records["claims"]
             if row["work_id"] in included
         ]
+        observed = [row for row in packet["evidence"] if row["origin"] == "stage1"]
         require(
-            [row for row in packet["evidence"] if row["origin"] == "stage1"]
-            == evidence,
+            observed == evidence
+            # Packets imported before verified_by remain valid without it.
+            or observed
+            == [
+                {key: value for key, value in row.items() if key != "verified_by"}
+                for row in evidence
+            ],
             "claim-projection-mismatch",
         )
     except (OSError, ValueError, KeyError, TypeError) as error:

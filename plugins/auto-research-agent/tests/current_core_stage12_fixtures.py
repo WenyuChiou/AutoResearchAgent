@@ -86,8 +86,19 @@ def _empty_query(ledger, query):
 
 
 @contextmanager
-def current_core_stage1_case(screened=False, *, metadata_observation=False):
+def current_core_stage1_case(
+    screened=False,
+    *,
+    metadata_observation=False,
+    human_confirmation=False,
+    assessor_type=None,
+    registered_by=None,
+):
     """Yield an eligible native Core package, retaining its actual identity.
+
+    By default every decision is an agent decision. ``human_confirmation``
+    adds an authorized fixture decision that keeps the agent's value; it is an
+    engineering stand-in for the human screen path, not a real review.
 
     Core 1.2 is selected by the producer when an authored assessment is present;
     neither record schema nor checkpoint gate/handoff fields are assigned here.
@@ -115,6 +126,19 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 rationale="Synthetic engineering inclusion; not scientific acceptance.",
                 evidence_refs=[discovery["source_ref"]],
             )
+            if human_confirmation:
+                ledger.decide(
+                    paper["work_id"],
+                    "include",
+                    reason="authored-fixture-human-confirmation",
+                    rationale="Synthetic engineering confirmation; not a real human review.",
+                    evidence_refs=[discovery["source_ref"]],
+                    actor="authored-fixture-person",
+                    authorization={
+                        "input": "Authored fixture confirmation of the agent decision.",
+                        "state_sha256": ledger.state_hash(),
+                    },
+                )
             verifier = {
                 "actor": "authored-core-fixture",
                 "actor_type": "agent",
@@ -180,6 +204,7 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 closest=True,
                 assessor="authored-core-fixture",
                 rationale="Explicit synthetic operational assertion; not real identity or scientific acceptance.",
+                **({"assessor_type": assessor_type} if assessor_type else {}),
             )
             for operation in ("references", "cited-by"):
                 _empty_query(
@@ -235,6 +260,7 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 ref,
                 reading=reading,
                 expected_ledger_state_sha256=ledger.state_hash(),
+                **({"registered_by": registered_by} if registered_by else {}),
             )
         offer = case.producer.produce_records(
             ref,

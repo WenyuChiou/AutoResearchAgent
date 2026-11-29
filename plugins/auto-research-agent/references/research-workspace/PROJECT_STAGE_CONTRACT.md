@@ -361,13 +361,34 @@ An unscreened candidate has no invented `DecisionEvent`.
 null, metadata evidence level and Unknown reading/classification fields.
 They have no fabricated source receipt or claim. If a selected version already
 has a source attempt, claim or current review, missing registered reading still
-refuses delivery. Human-reviewed rows retain the original complete source and
-claim guards. The server compares the full library to its current Core
+refuses delivery. Rows with a registered reading retain the original complete
+source and claim guards. The server compares the full library to its current Core
 projection during production, registration, delivery and explicit recovery.
 Raw artifacts retain original refs and hashes, including historical versions.
 The exact complete Core journal is also archived and hash/chain checked;
 query, source and decision history cannot be shortened by rewriting counts.
 Legacy fully annotated `1.0/1.1` contracts remain unchanged.
+
+Each `1.2.0` paper also carries `review_provenance`, replayed from the bound
+decision history, claim verifiers, current coverage review and the saved
+reading registration. `reading_status` for a registered reading names who made
+the current screening decision:
+
+| `reading_status` | Rule (current decision; earlier decisions of the same work) |
+|---|---|
+| `human-screened` | Current decision is human; no earlier non-human decision. |
+| `agent-screened-unreviewed` | Current decision is an agent decision. |
+| `agent-screened-human-confirmed` | Current decision is human and keeps the value of the latest earlier agent decision. |
+| `agent-screened-human-overridden` | Current decision is human and changes that value. |
+| `screening-actor-unrecorded` | The current decision has no recorded actor type. |
+
+A coverage review without `assessor_type` or a reading registration without
+`registered_by` is reported as `unrecorded`, never as human. Packages written
+before this field keep the historical `human-reviewed` label in their bytes;
+readers (Stage 2 import, Stage 2 input context) replay the actor from the same
+archived decision events (`basis: derived-from-legacy-delivery-events`) and
+never display the old label as a human review. A Stage 2 packet that still
+asserts it must be re-imported.
 
 The graph, complete library, notes and bibliography consume the same saved
 Index. The existing project screening-library panel exposes the real discovery

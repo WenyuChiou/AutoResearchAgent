@@ -350,6 +350,7 @@ class ProjectReadingReviewService:
                 expected_ledger_state_sha256=body["ledger_state_sha256"],
                 action_body=body,
                 check_current=check_current,
+                registered_by="human",
             )
             observed = self.intake.db.execute(
                 "SELECT receipt FROM intake_actions WHERE principal=? AND project=? AND key=?",

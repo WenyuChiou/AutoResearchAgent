@@ -17,6 +17,7 @@ from openpyxl.utils import get_column_letter
 from .common import DeliverableError, canonical
 from .core_records import extended
 from .review_details import LiteralLine, by_work
+from .review_provenance import actor_type, claim_verifier, recorded, summary_lines
 from .screening_records import extended as screened
 
 PREVIOUS_REVIEW_FORMAT = "screening-and-sources-v1"
@@ -146,7 +147,36 @@ def tables(records, sources):
             }
             for row in records["screening_library"]["rows"]
         ]
+        if recorded(records):
+            _provenance_columns(records, result)
     return result
+
+
+def _provenance_columns(records, result):
+    """Show who screened and verified in each researcher table (new packages only)."""
+    papers = {p["work_id"]: p for p in records["papers"]}
+    for row in result["Screening library"]:
+        provenance = papers[row["work_id"]]["review_provenance"]
+        counts = provenance["claim_verifier_counts"]
+        row.update(
+            screened_by=provenance["screening_review"],
+            decision_actor=provenance["screening_decision_actor_type"],
+            claims_by_agent=counts["agent"],
+            claims_by_human=counts["human"],
+            claims_actor_unrecorded=counts["unrecorded"],
+            coverage_review_actor=provenance["coverage_review_actor_type"],
+            reading_registered_by=provenance["reading_registered_by"],
+        )
+    decisions = {
+        row["event_id"]: row
+        for row in records["screening_library"]["snapshots"][2]["rows"]
+    }
+    result["Screening"] = [
+        {**row, "decided_by": actor_type(decisions[row["decision_id"]]["actor_type"])}
+        for row in result["Screening"]
+    ]
+    for row in result["Claims"]:
+        row["verified_by"] = claim_verifier(row["core_event"]["payload"])
 
 
 EMPTY_HEADERS = {
@@ -468,12 +498,19 @@ def render(records, sources, *, review_format=REVIEW_FORMAT, journal=None):
     all_tables = tables(records, sources)
     claim_projection = []
     empty_headers = EMPTY_HEADERS
+    provenance = screened(records) and recorded(records)
+    if provenance:
+        empty_headers = {
+            **EMPTY_HEADERS,
+            "Screening": [*EMPTY_HEADERS["Screening"], "decided_by"],
+            "Claims": [*EMPTY_HEADERS["Claims"], "verified_by"],
+        }
     if review_format == REVIEW_FORMAT:
         from stage1_ledger.claim_structure import presentation
 
         empty_headers = {
-            **EMPTY_HEADERS,
-            "Claims": [*EMPTY_HEADERS["Claims"], *TYPED_CLAIM_COLUMNS],
+            **empty_headers,
+            "Claims": [*empty_headers["Claims"], *TYPED_CLAIM_COLUMNS],
         }
         for row in all_tables["Claims"]:
             event = row["core_event"]["payload"] if extended(records) else row
@@ -521,6 +558,21 @@ def render(records, sources, *, review_format=REVIEW_FORMAT, journal=None):
                 "",
             ]
         )
+    summary = summary_lines(records) if provenance else []
+    if summary:
+        coverage.extend(["## Who screened and verified", "", *summary, ""])
+    readme = b"# Stage 1 researcher deliverable\n\nExperimental; quality improvement not yet demonstrated.\n\npapers.jsonl and provenance_manifest.json contain canonical records. Excel, Markdown, DOCX, BibTeX and CSV are editable derived views. Editing a view does not update canonical research records; regeneration and validation are required. Source archives preserve all attempts, including unavailable evidence. Papers contain only selected public full sources. Do not commit this private package to Git.\n\nWord and Markdown show authored findings, claim statements and source locators. Find each exact excerpt by claim_id in the workbook Claims sheet and canonical records. claims_and_evidence.csv protects formula-like values with a leading apostrophe, so its displayed quote may differ. Original quotes, extraction spacing and character offsets remain bound to the source; presentation does not establish claim support.\n\nValidate with: python -m stage1_deliverable validate PACKAGE --expected-sha256 MANIFEST_SHA256\nThe trusted manifest hash must come from the separately retained export receipt. Validation proves bindings and reproducible views, not scientific correctness. DOCX is supported by the declared runtime.\n"
+    if summary:
+        readme += (
+            "\n## Who screened and verified\n\n"
+            + "\n\n".join(summary)
+            + "\n\nEach paper's reading_status and review_provenance, the screened_by"
+            " and decision_actor columns of screening_library.csv, the decided_by"
+            " column of search_and_screening.csv and the verified_by column of"
+            " claims_and_evidence.csv show the recorded actor. An agent decision"
+            " stays agent-screened until a person records a confirming or"
+            " overriding screening decision.\n"
+        ).encode("utf-8")
     result = {
         "literature_catalog.xlsx": workbook_bytes(
             all_tables, empty_headers=empty_headers
@@ -531,9 +583,11 @@ def render(records, sources, *, review_format=REVIEW_FORMAT, journal=None):
         "claims_and_evidence.csv": csv_bytes(
             "Claims", all_tables["Claims"], empty_headers=empty_headers
         ),
-        "search_and_screening.csv": csv_bytes("Screening", all_tables["Screening"]),
+        "search_and_screening.csv": csv_bytes(
+            "Screening", all_tables["Screening"], empty_headers=empty_headers
+        ),
         "coverage_and_stop.md": ("\n".join(coverage) + "\n").encode("utf-8"),
-        "README.md": b"# Stage 1 researcher deliverable\n\nExperimental; quality improvement not yet demonstrated.\n\npapers.jsonl and provenance_manifest.json contain canonical records. Excel, Markdown, DOCX, BibTeX and CSV are editable derived views. Editing a view does not update canonical research records; regeneration and validation are required. Source archives preserve all attempts, including unavailable evidence. Papers contain only selected public full sources. Do not commit this private package to Git.\n\nWord and Markdown show authored findings, claim statements and source locators. Find each exact excerpt by claim_id in the workbook Claims sheet and canonical records. claims_and_evidence.csv protects formula-like values with a leading apostrophe, so its displayed quote may differ. Original quotes, extraction spacing and character offsets remain bound to the source; presentation does not establish claim support.\n\nValidate with: python -m stage1_deliverable validate PACKAGE --expected-sha256 MANIFEST_SHA256\nThe trusted manifest hash must come from the separately retained export receipt. Validation proves bindings and reproducible views, not scientific correctness. DOCX is supported by the declared runtime.\n",
+        "README.md": readme,
     }
     if review_format == REVIEW_FORMAT:
         result["claim_structure.json"] = (
@@ -555,4 +609,6 @@ def render(records, sources, *, review_format=REVIEW_FORMAT, journal=None):
         result["screening_library.csv"] = csv_bytes(
             "Screening library", all_tables["Screening library"]
         )
+        # screening_library.json stays the exact Core read model; the canonical
+        # papers carry review_provenance beside it.
     return result

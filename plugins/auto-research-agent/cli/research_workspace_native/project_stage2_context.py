@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from stage1_deliverable.common import canonical, sha
 from stage1_deliverable.records import validate_records
+from stage1_deliverable.review_provenance import READING_STATUS, normalized_paper
 from research_workspace.json_bytes import decode_json
 
 from .project_intake_contract import BOUND_FIELDS, MAX_ACTIONS, _fields, _text
@@ -70,6 +71,26 @@ def verify_review_history(intake, principal, state):
     )
 
 
+def _work_review(paper, records):
+    """Recorded screening actor for one work; a legacy label is replayed, not trusted."""
+    paper = normalized_paper(paper, records)
+    provenance = paper.get("review_provenance")
+    status = {
+        "reading_status": paper.get("reading_status"),
+        "screening_review": None
+        if provenance is None
+        else provenance["screening_review"],
+    }
+    limitations = []
+    if paper.get("reading_status") not in {None, *READING_STATUS.values()}:
+        limitations.append("reading-not-registered")
+    if status["screening_review"] == "agent-unreviewed":
+        limitations.append("screening-agent-unreviewed")
+    elif status["screening_review"] == "unrecorded":
+        limitations.append("screening-actor-unrecorded")
+    return status, limitations
+
+
 def input_context(source, state, index_sha256):
     manifest = decode_json(source["provenance_manifest.json"])
     records = validate_records(manifest["canonical_records"])
@@ -88,8 +109,8 @@ def input_context(source, state, index_sha256):
         reasons = []
         if not paper["source_ids"]:
             reasons.append("source-unavailable")
-        if paper.get("reading_status") not in {None, "human-reviewed"}:
-            reasons.append("reading-not-registered")
+        review, review_limitations = _work_review(paper, records)
+        reasons.extend(review_limitations)
         claims = [
             row for row in records["claims"] if row["claim_id"] in paper["claim_ids"]
         ]
@@ -113,7 +134,7 @@ def input_context(source, state, index_sha256):
                 else "not-screened",
                 "source_ids": deepcopy(paper["source_ids"]),
                 "claim_ids": deepcopy(paper["claim_ids"]),
-                "reading_status": paper.get("reading_status"),
+                **review,
                 "limitations": reasons,
             }
         )

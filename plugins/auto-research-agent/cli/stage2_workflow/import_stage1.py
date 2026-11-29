@@ -113,11 +113,11 @@ def _source_bytes(root, source, paper, *, host_replay=None):
     return _metadata_snapshot(paper, source, result), metadata_result
 
 
-def _literature_projection(papers, included):
-    return [
-        {"origin": "stage1", **copy.deepcopy(papers[work_id])}
-        for work_id in sorted(included)
-    ]
+def _literature_projection(records, included):
+    # Legacy "human-reviewed" labels are replaced by the recorded actor.
+    from stage2_common.core_source import stage2_literature
+
+    return stage2_literature(records, included)
 
 
 def _comparison_text(handoff):
@@ -162,6 +162,31 @@ def _unresolved(records, unavailable, included):
             and claim["relation"] in {"pending", "unclear", "unverifiable", "context"}
         )
     )
+    from stage2_common.core_source import stage2_literature
+
+    for paper in stage2_literature(records, included):
+        provenance = paper.get("review_provenance")
+        if provenance is None or provenance["screening_review"] in {
+            "human",
+            "agent-human-confirmed",
+            "agent-human-overridden",
+        }:
+            continue
+        counts = provenance["claim_verifier_counts"]
+        note = (
+            "not reviewed by a human"
+            if provenance["screening_review"] == "agent-unreviewed"
+            else "screening actor unrecorded"
+        )
+        rows.append(
+            f"Paper {paper['work_id']}: the current screening decision "
+            f"{provenance['screening_decision_event_id']} is "
+            f"{paper.get('reading_status', provenance['screening_review'])} ({note});"
+            " its evidence claims were verified by "
+            f"agent={counts['agent']}, human={counts['human']}, "
+            f"unrecorded={counts['unrecorded']}. Confirm or override the "
+            "screening in Stage 1 before treating it as a human judgment."
+        )
     return rows
 
 
@@ -205,7 +230,7 @@ def _project_stage1(deliverable_root, output, records, included, *, host_replay=
             if result["status"] != "available":
                 unavailable[source_id] = result["status"]
 
-    literature = _literature_projection(papers, included)
+    literature = _literature_projection(records, included)
     evidence = [
         {
             "origin": "stage1",

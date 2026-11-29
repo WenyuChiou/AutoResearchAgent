@@ -177,7 +177,8 @@ def offers(ledger, binding, run, report):
     )
 
 
-def prepare(ledger, binding, run, report, body, actor):
+def prepare(ledger, binding, run, report, body, actor, *, actor_type):
+    _check(actor_type in {"agent", "human"}, "stage1-coverage-actor-type-invalid")
     offer = next(
         (
             row
@@ -245,6 +246,7 @@ def prepare(ledger, binding, run, report, body, actor):
             closest=review["closest"],
             assessor=actor,
             rationale=_text(review["rationale"]),
+            assessor_type=actor_type,
         )
         payload = dict(
             kind="CoverageWorkReview",
@@ -325,14 +327,28 @@ def execute(service, credential, ref, body, *, check_deadline=None):
     )
 
     def preflight(state, run, ledger, report, actor):
-        prepare(ledger, service.intake.binding(ref), run, report, body, actor)
+        prepare(
+            ledger,
+            service.intake.binding(ref),
+            run,
+            report,
+            body,
+            actor,
+            actor_type="human",
+        )
         if check_deadline is not None:
             check_deadline()
 
     def producer(state, run, ledger, _, actor):
         report = validate_run(ledger.root)
         method, args, expected = prepare(
-            ledger, service.intake.binding(ref), run, report, body, actor
+            ledger,
+            service.intake.binding(ref),
+            run,
+            report,
+            body,
+            actor,
+            actor_type="human",
         )
         if check_deadline is not None:
             check_deadline()
