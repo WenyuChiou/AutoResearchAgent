@@ -279,6 +279,7 @@ async function wikiChatLoad(app, force) {
 }
 
 async function wikiChatPost(route, body) {
+ if (typeof v1WriteGuard === 'function') v1WriteGuard('chat/' + route);
  const response = await fetch('/api/v9/chat/' + route, {method:'POST', headers:wikiChatHeaders(true), cache:'no-store', credentials:'same-origin', body:JSON.stringify(body)});
  const value = await response.json().catch(() => ({}));
  if (response.ok) return value;
@@ -414,11 +415,11 @@ function wikiChatSync(app) {
  }
  const stop = root.querySelector('[data-wc-stop]'), stopNote = root.querySelector('[data-wc-stop-note]');
  if (stop) {
-  stop.hidden = p.key !== 'sending'; stop.disabled = !!c.stopReason || ctl.sending || c.stopTurn?.status === 'stop-requested';
+  stop.hidden = p.key !== 'sending'; stop.disabled = !!c.stopReason || ctl.sending || c.stopTurn?.status === 'stop-requested' || stop.dataset.v1Gated === '1';
   if (stopNote) { stopNote.hidden = p.key !== 'sending'; stopNote.textContent = c.stopReason || v1t('只停这一次对话，不代表整个研究停了；选方向和进入下一段仍要 Harness 放行。'); }
  }
  const rec = root.querySelector('[data-wc-reconcile]'), recWhy = root.querySelector('[data-wc-reconcile-reason]');
- if (rec) { rec.hidden = !c.reconcileTurn; rec.disabled = !!c.reconcileReason || ctl.sending; }
+ if (rec) { rec.hidden = !c.reconcileTurn; rec.disabled = !!c.reconcileReason || ctl.sending || rec.dataset.v1Gated === '1'; }
  if (recWhy) { recWhy.textContent = c.reconcileTurn ? c.reconcileReason : ''; recWhy.hidden = !(c.reconcileTurn && c.reconcileReason); }
  const fresh = root.querySelector('[data-wc-new]'), freshWhy = root.querySelector('[data-wc-new-reason]');
  if (fresh) fresh.disabled = !!c.newReason || ctl.sending;

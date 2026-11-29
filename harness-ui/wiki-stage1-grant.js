@@ -224,6 +224,7 @@ async function wsgSubmit() {
   plan_manifest_sha256: project.plan?.manifest_sha256, user_input: form.words, confirmed: true, operations: wsgSelectedOps(project),
   max_seconds: Number(form.seconds || max), max_actions: Number(form.actions)};
  try {
+  if (typeof v1WriteGuard === 'function') v1WriteGuard('stage1-run-grant');
   const response = await fetch(projectPath(ref, 'stage1-run-grant'), {method: 'POST', cache: 'no-store', credentials: 'same-origin',
    headers: {Authorization: 'Bearer ' + window.RESEARCH_PROJECTS.credential, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const value = await response.json().catch(() => ({}));
@@ -258,7 +259,7 @@ function wsgPatchSubmit(app) {
  const button = app.el.querySelector('[data-wsg-submit]');
  if (!button || cache?.state !== 'read' || !project) return;
  const reason = wsgSubmitGate(cache.value, project);
- button.disabled = !!reason;
+ button.disabled = !!reason || button.dataset.v1Gated === '1';
  const why = button.parentElement.querySelector('.ws-why');
  if (why) { why.textContent = reason; why.hidden = !reason; }
 }

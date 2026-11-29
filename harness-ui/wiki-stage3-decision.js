@@ -332,7 +332,7 @@ document.addEventListener('input', event => {
  const button = block?.querySelector('[data-s3-dec="confirm"]');
  if (button) {
   const gate = wikiS3DecGate(wikiS3DecModel(apps[0]), state);
-  button.disabled = !!gate;
+  button.disabled = !!gate || button.dataset.v1Gated === '1';
   let why = block.querySelector('[data-s3-dec-why]');
   if (gate && gate !== v1t('请先选一个')) { if (!why) { why = document.createElement('small'); why.className = 'wiki-s2-reason'; why.dataset.s3DecWhy = ''; button.after(why); } why.textContent = gate; }
   else why?.remove();
