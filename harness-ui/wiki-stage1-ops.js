@@ -64,6 +64,7 @@ const wsActCodes = v1Lazy({
  'stage1-screening-library-binding-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
  'model-permit-expired': ['模型授权已经过期，授权只在设定的时间内有效。', '重新授权一次，再运行。'],
  'model-permit-call-budget-exhausted': ['这次授权允许的调用次数已经用完。', '再授权一次，再运行。'],
+ 'query-ledger-capacity-exhausted': ['这次检索没有发出：检索台账（这个课题存放检索记录的目录）已接近大小上限，再发一条查询会写不下它的新记录，所以服务在发出之前就拒绝了。没有向任何检索来源发出请求，原有记录没有改动。这次仍然占用了 1 次检索名额，预留的秒数也没有退还。', '不要重复点。上限写死在程序里（约 2 GB、4096 个文件，发送前还要留出 64 MB、256 个文件的余量），页面里没有调整它的入口，换更小的查询批次也没用。需要后台处理这个课题的检索台账，或新建一个课题。'],
  'query-permit-budget-or-expiry': ['检索授权不能用了：额度用完、已过期或快过期，或这次的返回条数超出了授权的上限。', '重新授权已保存查询。'],
  'project-query-snapshot-semantics-differ': ['保存的输入和当前配置不一致，不能继续。', '这一步需要后台处理；原始记录里有具体差异。'],
  'query-unreconciled-action': ['上一条查询的意图还没有完成落账，所以不能发下一条。', '等几秒，点「刷新进度」；仍不行就到操作历史核对上一条的结果。'],
@@ -130,6 +131,7 @@ function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
  if (a.state === 'done' && a.outcome === 'queued') return `${wsTag('part', v1t('已排队'))} ${esc(v1t('已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'dispatched') return `${wsTag('run', v1t('已派发'))} ${esc(v1t('已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。'))}`;
+ if (a.state === 'done' && a.outcome === 'unsent') { const [reason, next] = wsActReasonFor(String(a.code ?? '')) || [v1t('这次检索没有发出：服务在发出之前就拒绝了，没有向检索来源发出请求。'), v1t('看技术细节里的原因码，处理后再点一次。')]; return `${wsTag('block', v1t('没有发出'))} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(String(a.code ?? ''))}</code></details>`; }
  if (a.state === 'done' && a.outcome === 'unknown') return `${wsTag('block', v1t('结果未知'))} ${esc(v1t('结果未知：服务回应了，但没有确认结果。不会自动重发，先点「刷新进度」或到操作历史核对。'))}`;
  if (a.state === 'done' && a.outcome === 'accepted') return `${wsTag('part', v1t('已受理'))} ${esc(v1t('已受理，结果待确认：服务收下了这次提交，还没给出最终结果。先点「刷新进度」确认，不要重复点。'))}`;
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
@@ -174,6 +176,9 @@ async function wsProgLoad(force=false) {
  rt.wsProg = {key, state:'loading'};
  let next;
  try {
+  // /v7-case.json says whether the Host registered the route (run_v9_progression.py). A Host that says no is not asked: the
+  // browser would log a 404 for every revision. A Host that does not say (an older one) is still probed.
+  if (rt.meta?.stage_progression_registered === false) { rt.wsProg = {key, state:'absent'}; livePaint(); return; }
   const response = await fetch(projectPath(ref,'progression'), {headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential},
    cache:'no-store', credentials:'same-origin'});
   const value = await response.json().catch(() => ({}));
@@ -440,6 +445,17 @@ function wsInflight() {
  if (!since) since = wsSince((rt.history?.actions || []).filter(row => /^stage1-(query|sources)/.test(row.kind || '') && ['intent-recorded', 'execution-unknown'].includes(row.status)).at(-1));
  return {kind: top.kind, step: top.step, status: top.status, since, codes: [...new Set(found.map(row => row.code))]};
 }
+// A query the worker refused AFTER the click was handed over (history row outcome "refused-known-unsent", error.code from the gate in
+// planned_queries.py, e.g. query-ledger-capacity-exhausted): nothing was sent. The newest such row is shown on the query step.
+function wsQueryRefusedNote() {
+ const q = rt.overview?.stage1?.query_execution;
+ // Only when the newest row is the refusal: a query that succeeded after it makes the older refusal history, not news.
+ const row = wsRowsOf(q?.query_history?.history).at(-1);
+ if (row?.outcome !== 'refused-known-unsent') return '';
+ const code = String(row.error?.code ?? '');
+ const [reason, next] = wsActReasonFor(code) || [v1t('这次检索没有发出：服务在发出之前就拒绝了，没有向检索来源发出请求。'), v1t('看技术细节里的原因码，处理后再点一次。')];
+ return `<div class="live-error ws-err" role="alert" data-ws-query-refused>${wsTag('block', v1t('没有发出'))} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details></div>`;
+}
 function wsInflightNote() {
  const f = wsInflight();
  if (!f) return '';
@@ -452,7 +468,7 @@ function wsInflightNote() {
   'bootstrap-expired': v1t('这一步的结果没法确认，后台目前没有恢复办法，需要重开课题或等后台修复。')}[f.kind];
  const title = f.kind === 'owner' ? v1t('这个课题需要恢复所有权，页面现在读不到检索记录') : v1t('有一条动作还没有结果：{step}（状态：{status}）', {step, status: f.status});
  return `<section class="wiki-s1-card ws-inflight" data-ws-inflight="${f.kind}" role="status">${wsTag(f.kind === 'active' ? 'run' : 'block')} <b>${esc(title)}</b>
- <p>${esc(when)}。${esc(v1t('候选和查询记录要等这条动作有结果才会出现；这不是「没有查询」。'))}</p>
+ <p>${esc(when)}${v1Stop()}${esc(v1t('候选和查询记录要等这条动作有结果才会出现；这不是「没有查询」。'))}</p>
  <p>${esc(can)}</p>
  <div class="ws-actions">${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}</div>
  <details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${f.codes.map(esc).join('<br>')}</code></details></section>`;
@@ -554,6 +570,7 @@ function wsQueryDetail(consent) {
  return `${stepwise}<div class="ws-actions">${consent ? '' : step('query-authorize', v1t('授权已保存查询'), 'authorization_offer')}${consent ? '' : step('query-bootstrap', v1t('准备查询运行'), 'bootstrap_offer')}${consent ? '' : step('query-execute', v1t('执行当前查询'), 'query_offer')}${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}</div>
  ${owner ? wsOwnerBlock(common) : ''}
  ${consent ? `<p class="wiki-s1-muted">${v1t('这一轮由同意书自动往下走，这里只有查看和刷新。')}</p>` : ''}
+ ${wsQueryRefusedNote()}
  <h4>${v1t('查询')}</h4>${wsQueryTable()}<p class="wiki-s1-muted">${v1t('下一个来源仍要用当前服务给出的操作，不会自动提交。')}</p>`;
 }
 function wsScreeningDetail() {
