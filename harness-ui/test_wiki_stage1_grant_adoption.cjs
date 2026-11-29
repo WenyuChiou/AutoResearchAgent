@@ -128,6 +128,8 @@ test('the coverage panel states the four things adoption does, in plain facts', 
  assert.match(effects, /证据主张写进账本/, '(2) the claims go into the ledger');
  assert.match(effects, /计入覆盖门/, '(3) it counts toward the coverage gate');
  assert.match(effects, /不区分人和代理/);
+ // stage1_ledger/handoff.py:43-56 (Stage 2 paper list = newest include, person or agent) and :108 (stop-sufficient)
+ assert.match(effects, /交给 Stage 2 的论文清单/, '(3b) an agent include enters the Stage 2 paper list');
  assert.match(effects, /标为代理产生，不算你本人已审/, '(4) agent-marked, not reviewed by the person');
  assert.match(text, /内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行/);
  assert.match(text, /整个队列会停/);
@@ -150,8 +152,8 @@ test('the opt-in note and the confirm step say the same four facts, with no hedg
 });
 
 test('en and tw carry the same facts and none of the old wording', async () => {
- const wants = {en: [/agent screening decision/, /into the ledger/, /count toward the coverage gate/, /does not tell people and agents apart/, /marked as agent-produced/],
-  tw: [/代理篩選決定/, /寫進帳本/, /計入覆蓋門/, /不區分人和代理/, /標為代理產生，不算你本人已審/]};
+ const wants = {en: [/agent screening decision/, /into the ledger/, /count toward the coverage gate/, /does not tell people and agents apart/, /marked as agent-produced/, /list handed to Stage 2/],
+  tw: [/代理篩選決定/, /寫進帳本/, /計入覆蓋門/, /不區分人和代理/, /標為代理產生，不算你本人已審/, /交給 Stage 2 的論文清單/]};
  for (const lang of ['en', 'tw']) {
   const {h, form} = setup(lang);
   form.ops = ['agent-adoption', 'analyze-full-paper'];

@@ -51,7 +51,7 @@ for (const bad of ['信息', '資訊系統', '保存', '鏈接', '界面', '數�
 
 // Terms fixed by the authorization review (1128): consent form, 呼叫 / 取得 / 重送 / 連線與設定 in Traditional text.
 for (const key of keys) {
- if (key.includes('同意书')) assert.ok(!/consent(?! form| items)/i.test(table[key].en), 'en says consent form for 同意书: ' + key);
+ if (key.includes('同意书')) assert.ok(!/\bconsent\b(?! form| items)/i.test(table[key].en), 'en says consent form for 同意书: ' + key);
  assert.ok(!/調用|獲取|重發|連接與設定/.test(table[key].tw), 'tw uses 呼叫/取得/重送/連線與設定: ' + key);
 }
 

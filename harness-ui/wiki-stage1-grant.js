@@ -225,6 +225,8 @@ function wsgCoverageHtml() {
   v1t('按模型的判断，写入一条纳入、排除或待定的代理筛选决定。'),
   v1t('把模型提出的证据主张写进账本。'),
   v1t('这些决定和主张计入覆盖门。覆盖门不区分人和代理：代理写下的纳入或排除，会让这篇不再算待审，影响能否停止检索。'),
+  // stage1_ledger/handoff.py:43-56 (the Stage 2 paper list = newest decision include, person or agent); :108 (stop-sufficient needed)
+  v1t('代理写下的纳入，会让这篇进入交付里交给 Stage 2 的论文清单，也会通过覆盖门影响能否进入 Stage 2；正式放行仍要你本人做。'),
   v1t('它们都标为代理产生，不算你本人已审，也不算接受科学结论。')];
  const later = [
   v1t('之后仍要你本人做的审阅（后端列为必须由人完成的外部审阅）：内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行。'),
