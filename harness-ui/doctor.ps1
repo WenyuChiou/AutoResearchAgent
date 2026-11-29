@@ -36,8 +36,51 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Commands of Microsoft.PowerShell.Utility / Microsoft.PowerShell.Management that this script calls. When Windows PowerShell
+# 5.1 inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh), commands of those modules can be
+# 'not recognized', and several calls below sit inside try/catch blocks that would turn that into a silent pass or skip.
+# So check them first and fail with the names. Start-Wiki.ps1 reads the -PassThru result, so a failure is returned as a
+# required item, never as an empty result.
+$neededCommands = @('Join-Path', 'New-Object', 'Remove-Item', 'Resolve-Path', 'Test-Path', 'Write-Host')
+$missingCommands = @($neededCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($missingCommands.Count -gt 0) {
+    $text = '[ps-command-missing:' + ($missingCommands -join ',') + '] Windows PowerShell 找不到命令 ' + ($missingCommands -join '、') + '，什么都没有检查'
+    $fixText = '常见原因：从 PowerShell 7（pwsh）里启动了 powershell.exe，继承了它的 PSModulePath。在新开的 Windows PowerShell 窗口里运行，或先清掉 PSModulePath 里 PowerShell 7 的目录'
+    if ($PassThru) {
+        [pscustomobject]@{ Id = 'ps-commands'; Name = 'PowerShell 命令可用'; Level = '必需'; Ok = $false; Message = $text; Fix = $fixText; Extra = $null }
+        return
+    }
+    [Console]::Error.WriteLine($text + '；怎么修：' + $fixText)
+    exit 1
+}
+
 $script:Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:Results = New-Object System.Collections.ArrayList
+
+# JSON through .NET, not ConvertFrom-Json (Microsoft.PowerShell.Utility, shadowed in the situation above). Objects come
+# back as [pscustomobject] and arrays as object[], so property access works as it did with ConvertFrom-Json.
+function ConvertTo-PlainObject {
+    param($Value)
+    if ($Value -is [System.Collections.IDictionary]) {
+        $table = [ordered]@{}
+        foreach ($key in $Value.Keys) { $table[[string]$key] = ConvertTo-PlainObject $Value[$key] }
+        return [pscustomobject]$table
+    }
+    if ($Value -is [System.Collections.IList]) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $Value) { [void]$list.Add((ConvertTo-PlainObject $item)) }
+        return , $list.ToArray()
+    }
+    return $Value
+}
+
+function ConvertFrom-JsonText {
+    param([string]$Text)
+    [void][System.Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+    $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $serializer.MaxJsonLength = [int]::MaxValue
+    return (ConvertTo-PlainObject $serializer.DeserializeObject($Text))
+}
 
 # Levels: 必需 (required) | 建议 (advisory) | 仅前端测试 | 仅真实运行
 function Get-Sha256Hex([string]$Path) {
@@ -143,6 +186,7 @@ foreach ($name in @('python', 'python3')) {
     if ($c) { [void]$candidates.Add(@($c.Source)) }
 }
 $found = New-Object System.Collections.ArrayList
+$unreadable = @()
 $seen = @{}
 foreach ($cand in $candidates) {
     $file = $cand[0]
@@ -150,7 +194,7 @@ foreach ($cand in $candidates) {
     if ($cand.Count -gt 1) { $pre = @($cand[1..($cand.Count - 1)]) }
     $r = Invoke-Native $file ($pre + @('-c', $probe)) 20000 ([System.IO.Path]::GetTempPath())
     if ($r.Started -and $r.Code -eq 0) {
-        try { $info = $r.Out | ConvertFrom-Json } catch { continue }
+        try { $info = ConvertFrom-JsonText $r.Out } catch { $unreadable += ($file + '：' + $_.Exception.Message); continue }
         if ($seen.ContainsKey($info.exe)) { continue }
         $seen[$info.exe] = $true
         [void]$found.Add($info)
@@ -162,7 +206,7 @@ foreach ($info in $found) {
 }
 $newEnough = @($found | Where-Object { ([version]($_.v -join '.')) -ge [version]'3.11' })
 if ($found.Count -eq 0) {
-    Add-Result 'python' 'Python 版本' '必需' $false '找不到可运行的 Python' '安装 Python 3.11 或更新版本（winget install Python.Python.3.11），装完重开 PowerShell；也可用 -Python 指定路径'
+    Add-Result 'python' 'Python 版本' '必需' $false ('找不到可运行的 Python' + $(if ($unreadable.Count -gt 0) { '（有 ' + $unreadable.Count + ' 个候选能运行，但它的输出读不懂：' + ($unreadable -join '；') + '）' } else { '' })) '安装 Python 3.11 或更新版本（winget install Python.Python.3.11），装完重开 PowerShell；也可用 -Python 指定路径'
     Add-Result 'python-modules' 'Python 模块' '必需' $false '没有 Python 可检查' '先装好 Python 3.11+'
 } elseif ($newEnough.Count -eq 0) {
     $top = $found[0]
@@ -183,13 +227,27 @@ if ($found.Count -eq 0) {
 $vendor = Join-Path $script:Repo 'harness-ui\renderer\vendor\three.core.js'
 $vendorFix = '在仓库根目录运行一句：python harness-ui\setup_vendor.py （联网下载并校验固定哈希；没有网络时加 --from-file <已有的 three.core.js>）'
 if (Test-Path -LiteralPath $vendor -PathType Leaf) {
-    $wantSha = $null
-    try { $wantSha = ((Get-Content -LiteralPath (Join-Path $script:Repo 'harness-ui\renderer\vendor\three.core.provenance.json') -Raw -Encoding UTF8) | ConvertFrom-Json).archive_member_sha256 } catch { }
-    $haveSha = (Get-Sha256Hex $vendor)
-    if ($wantSha -and $haveSha -ne $wantSha) {
-        Add-Result 'vendor' '前端依赖 three.core.js' '必需' $false '文件存在，但哈希和仓库记录的不一致（文件损坏或版本不对）' $vendorFix
+    # The expected hash comes from the provenance record. If that cannot be read, the integrity check cannot run: that is
+    # a failure with a reason, never a silent skip of the comparison.
+    $provPath = Join-Path $script:Repo 'harness-ui\renderer\vendor\three.core.provenance.json'
+    $wantSha = ''
+    $provError = ''
+    try {
+        $prov = ConvertFrom-JsonText ([System.IO.File]::ReadAllText($provPath, [System.Text.Encoding]::UTF8))
+        $wantSha = [string]$prov.archive_member_sha256
+        if ($wantSha -notmatch '^[0-9A-Fa-f]{64}$') { $provError = '记录里没有合法的 archive_member_sha256（要 64 位十六进制）' }
+    } catch {
+        $provError = $_.Exception.Message
+    }
+    if ($provError) {
+        Add-Result 'vendor' '前端依赖 three.core.js' '必需' $false ('[vendor-provenance-unreadable] 无法核对哈希：读不了仓库里的哈希记录 ' + $provPath + '（' + $provError + '）') '先用 git status 看这个记录文件是否被改坏或丢失，用 git checkout 恢复；记录没问题就换一个能运行的 Windows PowerShell 再试'
     } else {
-        Add-Result 'vendor' '前端依赖 three.core.js' '必需' $true $vendor
+        $haveSha = (Get-Sha256Hex $vendor)
+        if ($haveSha -ne $wantSha) {
+            Add-Result 'vendor' '前端依赖 three.core.js' '必需' $false '文件存在，但哈希和仓库记录的不一致（文件损坏或版本不对）' $vendorFix
+        } else {
+            Add-Result 'vendor' '前端依赖 three.core.js' '必需' $true $vendor
+        }
     }
 } else {
     Add-Result 'vendor' '前端依赖 three.core.js' '必需' $false '文件不存在（它被 Git 忽略，克隆后默认没有），没有它 Wiki 起不来' $vendorFix
