@@ -16,6 +16,23 @@ from stage1_retrieval import runtime_identity as ri
 TTL = getattr(ri, "READ_CACHE_TTL_SECONDS", 60.0)
 
 
+def _make_dir_link(link, target):
+    """A junction on Windows (no privilege needed), else a directory symlink."""
+    import subprocess
+
+    if os.name == "nt":
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+        )
+        return done.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
 class ReadCacheTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -144,6 +161,79 @@ class ReadCacheTests(unittest.TestCase):
                 )
             self.assertEqual(real.call_count, 2)
 
+    def test_a_tree_with_a_junction_or_dir_link_is_never_reused(self):
+        first = self.root / "first"
+        second = self.root.parent / (self.root.name + "-second")
+        first.mkdir()
+        (first / "m.py").write_text("aa", encoding="utf-8")
+        second.mkdir()
+        self.addCleanup(lambda: __import__("shutil").rmtree(second, True))
+        (second / "m.py").write_text("bb", encoding="utf-8")
+        stat_ = os.stat(first / "m.py")
+        os.utime(second / "m.py", ns=(stat_.st_atime_ns, stat_.st_mtime_ns))
+        link = self.root.parent / (self.root.name + "-link-root")
+        os.mkdir(link)
+        self.addCleanup(lambda: __import__("shutil").rmtree(link, True))
+        if not _make_dir_link(link / "lib", first):
+            self.skipTest("cannot create a junction or directory link here")
+        self.assertIsNone(ri.tree_signature(link))
+        with patch.object(ri, "_tree_files", wraps=ri._tree_files) as real:
+            with ri.request_scope():
+                ri.tree_files(link)
+            with ri.request_scope():
+                ri.tree_files(link)
+        self.assertEqual(real.call_count, 2)  # hashed in full every read
+        self.assertEqual(ri._read_cache, {})
+
+    def test_a_root_that_is_a_junction_binds_its_target(self):
+        first = self.root / "first"
+        first.mkdir()
+        (first / "m.py").write_text("aa", encoding="utf-8")
+        link = self.root.parent / (self.root.name + "-junction")
+        if not _make_dir_link(link, first):
+            self.skipTest("cannot create a junction or directory link here")
+        self.addCleanup(lambda: os.rmdir(link) if os.name == "nt" else os.unlink(link))
+        signature = ri.tree_signature(link)
+        self.assertIsNotNone(signature)
+        self.assertIn(("", str(first.resolve())), signature)
+
+    def test_switch_off_restores_the_previous_read_behaviour(self):
+        with patch.dict(os.environ, {"ARA_RUNTIME_READ_CACHE": "0"}):
+            with patch.object(ri, "tree_signature") as listing:
+                with patch.object(ri, "_tree_files", wraps=ri._tree_files) as real:
+                    with ri.request_scope():
+                        ri.tree_files(self.root)
+                        ri.tree_files(self.root)  # same request: reused
+                    with ri.request_scope():
+                        ri.tree_files(self.root)
+        self.assertEqual(real.call_count, 2)
+        listing.assert_not_called()
+        self.assertEqual(ri._read_cache, {})
+
+    def test_cache_keeps_at_most_max_entries_and_drops_expired(self):
+        roots = []
+        for index in range(3):
+            folder = self.root / f"r{index}"
+            folder.mkdir()
+            (folder / "x.py").write_text(str(index), encoding="utf-8")
+            roots.append(folder)
+        with patch.object(ri, "READ_CACHE_MAX_ENTRIES", 2):
+            for folder in roots:
+                self.clock[0] += 1
+                with ri.request_scope():
+                    ri.tree_files(folder)
+            self.assertEqual(len(ri._read_cache), 2)
+            self.assertNotIn((str(roots[0]), False), ri._read_cache)  # oldest
+            self.clock[0] += TTL + 1
+            with ri.request_scope():
+                ri.tree_files(self.root)
+        self.assertEqual(list(ri._read_cache), [(str(self.root), False)])
+
+    def test_listing_from_one_request_never_reaches_the_next(self):
+        with ri.request_scope():
+            ri.reuse_into_scope(self.root, False)
+        self.assertIsNone(getattr(ri._scope, "pending", None))
+
 
 class VerifyIdentityTests(unittest.TestCase):
     """The real verify_identity: reads may reuse, writes always re-hash."""
@@ -195,6 +285,25 @@ class VerifyIdentityTests(unittest.TestCase):
                 ri.verify_identity(self.pin)
         with self.assertRaisesRegex(LedgerError, "runtime-code-changed"):
             ri.verify_identity(self.pin)
+
+    def test_a_cross_request_hit_is_not_a_verification_pass(self):
+        from stage1_retrieval import verification_clock
+
+        with ri.request_scope():
+            ri.verify_identity(self.pin)
+        meter = verification_clock.Meter()
+        with verification_clock.metering(meter):
+            with ri.request_scope():
+                ri.verify_identity(self.pin)
+        snapshot = meter.snapshot()
+        self.assertEqual((snapshot["passes"], snapshot["files"]), (0, 0))
+        miss = verification_clock.Meter()
+        self.entry.write_text("print(1) ", encoding="utf-8")
+        with self.assertRaises(LedgerError):
+            with verification_clock.metering(miss):
+                with ri.request_scope():
+                    ri.verify_identity(self.pin)
+        self.assertEqual(miss.snapshot()["passes"], 1)
 
     def test_write_path_catches_a_restored_mtime_tamper_reads_after_ttl(self):
         with ri.request_scope():
