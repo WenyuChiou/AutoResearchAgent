@@ -91,3 +91,12 @@ p.ws-run { background:none; padding:0; }
 .ws-materials h3 { margin:20px 0 8px; }
 .lp-operations[hidden] { display:none !important; }
 .ws-step:empty { display:none; }
+/* What happened to a click, drawn under the button (wsActSlot). A disabled button lets the click through to its wrapper so
+   the page can answer it (gap 9). */
+.ws-btn > .hs-button:disabled { pointer-events:none; }
+.ws-btn:has(> .hs-button:disabled) { cursor:not-allowed; }
+.ws-act { display:block; margin-top:4px; max-width:46ch; font-size:13px; line-height:1.45; color:#203342; }
+.ws-act-fail { color:#a1392b; }
+.ws-act-not-sent { color:#8a5a12; }
+.ws-act .ws-tag { margin-inline-end:6px; }
+.ws-act .ws-tech { display:block; margin-top:4px; }

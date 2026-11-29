@@ -31,15 +31,112 @@ function wsReadonly() {
 // The four fixed reasons from DESIGN 8.0; checked in the order the design lists them.
 function wsLock() {
  if (rt.loading) return v1t('正在读取保存记录');
- if (rt.busy) return v1t('正在保存，请稍等');
+ if (rt.busy) return v1t('正在提交，请稍等');
  if (rt.pending) return v1t('上次提交的结果还没确认，先核对');
  if (rt.controlHeld) return v1t('有一条回执还没核对，先到操作历史里核对');
  return '';
 }
 const wsWhy = reason => `<small class="ws-why" role="note" ${reason ? '' : 'hidden'}>${esc(reason || '')}</small>`;
-// A button is only clickable when no reason blocks it; the reason is always written under it.
+// A button is only clickable when no reason blocks it; the reason is always written under it. After a click the same
+// place shows what happened to that click: sent and waiting, saved, refused with a plain reason, or not sent at all.
 function wsBtn(label, attrs, reason, cls='') {
- return `<span class="ws-btn"><button type="button" class="hs-button ${cls}" data-v1-write ${attrs} ${reason ? 'disabled' : ''}>${esc(label)}</button>${wsWhy(reason)}</span>`;
+ const act = wsActSlot(attrs);
+ return `<span class="ws-btn"><button type="button" class="hs-button ${cls}" data-v1-write ${attrs} ${reason ? 'disabled' : ''}>${esc(label)}</button>${act.busy ? '' : wsWhy(reason)}${act.html}</span>`;
+}
+// ---------- what happened to a click (one helper for every write; the state is rt.act, set in real-runtime.js) ----------
+const wsActIdPattern = /data-(v7-workflow|real-action|live-action|ws-confirm)(?:="([^"]*)")?|data-(ws-advance)\b/;
+function wsActIdFromAttrs(attrs) {
+ const m = wsActIdPattern.exec(String(attrs));
+ return !m ? '' : m[3] ? 'ws-advance' : m[1] + '=' + (m[2] ?? '');
+}
+// Reason codes the services answer with on the actions of this page: [what it means, what to do next].
+// The 48-code table of the history page (wikiRecBlockedReasons) is the fallback for codes not listed here.
+const wsActCodes = v1Lazy({
+ 'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
+ 'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
+ 'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
+ 'stage1-screening-decision-invalid': ['筛选决定的内容没有通过检查。', '选纳入、排除或待定之一，理由不超过 4096 字节，再点一次。'],
+ 'stage1-screening-work-unavailable': ['这篇论文现在不在候选里。', '点「刷新进度」，读完后重新点这篇论文。'],
+ 'stage1-screening-decision-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
+ 'stage1-screening-history-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
+ 'stage1-screening-library-binding-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
+ 'model-permit-expired': ['模型授权已经过期，授权只在设定的时间内有效。', '重新授权一次，再运行。'],
+ 'model-permit-call-budget-exhausted': ['这次授权允许的调用次数已经用完。', '再授权一次，再运行。'],
+ 'query-permit-budget-or-expiry': ['检索授权的额度用完了，或已过期。', '重新授权已保存查询。'],
+ 'project-query-snapshot-semantics-differ': ['保存的输入和当前配置不一致，不能继续。', '这一步需要后台处理；原始记录里有具体差异。'],
+ 'query-unreconciled-action': ['上一条查询的结果还没有落进账本，所以不能发下一条。', '等几秒，点「刷新进度」，账本里出现上一条的观察记录后再点。'],
+ 'origin-or-host-rejected': ['服务拒绝了这次请求：页面不是从 Wiki 服务打开的。', '用启动脚本打印的地址重新打开页面。'],
+ 'cross-site-rejected': ['服务拒绝了这次请求：页面不是从 Wiki 服务打开的。', '用启动脚本打印的地址重新打开页面。'],
+ 'credential-rejected': ['服务不接受页面带的访问凭据。', '用启动脚本打印的地址重新打开页面。'],
+ 'credential-required': ['页面没有带访问凭据。', '用启动脚本打印的地址重新打开页面。'],
+ 'saved-view-readonly': ['这是历史归档，不能在这里改。', '回到当前课题再操作。']});
+function wsActReasonFor(code) {
+ if (/^coverage-schema/.test(code)) return [v1t('修订没有通过校验。服务给的原文：{raw}。校验每次只报第一个不合格项，改好这一处后可能还会露出下一处。', {raw: code}), v1t('按原文改好，再点一次「校验并保存修订」。')];
+ if (Object.hasOwn(wsActCodes, code)) return wsActCodes[code];
+ if (typeof wikiRecBlockedReasons !== 'undefined' && wikiRecBlockedReasons.has(code)) return [v1t(wikiRecBlockedReasons.get(code)), ''];
+ return null;
+}
+// No code of ours: say what kind of failure it was, from where the request stopped.
+function wsActKind(kind) {
+ if (kind === 'refused') return [v1t('这次操作没有完成，服务拒绝了这次提交；已保存的内容没有丢，原因见下面的技术细节。'), v1t('看技术细节里的原因，改正后再点一次。')];
+ if (kind === 'read') return [v1t('这次读取没有完成；已经读到的内容没有丢，原因见下面的技术细节。'), v1t('点「刷新进度」重新读取，仍不行就看技术细节里的原因。')];
+ if (kind === 'not-sent') return [v1t('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。'), ''];
+ return [v1t('这次提交没有完成，结果还要核对；不会自动重发，原因见下面的技术细节。'), v1t('先点「刷新进度」或到操作历史核对有没有保存，再决定要不要重试。')];
+}
+function wsActNotSent(a) {
+ const lock = typeof wsLock === 'function' ? wsLock() : '';
+ if (a.why === 'locked') {
+  if (!lock) return [v1t('刚才那次点击没有发出。页面已经读完，现在可以再点一次。'), ''];
+  return [v1t('这次点击没有发出：{why}', {why: lock}), v1t('读完（几秒到几十秒）后再点一次。')];
+ }
+ if (a.why === 'blocked') return [v1t('这次点击没有发出：{why}', {why: a.detail || v1t('现在不能做这一步')}), ''];
+ const table = {
+  'offer-missing': [v1t('服务当时没有给出这个操作'), v1t('先点「刷新进度」，读完后再看这个按钮能不能点。')],
+  'record-not-current': [v1t('这篇的保存记录已经不是最新的'), v1t('先点左边这篇论文重新读取，再操作。')],
+  'reason-required': [v1t('没有写授权理由，或没有勾选确认'), v1t('在这张授权卡里写下理由并勾选确认，再点。')],
+  invalid: [v1t('填的内容没通过检查：{detail}', {detail: a.detail || ''}), v1t('改好后再点一次。')],
+  guard: [v1t('页面没有发出这次请求，原因见卡片上的提示'), v1t('按提示处理后再点。')]};
+ const [why, next] = table[a.why] || table.guard;
+ return [a.why === 'invalid' || a.why === 'guard' ? why : v1t('这次点击没有发出：{why}', {why}), next];
+}
+function wsActDone(a) {
+ if (a.tail === 'stage1/screen') {
+  const want = a.decision, label = wsScreenNames[want] || want, row = a.work ? wsLibraryRowFor(a.work) : null, now = row?.screening_status;
+  if (!now) return v1t('已保存：{what}', {what: label});
+  if (now === want) return v1t('已保存：{what}（服务读回的也是这个）', {what: label});
+  return v1t('已保存，但服务读回的是「{now}」，和你选的「{want}」不同，请核对', {now: wsScreenNames[now] || now, want: label});
+ }
+ if (a.tail === 'stage1/query-execute') return v1t('已提交：执行当前查询。服务已接受，查询结果稍后会出现在上面的查询表里。');
+ if (a.tail === 'compile') return v1t('已保存修订，校验通过。');
+ if (a.tail === 'confirm' || a.tail === 'stage1/initialize') return v1t('范围已保存。');
+ if (a.tail === 'stage1/sources/works') return v1t('已读取来源获取条件。');
+ return v1t('已提交，服务已接受。');
+}
+function wsActText(a) {
+ if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}`;
+ if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
+ if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
+ if (a.state === 'fail') {
+  const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || wsActKind(a.kind);
+  return `${wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
+ }
+ return '';
+}
+function wsActSlot(attrs) {
+ const a = rt.act;
+ if (!a || a.ref !== rt.ref || !a.id || a.id !== wsActIdFromAttrs(attrs)) return {html: '', busy: false};
+ const html = wsActText(a);
+ return html ? {html: `<small class="ws-act ws-act-${a.state}" role="${a.state === 'busy' || a.state === 'done' ? 'status' : 'alert'}" data-ws-act="${a.state}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
+}
+// A read that did not give the page what it needs (the paper record, the candidate list) says so where the result would be.
+function wsReadError(err) {
+ const code = String(err.code ?? '');
+ const [reason, next] = /^stage1-library-.*-stale$/.test(code)
+  ? [v1t('页面依据的记录刚变了，页面自动重新读取了一次，仍然对不上。'), v1t('点「刷新进度」，读完后再点这篇论文。')]
+  : wsActReasonFor(code) || wsActKind('read');
+ return `<div class="live-error ws-err" role="alert" data-ws-read-error>${wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}
+ <div class="ws-actions">${wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '')}</div>
+ <details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details></div>`;
 }
 const wsArchiveText = '这是历史归档，不能在这里改。';
 function wsArchiveNote() { return `<p class="wiki-s1-muted">${v1t(wsArchiveText)}</p>`; }
@@ -497,6 +594,7 @@ async function wsConfirmScope(advance) {
   !Number.isSafeInteger(target) || target < 1 || !Number.isSafeInteger(priority) || priority < 1 || new TextEncoder().encode(note).length > 4096) {
   rt.error = v1t('请先把范围填完整'); livePaint(); return;
  }
+ if (typeof realActHintSet === 'function') realActHintSet('ws-confirm=' + (advance ? 'advance' : 'save'));
  await livePost('confirm', {...liveBound(), choices:[{field:'geography', status:values.geography,
   value:values.geography === 'specified' ? String(values.geographyValue).trim() : null, reason:note, user_input:note}],
   formal_target:target, priority_reading_target:priority,
@@ -507,6 +605,7 @@ async function wsConfirmScope(advance) {
  // The old page offered a separate "initialize" button; the new page does it as part of the same click.
  const offer = typeof realInitializationOffer === 'function' ? realInitializationOffer() : null;
  if (offer) {
+  if (typeof realActHintSet === 'function') realActHintSet('ws-confirm=' + (advance ? 'advance' : 'save'));
   await livePost('stage1/initialize', {...liveBound(), offer_ref:offer.offer_ref, offer_sha256:offer.offer_sha256, confirmed:true});
   if (rt.error) { rt.error = v1t('范围已保存，但没能建立这个课题的本地记录：{error}', {error: rt.error}); livePaint(); return; }
  }
@@ -646,13 +745,13 @@ function wsPaperProcess(workId) {
 // Candidate list shown before a delivery exists (DESIGN 8.8).
 function wsCandidatePanel() {
  const library = rt.library, current = rt.paperDetail;
- if (!library?.rows?.length) return `<section class="wiki-s1-card"><h2>${v1t('来源清单')}</h2><p class="wiki-s1-muted">${v1t('这里还没有检索候选。有了检索规划、查询结果，候选会列在这里；交付生成以后换成正式来源清单。')}</p></section>`;
+ if (!library?.rows?.length) return `<section class="wiki-s1-card"><h2>${v1t('来源清单')}</h2>${rt.libraryError ? wsReadError(rt.libraryError) : `<p class="wiki-s1-muted">${v1t('这里还没有检索候选。有了检索规划、查询结果，候选会列在这里；交付生成以后换成正式来源清单。')}</p>`}</section>`;
  const selected = current && realCurrent(current) ? current.row?.work_id : null;
  return `<div class="wiki-s1-columns"><section class="wiki-s1-card"><h2>${v1t('已保存的检索候选 · {n}', {n: esc(library.total)})}</h2>
- <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>
+ <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>${rt.libraryError?.reloaded ? `<p class="wiki-s1-muted" role="status">${v1t('候选列表依据的记录变了，已重新读取第一页。想看更多，请再点「读取更多候选」。')}</p>` : ''}
  <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${esc(wsPlain(row.source_status))}${wsRaw(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
  ${library.next_offset !== null && library.next_offset !== undefined ? wsBtn(v1t('读取更多候选'), 'data-v7-workflow="library-next"', wsLock()) : ''}</section>
- <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2><p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}</section></div>`;
+ <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
 }
 // The evidence-review fold (DESIGN 8.9). Saving goes through the reading view's evidence offers.
 function wsEvidenceReview(claim, workId) {
@@ -722,6 +821,17 @@ document.addEventListener('change', event => {
   if (!save.hasAttribute('data-ws-blocked')) patch(save, wsLock() || (target.checked ? '' : v1t('请先勾选「我已审阅这些注释」')));
  }
 });
+// A disabled button swallows the click without a sound (gap 9): its box lets the click through to the wrapper (CSS), and the
+// wrapper answers with the reason in the same place the result of a real click would be shown.
+document.addEventListener('click', event => {
+ const wrap = event.target?.closest?.('.ws-btn');
+ if (!wrap || event.target !== wrap || !wsOpsActive(apps[0])) return;
+ const button = wrap.querySelector('button[data-v1-write]');
+ if (!button || !button.disabled || typeof realActId !== 'function' || typeof realActNotSent !== 'function') return;
+ const id = realActId(button);
+ if (!id) return;
+ realActNotSent(id, '', wsLock() ? 'locked' : 'blocked', wrap.querySelector('.ws-why')?.textContent || '');
+}, true);
 document.addEventListener('toggle', event => { if (event.target.matches?.('[data-ws-adv]') && event.target.isConnected) rt.wsAdvOpen = event.target.open; }, true);
 
 // Which request produced the last failure: only a submit (non-GET) refused with 4xx is "rejected" (re-review P2).
