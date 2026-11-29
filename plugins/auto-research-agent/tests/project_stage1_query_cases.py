@@ -479,6 +479,7 @@ class ProjectQueryCases(QueryCase):
         limits=None,
         on_verify=None,
         lock_wait=0,
+        lock_waits=None,
         replay_seconds=0,
     ):
         from contextlib import ExitStack
@@ -517,15 +518,17 @@ class ProjectQueryCases(QueryCase):
             for name, value in limits.items():
                 stack.enter_context(patch.object(verification_clock, name, value))
             stack.enter_context(patch.object(runtime_identity, "tree_files", slow_tree))
-            if lock_wait:
-                # The worker's first lock acquisition waits behind the queuing
-                # request and project reads (each holding the lock through
-                # its own verification).
+            if lock_wait or lock_waits:
+                # Worker lock acquisitions wait behind the queuing request and
+                # project reads (each holding the lock through its own
+                # verification). Keys are the worker's acquisition order.
                 stack.enter_context(
                     patch.object(
                         self.intake,
                         "_lock",
-                        _SlowFirstLock(self.intake._lock, clock, lock_wait),
+                        _SlowLock(
+                            self.intake._lock, clock, lock_waits or {0: lock_wait}
+                        ),
                     )
                 )
             if replay_seconds:
@@ -651,6 +654,54 @@ class ProjectQueryCases(QueryCase):
         self.assertEqual(job["error"]["code"], "project-query-bootstrap-expired")
         self.assert_not_activated(state)
 
+    def test_bootstrap_lock_waits_accumulate_across_acquisitions(self):
+        # 5 s at the first acquisition plus 32 s at the first lock of the
+        # after-probe guard (outermost acquisition 7): 37 s in all; counting
+        # only the first wait would still expire.
+        job, state, elapsed, _ = self._timed_bootstrap(
+            "lock-wait-accumulates", lock_waits={0: 5, 7: 32}
+        )
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 37)
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
+
+    def test_bootstrap_repeated_lock_waits_stop_counting_at_the_cap(self):
+        # 35 s + 30 s of waits: only 30 s is skipped, 35 s stays on the clock.
+        job, state, _, _ = self._timed_bootstrap(
+            "lock-wait-repeated-cap", lock_waits={0: 35, 7: 30}
+        )
+        self.assertEqual(job["status"], "execution-unknown")
+        self.assertEqual(
+            job["error"]["code"], "project-query-bootstrap-replay-or-deadline"
+        )
+        self.assert_not_activated(state)
+
+    def test_bootstrap_lock_wait_never_crosses_permit_expiry(self):
+        from research_workspace_native import project_stage1_queries as psq
+
+        def past_expiry(clock):
+            saved = self.intake._load("alice", self.ref)
+            permit = saved["stage1_query_authorization"]["permit"]
+            return max(0.0, permit["expires_at_unix"] + 1 - clock.now)
+
+        # Every wait is skipped (cap lifted), so only the hard permit expiry
+        # can refuse this job.
+        with patch.object(psq, "BOOTSTRAP_LOCK_WAIT_CAP_SECONDS", 10.0**9):
+            job, state, _, _ = self._timed_bootstrap(
+                "lock-wait-permit-expiry", lock_waits={7: past_expiry}
+            )
+        self.assertEqual(job["status"], "execution-unknown")
+        self.assertIn(
+            job["error"]["code"],
+            {
+                "project-query-bootstrap-replay-or-deadline",
+                "project-query-bootstrap-expired",
+            },
+        )
+        self.assert_not_activated(state)
+
     def test_bootstrap_slow_ledger_replay_is_local_verification(self):
         job, state, elapsed, _ = self._timed_bootstrap(
             "slow-replay",
@@ -770,24 +821,36 @@ class ProjectQueryCases(QueryCase):
             )
 
 
-class _SlowFirstLock:
-    """Project lock whose first acquisition by a worker thread takes ``seconds``."""
+class _SlowLock:
+    """Project lock whose N-th outermost worker-thread acquisition takes waits[N] s.
 
-    def __init__(self, inner, clock, seconds):
-        self.inner, self.clock, self.seconds, self.waited = inner, clock, seconds, False
+    Re-entrant acquisitions (the lock is an RLock already held by the worker)
+    never wait, so they are neither counted nor delayed. A value may be a
+    callable of the fake clock returning the seconds.
+    """
+
+    def __init__(self, inner, clock, waits):
+        self.inner, self.clock, self.waits = inner, clock, waits
+        self.count, self.depth = 0, 0
 
     def __enter__(self):
         import threading
 
-        if (
-            not self.waited
-            and threading.current_thread() is not threading.main_thread()
-        ):
-            self.waited = True
-            self.clock.now += self.seconds
-        return self.inner.__enter__()
+        worker = threading.current_thread() is not threading.main_thread()
+        if worker and self.depth == 0:
+            seconds = self.waits.get(self.count, 0)
+            self.count += 1
+            self.clock.now += seconds(self.clock) if callable(seconds) else seconds
+        entered = self.inner.__enter__()
+        if worker:
+            self.depth += 1
+        return entered
 
     def __exit__(self, *exc):
+        import threading
+
+        if threading.current_thread() is not threading.main_thread():
+            self.depth -= 1
         return self.inner.__exit__(*exc)
 
     def acquire(self, *args, **kwargs):

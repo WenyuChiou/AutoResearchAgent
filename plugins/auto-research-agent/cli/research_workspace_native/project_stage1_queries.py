@@ -46,32 +46,52 @@ from . import project_query_run as run_adapter
 FIELDS = BOUND_FIELDS | {"offer_ref", "offer_sha256", "confirmed"}
 
 
-# Seconds a bootstrap worker spent waiting for the project lock: [waited].
+# At most this many seconds of a bootstrap worker's waits for the project lock
+# are left out of its business clock. Kept separate from (though equal to) the
+# probe timeout on purpose: it is a grace for queueing behind other requests,
+# not probe time, and changing one must not silently change the other.
+BOOTSTRAP_LOCK_WAIT_CAP_SECONDS = PROBE_TIMEOUT_SECONDS
+
+
+class _LockWait:
+    """Lock-wait seconds of ONE bootstrap job, counted on its worker thread only."""
+
+    def __init__(self):
+        self.owner = threading.get_ident()
+        self.seconds = 0.0
+
+
 _LOCK_WAIT = contextvars.ContextVar("bootstrap_lock_wait", default=None)
 
 
 @contextmanager
 def _waited(lock):
-    """Take ``lock``; inside a bootstrap worker, record how long the wait took.
+    """Take ``lock``; on a bootstrap worker thread, record how long the wait took.
 
     The worker shares the project lock with the request that queued it (which
     holds it until its intent is saved) and with every read of the project,
     each of which holds it through its own full runtime verification. That
     time is other requests' work, not the probe's, so the worker's business
-    clock does not charge it (bounded, see ``_queued``).
+    clock does not charge it (bounded, see ``_queued``). Only the worker thread
+    that owns the counter adds to it: a helper thread that inherited the
+    context (contextvars.copy_context) never does, so no wait is added twice.
+    Measured with time.time(), the clock of the saved deadline; a forward wall
+    clock step during a wait counts as waiting, within the cap.
     """
     waits = _LOCK_WAIT.get()
-    start = time.time()  # the same clock as the saved deadline
+    start = time.time()
     with lock:
-        if waits is not None:
-            waits[0] += max(0.0, time.time() - start)
+        if waits is not None and waits.owner == threading.get_ident():
+            waits.seconds += max(0.0, time.time() - start)
         yield
 
 
 def _queued():
-    """Lock-wait seconds a bootstrap worker may skip: at most one probe window."""
+    """Lock-wait seconds this bootstrap job may skip, capped per job."""
     waits = _LOCK_WAIT.get()
-    return 0.0 if waits is None else min(waits[0], PROBE_TIMEOUT_SECONDS)
+    if waits is None or waits.owner != threading.get_ident():
+        return 0.0
+    return min(waits.seconds, BOOTSTRAP_LOCK_WAIT_CAP_SECONDS)
 
 
 def _local_files(root):
@@ -82,9 +102,11 @@ def _bootstrap_live(deadline_unix, permit):
     """Saved business deadline minus metered local verification; expiry is hard.
 
     ``deadline_unix`` bounds the probe/I-O work (``bootstrap_probe_seconds``);
-    pure local integrity passes inside the worker's meter and (bounded by one
-    more probe window) the worker's waits for the project lock do not consume
-    it. The permit's ``expires_at_unix`` is compared with the raw clock.
+    pure local integrity passes inside the worker's meter and (up to
+    BOOTSTRAP_LOCK_WAIT_CAP_SECONDS) the worker's waits for the project lock do
+    not consume it. The permit's ``expires_at_unix`` is compared with the raw
+    clock. Worst-case wall time: business limit + lock-wait cap + the
+    verification cap (verification_clock.MAX_SECONDS).
     """
     return (
         time.time() - verification_clock.excluded() - _queued() < deadline_unix
@@ -461,8 +483,9 @@ class ProjectStage1QueryService:
                     request_sha256=request_hash,
                     permit_sha256=state["stage1_query_authorization"]["sha256"],
                     # Business deadline: checked against time.time() minus
-                    # metered local verification (see _bootstrap_live); a
-                    # status read may show it passed while still dispatching.
+                    # metered local verification and the worker's capped
+                    # project-lock waits (see _bootstrap_live); a status read
+                    # may show it passed while still dispatching.
                     deadline_unix=min(
                         permit["expires_at_unix"],
                         time.time() + permit["limits"]["bootstrap_probe_seconds"],
@@ -734,8 +757,9 @@ class ProjectStage1QueryService:
     def _bootstrap_worker(self, credential, ref, request_hash):
         # Local integrity passes get their own file-count budget and do not
         # consume the saved probe deadline; see stage1_retrieval.verification_clock.
-        # Waits for the project lock are counted separately (_waited/_queued).
-        token = _LOCK_WAIT.set([0.0])
+        # Waits for the project lock are counted separately, per job and on
+        # this thread only (_waited/_queued).
+        token = _LOCK_WAIT.set(_LockWait())
         try:
             with verification_clock.metering(verification_clock.Meter()):
                 self._bootstrap_attempt(credential, ref, request_hash)
@@ -780,12 +804,15 @@ class ProjectStage1QueryService:
                 _bootstrap_live(job["deadline_unix"], permit),
                 "project-query-bootstrap-expired",
             )
+            # brief_binding takes the project lock itself; measure that wait too.
+            with _waited(self.intake._lock):
+                objective = self.intake.brief_binding(ref, require_confirmed=True)[
+                    "brief"
+                ]["original_description"]
             seed = CoverageLedger.create(
                 parent,
                 run_id="project-search-" + request_hash[:24],
-                objective=self.intake.brief_binding(ref, require_confirmed=True)[
-                    "brief"
-                ]["original_description"],
+                objective=objective,
                 research_hub_pin=self.config["pin"],
             )
             self._guard(credential, ref, authorization, "after-bootstrap-probe")
