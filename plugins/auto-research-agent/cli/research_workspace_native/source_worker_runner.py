@@ -425,7 +425,41 @@ class ContainedSourceJobRunner(SourceJobRunner):
         )
         return service
 
-    def _guard(self, callback, cutoff):
+    def _guard(self, callback, cutoff, *, full=True):
+        """Run the owner check once, in the guard thread, under a deadline.
+
+        Two kinds of pass (security argument for the split):
+
+        * ``full=True``: the whole ``check_current`` (owner, state, deadlines,
+          grant, reservation, full ledger replay, runtime-tree hash; about
+          4.4 s on an 8 MiB ledger). Never cached: every call verifies for
+          real. It runs at every gate that precedes an external action or a
+          durable write: before the control directory is created, before the
+          child is launched, at each worker gate (before-transport, before-dns,
+          after-dns: DNS, connect and send each come after one of them), after
+          the child exits before its receipt is read and accepted, and after
+          cleanup right before the outcome is saved.
+        * ``full=False``: ``callback.cheap`` when it has one (owner, state,
+          epoch, deadlines, grant, reservation, runner and a byte check of the
+          ledger frontier: ms to tens of ms), else the full callback. It runs
+          on every loop turn, so losing ownership or a changed ledger frontier
+          still stops the child within one turn and one cheap pass.
+
+        Threat -> catching check -> worst delay to detection:
+        owner lost / job state changed / deadline or grant expired -> cheap,
+        every turn (before the split: every turn too, but one pass took
+        ~4.4 s) -> about 0.05 s + one cheap pass. Ledger written between gates
+        -> cheap (manifest and event-log bytes) -> same. Runtime tree or grant
+        scope changed -> only a full pass: next gate, at the latest the pass
+        before saving; before the split it was caught by the next loop turn
+        (<= 2 x 4.4 s). That wider window never ends in an external request or
+        a durable write that skips a full pass, because each of those is
+        preceded by one; a result downloaded in that window is refused, not
+        saved. The worker gives the child no other external step, so no
+        network action has a smaller gate than before-dns / after-dns.
+        """
+        if not full:
+            callback = getattr(callback, "cheap", callback)
         require(
             not self._poisoned and time.monotonic() < cutoff,
             "source-worker-unusable-or-expired",
@@ -904,7 +938,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
             while True:
                 require(time.monotonic() < cutoff, "source-worker-execution-cutoff")
                 require(streams.failure is None, "source-worker-stream-failed")
-                self._guard(callback, cutoff)
+                self._guard(callback, cutoff, full=False)
                 try:
                     frame = streams.incoming.get(
                         timeout=min(0.05, max(0, cutoff - time.monotonic()))
@@ -971,7 +1005,10 @@ class ContainedSourceJobRunner(SourceJobRunner):
                             time.monotonic() < cutoff, "source-worker-admission-late"
                         )
                         event("gate-admitted", sequence=sequence, phase=frame["phase"])
-                        self._guard(callback, cutoff)
+                        # The full pass just above (before the event and the
+                        # admit) is this gate's verification; this one only
+                        # re-confirms ownership right before `admit`.
+                        self._guard(callback, cutoff, full=False)
                         pins()
                     require(
                         time.monotonic() < cutoff,
@@ -1009,7 +1046,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                     time.monotonic() < cutoff and streams.failure is None,
                     "source-worker-terminal-exit-deadline",
                 )
-                self._guard(callback, cutoff)
+                self._guard(callback, cutoff, full=False)
                 time.sleep(min(0.01, max(0, cutoff - time.monotonic())))
             require(process.poll() == 0, "source-worker-terminal-exit-failed")
             self._guard(callback, cutoff)

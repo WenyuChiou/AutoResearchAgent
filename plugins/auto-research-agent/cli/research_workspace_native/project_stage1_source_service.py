@@ -855,7 +855,20 @@ class ProjectStage1SourceService:
             _check(sha(canonical(state)) == before, "source-admission-state-changed")
         return state, job
 
-    def _saved_job_current(self, principal, ref, key):
+    def _saved_job_current(self, principal, ref, key, *, cheap=False):
+        """Check that the saved job is still the one this owner may run.
+
+        ``cheap=False`` is the full verification: it also replays the whole
+        saved ledger and re-hashes the runtime tree (``_current_scope``,
+        about 4.4 s on an 8 MiB ledger). ``cheap=True`` runs every other
+        statement (owner, state, epoch, deadlines, grant, reservation, runner)
+        and replaces only that replay by two byte checks of the ledger frontier
+        the job is bound to: the run manifest and the event log are re-hashed
+        and compared with the saved pins (a few ms to tens of ms). It does not
+        re-verify the runtime tree or the grant scope; the runner runs the full
+        form at every gate that precedes an external request or a durable
+        write (see ContainedSourceJobRunner._guard).
+        """
         state = self.intake._load(principal, ref)
         row = self._validate(state, principal)
         self._check_owner(state)
@@ -883,13 +896,23 @@ class ProjectStage1SourceService:
         grant = row["grants"][job["grant_ref"]]
         run_adapter.check_job(self, principal, ref, job, grant)
         _check(self.clock() < grant["expires_at"], "source-grant-expired", 408)
-        _, ledger = self._current_scope(principal, ref, grant)
-        _check(
-            ledger.state_hash() == job["binding"]["ledger_state_sha256"]
-            and sha((ledger.root / "stage_events.jsonl").read_bytes())
-            == job["binding"]["journal_sha256"],
-            "source-job-ledger-frontier-changed",
-        )
+        if cheap:
+            run = state["stage1_runs"][state["stage1_active"]]
+            root = self.intake._path(ref, run["path"])
+            _check(
+                sha((root / "run_manifest.json").read_bytes()) == run["manifest_sha256"]
+                and sha((root / "stage_events.jsonl").read_bytes())
+                == job["binding"]["journal_sha256"],
+                "source-job-ledger-frontier-changed",
+            )
+        else:
+            _, ledger = self._current_scope(principal, ref, grant)
+            _check(
+                ledger.state_hash() == job["binding"]["ledger_state_sha256"]
+                and sha((ledger.root / "stage_events.jsonl").read_bytes())
+                == job["binding"]["journal_sha256"],
+                "source-job-ledger-frontier-changed",
+            )
         resources = resource_view(self.intake, state, principal)
         reservation = state["project_resource_reservations"]["reservations"].get(
             job["request_sha256"]
@@ -1017,16 +1040,24 @@ class ProjectStage1SourceService:
             output = Path(job["binding"]["output_dir"])
             output.parent.mkdir(parents=True, exist_ok=True)
 
-            def current():
+            def verify(cheap):
                 if pipeline_deadline is not None:
                     pipeline_deadline.check()
                 # The runner's guard gives this check 2 s of its own work; the
                 # wait for the shared project lock is queueing, not that work.
                 with guard_waited(self.intake._lock):
-                    _, actual = self._job_current(principal, ref, key)
+                    _, actual = self._saved_job_current(
+                        principal, ref, key, cheap=cheap
+                    )
                     _check(
                         actual["status"] == "dispatching", "source-job-dispatch-lost"
                     )
+
+            def current():
+                verify(False)
+
+            # The runner calls this every loop turn; see its _guard.
+            current.cheap = lambda: verify(True)
 
             current()
             runner = self._runner_guard(verify=False)
@@ -1034,9 +1065,12 @@ class ProjectStage1SourceService:
             observed = runner.run(
                 deepcopy(job["transport_request"]), output, check_current=current
             )
-            current()
+            # runner.run ended with a full verification (its last guard); this
+            # one only confirms ownership. The durable write below (finish)
+            # verifies in full again.
+            current.cheap()
             result = self._physical_result(job, observed)
-            current()
+            current.cheap()
 
             observation_status = (
                 "source-observation-saved"

@@ -500,6 +500,261 @@ class GuardVerificationMeterTests(unittest.TestCase):
         self.assertFalse(runner._poisoned)
 
 
+class GuardSplitTests(unittest.TestCase):
+    """Cheap owner check every loop turn; full verification only at gates."""
+
+    def setUp(self):
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", identity
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def counting_callback():
+        calls = {"full": 0, "cheap": 0}
+
+        def full():
+            calls["full"] += 1
+
+        def cheap():
+            calls["cheap"] += 1
+
+        full.cheap = cheap
+        return full, calls
+
+    def test_the_cheap_pass_runs_the_cheap_check_not_the_full_one(self):
+        runner = make_runner(guard_timeout=1)
+        callback, calls = self.counting_callback()
+        runner._guard(callback, time.monotonic() + 30, full=False)
+        self.assertEqual(calls, {"full": 0, "cheap": 1})
+
+    def test_the_full_pass_runs_the_full_check(self):
+        runner = make_runner(guard_timeout=1)
+        callback, calls = self.counting_callback()
+        runner._guard(callback, time.monotonic() + 30)
+        self.assertEqual(calls, {"full": 1, "cheap": 0})
+
+    def test_a_callback_without_a_cheap_form_is_still_checked_in_full(self):
+        runner = make_runner(guard_timeout=1)
+        seen = []
+        runner._guard(lambda: seen.append(1), time.monotonic() + 30, full=False)
+        self.assertEqual(seen, [1])
+
+    def test_full_verifications_equal_the_gates_not_the_polls(self):
+        runner = make_runner(guard_timeout=1)
+        callback, calls = self.counting_callback()
+        cutoff = time.monotonic() + 60
+        runner._guard(callback, cutoff)  # before launch
+        for _ in range(3):  # three gates
+            for _ in range(40):  # many polls between gates
+                runner._guard(callback, cutoff, full=False)
+            runner._guard(callback, cutoff)
+        self.assertEqual(calls, {"full": 4, "cheap": 120})
+
+    def test_a_lost_owner_stops_within_one_cheap_pass(self):
+        runner = make_runner(guard_timeout=1)
+
+        def full():
+            raise AssertionError("the cheap pass must not need the full check")
+
+        def cheap():
+            raise RuntimeError("source-owner-lost")
+
+        full.cheap = cheap
+        with self.assertRaisesRegex(RuntimeError, "source-owner-lost"):
+            runner._guard(full, time.monotonic() + 30, full=False)
+
+    def test_every_guard_in_a_loop_is_cheap_unless_it_is_a_gate(self):
+        """Structure: polls never run the full check; gates and edges do."""
+        source = Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        run = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_run"
+        )
+        parents = {}
+        for node in ast.walk(run):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+        def ancestors(node):
+            while node in parents:
+                node = parents[node]
+                yield node
+
+        full_in_loops = []
+        cheap_in_loops = 0
+        for node in ast.walk(run):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_guard"
+            ):
+                continue
+            cheap = any(
+                keyword.arg == "full"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is False
+                for keyword in node.keywords
+            )
+            chain = list(ancestors(node))
+            in_loop = any(isinstance(item, ast.While) for item in chain)
+            in_gate = any(
+                isinstance(item, ast.If)
+                and "frame.get('kind') == 'gate'" in ast.unparse(item.test)
+                for item in chain
+            )
+            if in_loop and cheap:
+                cheap_in_loops += 1
+            if in_loop and not cheap and not in_gate:
+                full_in_loops.append(node.lineno)
+        self.assertEqual(full_in_loops, [], "a poll runs the full verification")
+        # the main loop, the wait for the child's exit, and the gate re-confirm
+        self.assertEqual(cheap_in_loops, 3)
+
+    def test_every_gate_runs_exactly_one_more_full_pass_than_cheap_passes(self):
+        source = Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        run = next(
+            node
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef) and node.name == "_run"
+        )
+        gate = next(
+            node
+            for node in ast.walk(run)
+            if isinstance(node, ast.If)
+            and "frame.get('kind') == 'gate'" in ast.unparse(node.test)
+        )
+        guards = [
+            node
+            for node in ast.walk(gate)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_guard"
+        ]
+        full = [
+            g
+            for g in guards
+            if not any(
+                k.arg == "full" and getattr(k.value, "value", True) is False
+                for k in g.keywords
+            )
+        ]
+        # sdk-parse branch: 2 full; transport branch: 1 full + 1 cheap
+        self.assertEqual((len(guards), len(full)), (4, 3))
+
+
+class CheapJobCheckTests(unittest.TestCase):
+    """The service's cheap check still guards owner, state and the ledger bytes."""
+
+    KEY = "k"
+
+    def setUp(self):
+        import json
+        import tempfile
+
+        from research_workspace_native import project_stage1_source_service as mod
+
+        self.mod = mod
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.manifest = b'{"manifest": 1}'
+        self.journal = b"event-one\nevent-two\n"
+        (self.root / "run_manifest.json").write_bytes(self.manifest)
+        (self.root / "stage_events.jsonl").write_bytes(self.journal)
+        receipt = {"status": "saved"}
+        job = dict(
+            grant_ref="g",
+            request_sha256="rq",
+            binding=dict(
+                owner="o",
+                deadline_at=10**12,
+                journal_sha256=sha(self.journal),
+                ledger_state_sha256="s" * 64,
+                reservation_seconds=5,
+            ),
+            transport_request=dict(resolver_sha256="x"),
+        )
+        self.row = dict(
+            owner="o", jobs={self.KEY: job}, grants={"g": dict(expires_at=10**12)}
+        )
+        state = dict(
+            stage1_active="r1",
+            stage1_runs={"r1": dict(path="led", manifest_sha256=sha(self.manifest))},
+            project_resource_reservations=dict(
+                reservations={
+                    "rq": dict(kind="stage1-source-execute", key=self.KEY, seconds=5)
+                }
+            ),
+        )
+        self.state = state
+
+        def execute(sql, params=()):
+            cursor = mock.Mock()
+            cursor.fetchone.return_value = (json.dumps(receipt),)
+            cursor.fetchall.return_value = [(json.dumps(receipt),)]
+            return cursor
+
+        service = object.__new__(mod.ProjectStage1SourceService)
+        service.intake = mock.Mock()
+        service.intake._load.return_value = state
+        service.intake._path.return_value = self.root
+        service.intake.db.execute.side_effect = execute
+        service.clock = lambda: 0
+        service._validate = mock.Mock(return_value=self.row)
+        service._check_owner = mock.Mock()
+        ledger = mock.Mock()
+        ledger.root = self.root
+        ledger.state_hash.return_value = "s" * 64
+        service._current_scope = mock.Mock(return_value=(None, ledger))
+        service._runner_guard = mock.Mock(return_value=mock.Mock(resolver_sha256="x"))
+        self.service = service
+        for target, value in (
+            ("run_adapter", mock.Mock()),
+            (
+                "resource_view",
+                mock.Mock(return_value=dict(remaining=dict(source_reads=1))),
+            ),
+        ):
+            patcher = mock.patch.object(mod, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def check(self, *, cheap):
+        return self.service._saved_job_current("p", "ref", self.KEY, cheap=cheap)
+
+    def test_the_cheap_check_skips_the_replay_but_the_full_check_runs_it(self):
+        self.check(cheap=True)
+        self.service._current_scope.assert_not_called()
+        self.check(cheap=False)
+        self.service._current_scope.assert_called_once()
+
+    def test_the_cheap_check_still_checks_the_owner(self):
+        self.service._check_owner.side_effect = RuntimeError("source-owner-lost")
+        with self.assertRaisesRegex(RuntimeError, "source-owner-lost"):
+            self.check(cheap=True)
+
+    def test_a_same_size_journal_rewrite_is_refused_by_the_cheap_check(self):
+        (self.root / "stage_events.jsonl").write_bytes(
+            self.journal.replace(b"one", b"ONE")
+        )
+        with self.assertRaisesRegex(Exception, "source-job-ledger-frontier-changed"):
+            self.check(cheap=True)
+
+    def test_a_changed_manifest_is_refused_by_the_cheap_check(self):
+        (self.root / "run_manifest.json").write_bytes(b'{"manifest": 2}')
+        with self.assertRaisesRegex(Exception, "source-job-ledger-frontier-changed"):
+            self.check(cheap=True)
+
+    def test_the_full_check_still_refuses_a_changed_journal(self):
+        (self.root / "stage_events.jsonl").write_bytes(b"other\n")
+        with self.assertRaisesRegex(Exception, "source-job-ledger-frontier-changed"):
+            self.check(cheap=False)
+
+
 class PublicCodeTests(unittest.TestCase):
     def test_the_poison_codes_reach_the_page(self):
         for code in (
