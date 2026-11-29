@@ -1929,6 +1929,7 @@ const v1Text = {
  "列出登记材料": {en:"List registered materials", tw:"列出登記材料"},
  "读取一份登记材料": {en:"Read one registered material", tw:"讀取一份登記材料"},
  "对话许可没有通过核对，界面只读，发送关闭": {en:"The chat permit did not pass the check; the interface is read only and sending is off", tw:"對話許可沒有通過核對，介面唯讀，傳送關閉"},
+ "「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。": {en:"“{step}” was stopped: this action has no explanation in this language that you could confirm, so nothing was sent. Switch to Simplified Chinese to continue.", tw:"「{step}」被攔下了：這個操作沒有可確認的本語言說明，所以沒有送出。請切換到簡體中文再繼續。"},
  "这段说明还没有本语言版本，请切到简体中文再操作": {en:"This explanation has no version in this language yet. Switch to Simplified Chinese before acting.", tw:"這段說明還沒有本語言版本，請切換到簡體中文再操作"}
 
 };
@@ -2129,6 +2130,15 @@ let v1Last = null;
 function v1IsNotWrite(control) {
  return V1_NOT_A_WRITE.some(entry => { const at = entry.indexOf('='); return at < 0 ? control.hasAttribute?.(entry) : control.getAttribute?.(entry.slice(0, at)) === entry.slice(at + 1); });
 }
+// What a control is for the guard: marked (data-v1-write, or a form with a marked control) and inside a card root.
+function v1Describe(control, path = []) {
+ const tag = control.tagName;
+ // A form is judged by its submit control: the click on the marked button is followed by a submit event on the form.
+ const marked = !!(control.hasAttribute?.('data-v1-write') || control.closest?.('[data-v1-write]') || (tag === 'FORM' && control.querySelector?.('[data-v1-write]')));
+ const hasCard = !!(control.closest?.('[data-v1-card]') || control.closest?.('section') || path.find(node => node?.dataset?.v1Component));
+ const text = String(control.innerText || control.getAttribute?.('aria-label') || control.value || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+ return {at: Date.now(), marked, hasCard, control, text, label: String(tag).toLowerCase() + ' ' + (control.getAttributeNames ? control.getAttributeNames().filter(n => n.startsWith('data-')).join(' ') : '')};
+}
 function v1Interaction(event) {
  const path = event?.composedPath ? event.composedPath() : [event?.target];
  const origin = path[0];
@@ -2141,22 +2151,55 @@ function v1Interaction(event) {
  const writer = tag === 'BUTTON' || (tag === 'INPUT' && ['file', 'submit', 'button'].includes(control.type)) || event.type === 'submit';
  if (!writer) return;
  if (v1IsNotWrite(control)) return;
- // A form is judged by its submit control: the click on the marked button is followed by a submit event on the form.
- const marked = control.hasAttribute?.('data-v1-write') || !!control.closest('[data-v1-write]') || (tag === 'FORM' && !!control.querySelector?.('[data-v1-write]'));
- const hasCard = !!(control.closest('[data-v1-card]') || control.closest('section') || path.find(node => node?.dataset?.v1Component));
- v1Last = {at: Date.now(), marked, hasCard, label: tag.toLowerCase() + ' ' + (control.getAttributeNames ? control.getAttributeNames().filter(n => n.startsWith('data-')).join(' ') : '')};
+ v1Last = v1Describe(control, path);
+}
+// The control that started the write that is being handled right now. Entry functions of the page call it on their
+// first line (still inside the click handler, so the click is at most a moment old) and pass the result to the request
+// function, so a request sent minutes later is still judged by its own control and never by the clock.
+function v1Trigger() {
+ return v1Last && Date.now() - v1Last.at <= 1000 ? v1Last : null;
 }
 // Requests that are POSTs but are not a new write started by a click, so the last click says nothing about them:
 // the chunks and the finish of an upload whose start already passed the guard (the user may click a tab meanwhile),
-// and the read-only Stage 3 inspect. Everything else with a body (new write intents) is judged by the last click.
+// and the read-only Stage 3 inspect. Everything else with a body (new write intents) is judged by its control.
 const V1_GUARD_EXEMPT = [/^\/api\/v9\/upload\/(chunk|finish)$/, /\/stage3\/planning\/inspect$/];
-function v1WriteGuard(where) {
+const v1GuardWarned = new Set();
+// Which control judges the request: the one passed in (a trigger from v1Trigger(), or an element), else the last click
+// inside V1_WRITE_WINDOW_MS. Simplified Chinese is the base language: its texts never fall back, so nothing can be
+// agreed to without a translation there. The guard therefore only warns once per trigger and lets the request go.
+// In en and tw an unmarked or card-less control is refused with a visible note in the current language.
+function v1WriteGuard(where, control) {
  if (V1_GUARD_EXEMPT.some(re => re.test(String(where).split('?')[0]))) return;
- if (!v1Last || Date.now() - v1Last.at > V1_WRITE_WINDOW_MS) return;
- if (v1Last.marked && v1Last.hasCard) return;
- const why = v1Last.marked ? 'its control has no card root' : 'its control is not marked data-v1-write';
- if (typeof console !== 'undefined') console.error('v1: write request refused (' + why + '): ' + where + ' <- ' + v1Last.label);
+ let rec = null;
+ if (control) rec = control.marked !== undefined ? control : v1Describe(control);
+ else if (v1Last && Date.now() - v1Last.at <= V1_WRITE_WINDOW_MS) rec = v1Last;
+ if (!rec) return;
+ if (rec.marked && rec.hasCard) return;
+ const why = rec.marked ? 'its control has no card root' : 'its control is not marked data-v1-write';
+ if (v1Locale() === 'zh') {
+  if (!v1GuardWarned.has(rec.label)) {
+   v1GuardWarned.add(rec.label);
+   if (typeof console !== 'undefined') console.warn('v1: write request without a card gate allowed in zh (' + why + '): ' + where + ' <- ' + rec.label);
+  }
+  return;
+ }
+ if (typeof console !== 'undefined') console.error('v1: write request refused (' + why + '): ' + where + ' <- ' + rec.label);
+ v1GuardNotice(rec);
  throw new Error('v1-write-without-card-gate');
+}
+// The visible side of a refusal: a note in the card of the control (or, when there is none, in the page's alert area),
+// in the current language, saying which step was stopped and how to go on.
+function v1GuardNotice(rec) {
+ const text = v1t('「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。', {step: rec.text || rec.label});
+ const card = rec.control?.isConnected !== false && (rec.control?.closest?.('[data-v1-card]') || rec.control?.closest?.('section'));
+ if (card && typeof document !== 'undefined' && document.createElement) {
+  let note = card.querySelector?.('[data-v1-guard-notice]');
+  if (!note) { note = document.createElement('p'); note.setAttribute('role', 'alert'); note.setAttribute('data-v1-guard-notice', ''); card.insertBefore(note, card.firstChild); }
+  note.textContent = text;
+ } else if (typeof v1Notice === 'function') v1Notice(text, false);
+ else if (typeof document !== 'undefined' && document.body) {
+  const note = document.createElement('p'); note.setAttribute('role', 'alert'); note.setAttribute('data-v1-guard-notice', ''); note.textContent = text; document.body.prepend(note);
+ }
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
  for (const type of ['click', 'keydown', 'submit', 'change']) window.addEventListener(type, v1Interaction, true);
