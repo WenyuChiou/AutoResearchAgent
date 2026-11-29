@@ -12,7 +12,7 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "cli")]
 from research_workspace_native import project_stage1
 from stage1_ledger import validation
-from stage1_retrieval import verification_clock
+from stage1_retrieval import runtime_identity, verification_clock
 
 
 class LedgerReplayClockTests(unittest.TestCase):
@@ -52,6 +52,7 @@ class LedgerReplayClockTests(unittest.TestCase):
                     lambda path: SimpleNamespace(root=Path(path)),
                 ),
                 verification_clock.metering(meter),
+                runtime_identity.request_scope(),
             ):
                 project_stage1.ProjectStage1Service._ledger(service, state, binding)
                 skipped = verification_clock.excluded()

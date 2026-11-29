@@ -26,7 +26,7 @@ from .verification import comparison
 from .sources import SourceReads
 from stage1_coverage.rounds import CoverageReplay
 from stage1_coverage.policy import evaluate
-from stage1_retrieval import verification_clock
+from stage1_retrieval import runtime_identity, verification_clock
 
 
 COUNT_NAMES = (
@@ -463,10 +463,12 @@ def _replay_evidence(root, verify_runtime):
 
     Replay reads only files inside the ledger root (manifest, stage_events.jsonl,
     record streams, artifacts, coverage view); the runtime pin it may verify is
-    embedded in the manifest, whose bytes are hashed here. Every file's relative
-    path, size and mtime is included, so an append, rewrite, addition or removal
-    changes the key. Runtime tree bytes outside the ledger are not re-read: like
-    runtime_identity's request scope, one request trusts one runtime reading.
+    embedded in the manifest, whose bytes are hashed here, as are the bytes of
+    ``stage_events.jsonl`` (the event log), so a same-size rewrite that restores
+    its mtime still changes the key. Every other file contributes its relative
+    path, size and mtime, which catches an append, rewrite, addition or removal
+    under normal writes but not a deliberate same-size rewrite with a restored
+    mtime. Runtime tree bytes outside the ledger are not re-read.
     Returns (key, file count); key is None if the evidence is unreadable.
     """
     root = Path(root).resolve()
@@ -479,31 +481,32 @@ def _replay_evidence(root, verify_runtime):
                 relative = Path(base, name).relative_to(root).as_posix()
                 files.append((relative, info.st_size, info.st_mtime_ns))
         manifest = digest((root / "run_manifest.json").read_bytes())
-        events = os.lstat(root / "stage_events.jsonl")
+        events = digest((root / "stage_events.jsonl").read_bytes())
     except OSError:
         return None, len(files)
-    key = (
-        str(root),
-        bool(verify_runtime),
-        manifest,
-        (events.st_size, events.st_mtime_ns),
-        tuple(files),
-    )
+    key = (str(root), bool(verify_runtime), manifest, events, tuple(files))
     return key, len(files)
 
 
 def validate_run_scoped(root, *, verify_runtime=True):
-    """``validate_run`` that replays one unchanged ledger once per request.
+    """``validate_run`` that replays one unchanged ledger once per READ request.
 
-    Reuse needs an active verification meter (one per HTTP request; see
-    stage1_retrieval.verification_clock.scope_store); without one this is
+    Reuse needs both an active verification meter and the read-only request
+    scope (``runtime_identity.request_scope``, opened only around a GET). Writes
+    and workers therefore always replay in full, including the runtime
+    verification that must run again right before a write. Without both this is
     exactly ``validate_run``. A cached report is reused only when the ledger's
-    change evidence still equals the evidence taken before and after the
-    replay that produced it, and only valid reports are kept. Callers get a
-    deep copy. The replay itself is a pure local read/hash pass and is marked
-    as local verification.
+    change evidence still equals the evidence taken before and after the replay
+    that produced it, and only valid reports are kept. Callers get a deep copy.
+    The replay is deterministic local computation (no callbacks, subprocess,
+    network or durable write); it is marked as local verification with a budget
+    sized by file count, although its time also grows with the event count.
     """
-    store = verification_clock.scope_store(REPLAY_STORE)
+    store = (
+        verification_clock.scope_store(REPLAY_STORE)
+        if runtime_identity.in_read_scope()
+        else None
+    )
     if store is None:
         return validate_run(root, verify_runtime=verify_runtime)
     key, files = _replay_evidence(root, verify_runtime)

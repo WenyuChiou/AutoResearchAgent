@@ -1,7 +1,7 @@
 """One request replays one unchanged saved ledger once; nothing outlives it."""
 
 # ruff: noqa: E402 -- exercise the CLI package from the tests directory.
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import sys
@@ -13,7 +13,24 @@ from unittest import mock
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "cli")]
 from research_workspace_native import planned_queries, project_stage1
 from stage1_ledger import validation
-from stage1_retrieval import verification_clock
+from stage1_retrieval import runtime_identity, verification_clock
+
+
+@contextmanager
+def read_request():
+    """What project_host.do_GET opens: a request meter plus the read scope."""
+    with (
+        verification_clock.metering(verification_clock.Meter()) as meter,
+        runtime_identity.request_scope(),
+    ):
+        yield meter
+
+
+@contextmanager
+def write_request():
+    """A POST or worker: a meter, but never the read-only scope."""
+    with verification_clock.metering(verification_clock.Meter()) as meter:
+        yield meter
 
 
 class Replay:
@@ -108,7 +125,7 @@ class LedgerReplayScopeTests(unittest.TestCase):
         replay = Replay()
         with (
             self.patched(replay),
-            verification_clock.metering(verification_clock.Meter()) as meter,
+            read_request() as meter,
         ):
             self.stage1_read()
             self.query_read()
@@ -121,9 +138,26 @@ class LedgerReplayScopeTests(unittest.TestCase):
         replay = Replay()
         with self.patched(replay):
             for _ in range(2):
-                with verification_clock.metering(verification_clock.Meter()):
+                with read_request():
                     self.stage1_read()
                     self.stage1_read()
+        self.assertEqual(replay.calls, 2)
+
+    def test_write_request_replays_before_and_after_the_intent_save(self):
+        # _mutate: reserve (preflight) and work each read the ledger; the second
+        # read must verify again because a write follows it.
+        replay = Replay()
+        with self.patched(replay), write_request():
+            self.stage1_read()
+            self.stage1_read()
+            self.query_read()
+        self.assertEqual(replay.calls, 3)
+
+    def test_read_scope_without_a_meter_never_reuses(self):
+        replay = Replay()
+        with self.patched(replay), runtime_identity.request_scope():
+            self.stage1_read()
+            self.stage1_read()
         self.assertEqual(replay.calls, 2)
 
     def test_no_active_meter_never_reuses(self):
@@ -155,15 +189,30 @@ class LedgerReplayScopeTests(unittest.TestCase):
             path.write_bytes(b"[]")
             os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 10**9))
 
+        def same_size_events_rewrite():
+            # Same size, mtime restored: only the event bytes can tell.
+            path = self.root / "stage_events.jsonl"
+            info = path.stat()
+            data = path.read_bytes()
+            path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
         def added():
             (self.root / "artifacts" / "b.json").write_bytes(b"{}")
 
-        for change in (append, touch, manifest, same_size_rewrite, added):
+        for change in (
+            append,
+            touch,
+            manifest,
+            same_size_rewrite,
+            same_size_events_rewrite,
+            added,
+        ):
             with self.subTest(change=change.__name__):
                 replay = Replay()
                 with (
                     self.patched(replay),
-                    verification_clock.metering(verification_clock.Meter()),
+                    read_request(),
                 ):
                     self.scoped()
                     self.scoped()
@@ -180,7 +229,7 @@ class LedgerReplayScopeTests(unittest.TestCase):
         replay = Replay(during=append)
         with (
             self.patched(replay),
-            verification_clock.metering(verification_clock.Meter()),
+            read_request(),
         ):
             self.scoped()
             self.scoped()
@@ -195,7 +244,7 @@ class LedgerReplayScopeTests(unittest.TestCase):
             with self.subTest(error=replay.error):
                 with (
                     self.patched(replay),
-                    verification_clock.metering(verification_clock.Meter()),
+                    read_request(),
                 ):
                     for _ in range(2):
                         if replay.error is None:
@@ -209,7 +258,7 @@ class LedgerReplayScopeTests(unittest.TestCase):
         replay = Replay()
         with (
             self.patched(replay),
-            verification_clock.metering(verification_clock.Meter()),
+            read_request(),
         ):
             first = self.scoped()
             first["valid"] = False
@@ -226,7 +275,7 @@ class LedgerReplayScopeTests(unittest.TestCase):
         replay = Replay()
         with (
             self.patched(replay),
-            verification_clock.metering(verification_clock.Meter()),
+            read_request(),
         ):
             self.scoped()
             self.scoped()
