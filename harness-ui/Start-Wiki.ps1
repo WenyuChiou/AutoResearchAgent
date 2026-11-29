@@ -123,6 +123,16 @@ if ($EnableRunGrant -and -not $Real) {
 # Filled by Initialize-Real (only with -Real).
 $RealQueryRuntime = ''; $RealMaterials = ''; $RealCodex = ''; $RealCodexHome = ''; $RealLimitsFile = ''; $RealSha = ''
 
+function Get-Sha256Hex([string]$Path) {
+    # .NET directly: Get-FileHash is a script function of Microsoft.PowerShell.Utility and is missing when
+    # Windows PowerShell inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh).
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return (-join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })) } finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Invoke-Sync {
     param([string]$File, [string]$Arguments, [string]$WorkDir, [int]$TimeoutMs = 120000)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -375,7 +385,7 @@ function Start-WikiMain {
     $py = ($results | Where-Object { $_.Id -eq 'python' } | Select-Object -First 1).Extra
     if (-not $py) { Write-Host '没有可用的 Python。' -ForegroundColor Red; return 1 }
     if (-not (Test-Path -LiteralPath $Helper)) { Write-Host ('找不到 helper 文件：' + $Helper) -ForegroundColor Red; return 1 }
-    $helperSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Helper).Hash.ToLower()
+    $helperSha = (Get-Sha256Hex $Helper)
 
     # ---- -PrintCommand: show the command line, create and start nothing -------------------------------
     if ($PrintCommand) {
@@ -608,7 +618,7 @@ function Initialize-Real {
         return 2
     }
     # The one file whose bytes are looked at: hash only, compared with the value you gave.
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $RealQueryRuntime).Hash.ToLower()
+    $actual = (Get-Sha256Hex $RealQueryRuntime)
     if ($actual -ne $RealSha) {
         Write-Host ('[real-sha-mismatch] 配置文件的 sha256 和给定值不一致，拒绝启动。实际 ' + $actual + '，给定 ' + $RealSha) -ForegroundColor Red
         return 2

@@ -40,6 +40,16 @@ $script:Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:Results = New-Object System.Collections.ArrayList
 
 # Levels: 必需 (required) | 建议 (advisory) | 仅前端测试 | 仅真实运行
+function Get-Sha256Hex([string]$Path) {
+    # .NET directly: Get-FileHash is a script function of Microsoft.PowerShell.Utility and is missing when
+    # Windows PowerShell inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh).
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return (-join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })) } finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 function Add-Result {
     param([string]$Id, [string]$Name, [string]$Level, [bool]$Ok, [string]$Message, [string]$Fix = '', $Extra = $null)
     $item = [pscustomobject]@{ Id = $Id; Name = $Name; Level = $Level; Ok = $Ok; Message = $Message; Fix = $Fix; Extra = $Extra }
@@ -175,7 +185,7 @@ $vendorFix = '在仓库根目录运行一句：python harness-ui\setup_vendor.py
 if (Test-Path -LiteralPath $vendor -PathType Leaf) {
     $wantSha = $null
     try { $wantSha = ((Get-Content -LiteralPath (Join-Path $script:Repo 'harness-ui\renderer\vendor\three.core.provenance.json') -Raw -Encoding UTF8) | ConvertFrom-Json).archive_member_sha256 } catch { }
-    $haveSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $vendor).Hash.ToLower()
+    $haveSha = (Get-Sha256Hex $vendor)
     if ($wantSha -and $haveSha -ne $wantSha) {
         Add-Result 'vendor' '前端依赖 three.core.js' '必需' $false '文件存在，但哈希和仓库记录的不一致（文件损坏或版本不对）' $vendorFix
     } else {
