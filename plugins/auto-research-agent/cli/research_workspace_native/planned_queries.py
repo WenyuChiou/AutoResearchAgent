@@ -10,7 +10,7 @@ import time
 
 from stage1_deliverable.common import canonical, sha
 from stage1_coverage.run import CoverageLedger
-from stage1_ledger.validation import validate_run
+from stage1_ledger.validation import validate_run, validate_run_scoped
 from stage1_retrieval import verification_clock
 from stage1_retrieval.runner import execute as execute_backend, identifier_for
 from stage1_retrieval.receipt import command
@@ -31,6 +31,11 @@ from research_workspace_native.query_storage import (
     check_writer_paths,
 )
 from research_workspace_native.query_execution_source import check_execution_source
+from research_workspace_native.stage_inputs import (
+    query_ledger_has_room,
+    tree_digest,
+    tree_usage,
+)
 from .project_run_authority import RunActionGuard
 
 
@@ -337,7 +342,7 @@ class PlannedQueryService:
             ),
             "query-pending-write",
         )
-        report = validate_run(ledger.root)
+        report = validate_run_scoped(ledger.root)
         require(report["valid"], "query-saved-ledger-invalid")
         events = ledger.events()
         current = tree_sha(ledger.root)
@@ -784,9 +789,15 @@ class PlannedQueryService:
                     current = self.store.snapshot(p["pid"])
                     require(current["owner"]["token"] == p["owner"], "query-owner-lost")
                 if event == "before-runner":
+                    usage = tree_usage(item["ledger_root"])
                     require(
-                        tree_sha(item["ledger_root"]) == current["query_ledger_sha256"],
+                        usage["sha256"] == current["query_ledger_sha256"],
                         "query-ledger-changed",
+                    )
+                    # Refuse while unsent: a ledger pushed past the streamed
+                    # bounds by a sent query could not save its new fingerprint.
+                    require(
+                        query_ledger_has_room(usage), "query-ledger-capacity-exhausted"
                     )
                 else:
                     require(
@@ -986,7 +997,11 @@ class PlannedQueryService:
                 p["pid"], p["owner"], None, "query-worker-observation", row
             ) as state:
                 state["intents"][key] = row
-                state["query_ledger_sha256"] = tree_sha(p["item"]["ledger_root"])
+                # Unmetered: a local-verification budget failure here would drop
+                # the observation of a query that was already sent.
+                state["query_ledger_sha256"] = tree_digest(
+                    p["item"]["ledger_root"], metered=False
+                )
 
     def close(self):
         with self._lock:

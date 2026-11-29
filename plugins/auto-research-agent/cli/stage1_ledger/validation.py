@@ -1,6 +1,9 @@
 """Replay references and derived records. This does not judge scientific truth."""
 
+from copy import deepcopy
 from datetime import datetime
+import os
+from pathlib import Path
 
 from .bindings import claim_binding, completion_binding, import_binding
 
@@ -23,6 +26,7 @@ from .verification import comparison
 from .sources import SourceReads
 from stage1_coverage.rounds import CoverageReplay
 from stage1_coverage.policy import evaluate
+from stage1_retrieval import runtime_identity, verification_clock
 
 
 COUNT_NAMES = (
@@ -461,6 +465,78 @@ def validate_run(root, *, verify_runtime=True):
         report["coverage"] = coverage_report
     if sources.starts:
         report["source_reads"] = sources.report() if not errors else None
+    return report
+
+
+REPLAY_STORE = "stage1-ledger-replay"
+
+
+def _replay_evidence(root, verify_runtime):
+    """Change evidence for everything ``validate_run`` reads under ``root``.
+
+    Replay reads only files inside the ledger root (manifest, stage_events.jsonl,
+    record streams, artifacts, coverage view); the runtime pin it may verify is
+    embedded in the manifest, whose bytes are hashed here, as are the bytes of
+    ``stage_events.jsonl`` (the event log), so a same-size rewrite that restores
+    its mtime still changes the key. Every other file contributes its relative
+    path, size and mtime, which catches an append, rewrite, addition or removal
+    under normal writes but not a deliberate same-size rewrite with a restored
+    mtime. Runtime tree bytes outside the ledger are not re-read.
+    Returns (key, file count); key is None if the evidence is unreadable.
+    """
+    root = Path(root).resolve()
+    files = []
+    try:
+        for base, directories, names in os.walk(root):
+            directories.sort()
+            for name in sorted(names):
+                info = os.lstat(os.path.join(base, name))
+                relative = Path(base, name).relative_to(root).as_posix()
+                files.append((relative, info.st_size, info.st_mtime_ns))
+        manifest = digest((root / "run_manifest.json").read_bytes())
+        events = digest((root / "stage_events.jsonl").read_bytes())
+    except OSError:
+        return None, len(files)
+    key = (str(root), bool(verify_runtime), manifest, events, tuple(files))
+    return key, len(files)
+
+
+def validate_run_scoped(root, *, verify_runtime=True):
+    """``validate_run`` that replays one unchanged ledger once per READ request.
+
+    The replay is always marked as local verification when a meter is active
+    (deterministic local computation: no callbacks, subprocess, network or
+    durable write), so it never counts against a request deadline. Its budget
+    is sized by file count, although its time also grows with the event count.
+
+    Reuse additionally needs the read-only request scope
+    (``runtime_identity.request_scope``, opened only around a GET). Writes and
+    workers therefore replay in full every time, including the runtime
+    verification that must run again right before a write. A cached report is
+    reused only when the ledger's change evidence still equals the evidence
+    taken before and after the replay that produced it, and only valid reports
+    are kept. Callers get a deep copy. Computing the key walks and lstat's every
+    file and hashes the manifest and event log: about 3-4 ms for 8-25 files
+    (2.5-8 MB), but 96-116 ms for an 814-file ledger (mostly the lstat calls).
+    """
+    if not runtime_identity.in_read_scope():
+        files = sum(len(names) for _, _, names in os.walk(root))
+        with verification_clock.local_verification(files):
+            return validate_run(root, verify_runtime=verify_runtime)
+    store = verification_clock.scope_store(REPLAY_STORE)
+    if store is None:
+        return validate_run(root, verify_runtime=verify_runtime)
+    key, files = _replay_evidence(root, verify_runtime)
+    if key is not None and key in store:
+        return deepcopy(store[key])
+    with verification_clock.local_verification(files):
+        report = validate_run(root, verify_runtime=verify_runtime)
+    if (
+        key is not None
+        and report.get("valid") is True
+        and _replay_evidence(root, verify_runtime)[0] == key
+    ):
+        store[key] = deepcopy(report)
     return report
 
 

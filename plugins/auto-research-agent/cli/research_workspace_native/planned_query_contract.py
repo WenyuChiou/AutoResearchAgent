@@ -13,7 +13,7 @@ from stage1_coverage.run import CoverageLedger
 from stage1_retrieval.receipt import check_pin
 from stage1_retrieval.runtime_identity import verify_identity
 from research_workspace_native.session_api import SessionApiError
-from research_workspace_native.stage_inputs import snapshot_inputs, source_digest
+from research_workspace_native.stage_inputs import tree_digest
 
 REF = re.compile(r"[A-Za-z0-9_-]{1,64}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
@@ -78,7 +78,7 @@ def raw_file(value, expected, maximum=65536):
 
 
 def tree_sha(root):
-    return source_digest(snapshot_inputs({1: {"ledger_root": str(root)}, 2: None}))
+    return tree_digest(root)
 
 
 def inspect_registration(ref, item, *, require_ready=True, allow_closed=False):

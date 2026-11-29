@@ -24,21 +24,56 @@ const savedResults = liveResults;
 const savedModelOutputs = liveModelOutputs;
 const savedOtherPage = otherPage;
 const savedRefresh=liveRefresh;
+// ---- Stale ledger state (gap 10). The ledger hash the page holds is rt.overview.stage1.ledger.state_sha256. It goes into
+// the screening list, screening-detail and next-page paths and into every ledger-bound write body (realLedgerBody).
+// A write made elsewhere changes it; the service then answers 409 and the page used to stay silent.
+const REAL_STALE_READS=new Set(['stage1-library-ledger-state-stale','stage1-library-projection-stale','stage1-library-input-version-stale']);
+let realRestating=null;
+function realSyncBasis(){if(rt.workflowBasis!==realBasis()){rt.paperDetail=null;rt.sourceOffer=null;rt.readingView=null;rt.coverageIndex=null;rt.workflowBasis=realBasis();}}
+// Re-read only the overview (one request) so the next request carries the current hash.
+function realRestate(ref=rt.ref){
+ if(realRestating)return realRestating;
+ return realRestating=(async()=>{
+  const overview=await liveRequest(projectPath(ref,'overview'));
+  if(ref!==rt.ref)return false;
+  if(overview.project.project_ref!==ref)throw new Error('project-binding-mismatch');
+  rt.overview=overview;realSyncBasis();return true;
+ })().finally(()=>{realRestating=null;});
+}
+// A read built from the current state: on a stale-state 409, re-read the state once and run it once more. Writes never come here.
+async function realReadFresh(run){
+ try{return await run();}
+ catch(error){
+  if(!REAL_STALE_READS.has(error?.message))throw error;
+  if(await realRestate()===false)throw error;
+  try{return await run();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
+ }
+}
+async function realLoadLibrary(ref){
+ return realReadFresh(async()=>{
+  const p=rt.overview?.project,s=rt.overview?.stage1;
+  if(!p||!s?.ledger)return null;
+  const value=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/0`));
+  if(value.project_ref!==ref||value.input_version!==p.input_version)throw new Error('screening-project-binding-differs');
+  return value;
+ });
+}
 liveRefresh=async function(...args){
  await savedRefresh(...args);
  if(!liveReal())return;
  const ref=rt.ref,epoch=rt.epoch,p=rt.overview?.project,s=rt.overview?.stage1;
- if(rt.workflowBasis!==realBasis()){rt.paperDetail=null;rt.sourceOffer=null;rt.readingView=null;rt.coverageIndex=null;rt.workflowBasis=realBasis();}
+ realSyncBasis();
  if(!rt.realPhasePinned&&s?.progress?.next_action?.phase_id){rt.phase=s.progress.next_action.phase_id;livePaint();}
- rt.library=null;
+ rt.library=null;rt.libraryError=null;
  if(!p||!s?.ledger)return;
  try{
-  const value=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/0`));
+  const value=await realLoadLibrary(ref);
   if(ref!==rt.ref||epoch!==rt.epoch)return;
-  if(value.project_ref!==ref||value.input_version!==p.input_version)throw new Error('screening-project-binding-differs');
   rt.library=value;livePaint();
- }catch(error){if(epoch===rt.epoch){rt.error=error.message;livePaint();}}
+ }catch(error){if(epoch===rt.epoch){rt.error=error.message;rt.libraryError={code:error.message,afterRetry:error.afterRetry===true};livePaint();}}
 };
+// The paper read was overtaken by a refresh (every 10 s while something runs): its answer is dropped, and the page says so.
+function realPaperSuperseded(index){rt.paperLoading=null;rt.paperError={code:'paper-read-superseded',afterRetry:false,index};livePaint();}
 function realLibrary(){
  const library=rt.library;
  if(!library?.rows?.length)return '';
@@ -73,7 +108,18 @@ livePost = async function(tail,body,ref=rt.ref){
       resource_envelope:'Launch limits '+JSON.stringify(limits)+'; external search consent: '+(ticked.external_search?'yes':'no')+'; public source read consent: '+(ticked.public_source_read?'yes':'no')+'. No scoring or later-stage execution.',
       budgets:limits,consent:ticked};
   }
-  return savedPost(tail,body,ref);
+  const id=realActHintTake()||realActId(typeof v1Trigger==='function'?v1Trigger()?.control:null)||'tail='+tail;
+  // livePost returns without a word while the page is busy or reading; the click must still be answered on the page.
+  if(rt.busy||rt.loading||rt.pending||rt.controlHeld){realActNotSent(id,tail,'locked');return;}
+  const act=realActBegin(id,tail,body),seq=realPostSeq;
+  await savedPost(tail,body,ref);
+  if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
+  const post=realLastPost;
+  // livePost keeps rt.pending for an answer it could not tie to the request: that is an unknown result, whatever the status code said
+  // a restored owner needs no second tick: the confirmation belongs to this one restore
+  if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
+  realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
+  livePaint();
 };
 liveHeader = app => {
  let html=savedHeader(app).replace(rl('仓库离线 case · 非研究结论','Repository offline case · not research findings'),liveReal()?rl('真实调用验收 · 覆盖未完成','Live integration run · coverage incomplete'):rl('仓库离线 case · 非研究结论','Repository offline case · not research findings'));
@@ -202,13 +248,26 @@ liveReason = reason => {
 document.addEventListener('click',async e=>{
   const paperButton=e.target.closest('[data-real-paper]');
   if(paperButton&&liveReal()){
-   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,p=rt.overview.project,s=rt.overview.stage1,l=rt.library;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;livePaint();
-   try{const value=await liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`));if(ref!==rt.ref||epoch!==rt.epoch)return;if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;livePaint();}catch(error){rt.error=error.message;livePaint();}return;
+   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperLoading=index;livePaint();
+   const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`));};
+   try{
+    let value;
+    try{value=await fetchDetail();}
+    catch(error){
+     // The ledger changed since the page read it: read the state again, reload the list under the new hash, ask once more.
+     if(!REAL_STALE_READS.has(error?.message))throw error;
+     await realRestate(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
+     rt.library=await realLoadLibrary(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
+     if(!rt.library)throw error;
+     try{value=await fetchDetail();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
+    }
+    if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;rt.paperLoading=null;livePaint();
+   }catch(error){if(ref===rt.ref){rt.error=error.message;rt.paperError={code:error.message,afterRetry:error.afterRetry===true,index};rt.paperLoading=null;livePaint();}}return;
   }
   const outputButton=e.target.closest('[data-real-output]');
   if(outputButton){e.preventDefault();const ref=rt.ref,epoch=rt.epoch,r0=rt.modelHistory.actions[Number(outputButton.dataset.realOutput)],r=r0.result||r0;let text='',offset=0;try{for(let n=0;n<32;n++){const part=await liveRequest(projectPath(ref,`models/outputs/${r.output_ref}/${offset}`));if(ref!==rt.ref||epoch!==rt.epoch)return;if(part.project_ref!==ref||part.output_ref!==r.output_ref||part.output_sha256!==r.output_sha256||part.offset!==offset)throw new Error('model-output-binding-mismatch');text+=part.text;if(part.next_offset===null)break;offset=part.next_offset;}rt.modelOutput={ref,sha:r.output_sha256,text};livePaint();}catch(err){rt.error=err.message;livePaint();}return;}
   const b=e.target.closest('[data-real-action]');if(!b||!liveReal())return;
-  e.preventDefault();e.stopImmediatePropagation();const action=b.dataset.realAction;
+  e.preventDefault();e.stopImmediatePropagation();const action=b.dataset.realAction;realActHintSet(realActId(b));
   if(action==='initialize'){
    if(apps[0].stage!==1||liveDisabled())return;
    const o=realInitializationOffer();
@@ -225,16 +284,81 @@ document.addEventListener('click',async e=>{
   }
   if(action==='compile-plan'){
    if(!realPlanDraftCurrent()||rt.busy||rt.loading||rt.pending||rt.planDraft.mode==='reviewed-import'&&!realPlanImportReady())return;
-   try{const text=document.querySelector('[data-real-plan]').value,request=JSON.parse(text);rt.planDraft.text=text;await livePost('compile',{...liveBound(),request,as_of:new Date().toISOString().slice(0,10)});}catch(error){rt.error=error.message;livePaint();}return;
+   try{const text=document.querySelector('[data-real-plan]').value,request=JSON.parse(text);rt.planDraft.text=text;await livePost('compile',{...liveBound(),request,as_of:new Date().toISOString().slice(0,10)});}catch(error){rt.error=error.message;realActNotSent(realActId(b),'compile','invalid',error.message);}return;
   }
   if(['authorize-plan','plan'].includes(action)&&!realPlanningState().allowed){rt.error=realPlanningBlockMessage();livePaint();return;}
   if(action==='authorize-plan'){const words=realResearcherWords('authorize-plan');if(!words)return;const ok=realCanSend();await livePost('models/authorize',{...liveBound(),operation:'plan-search',user_input:words,confirmed:true});realReasonDone('authorize-plan',ok);return;}
   if(action==='plan'){const o=realModelOffers().find(o=>o.available&&o.operation==='plan-search');if(o)return livePost('models/actions',{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true});}
-  if(action.startsWith('query-')){const q=rt.overview.stage1.query_execution;const o=action==='query-restore-owner'?realQueryOwnerOffer():q?.[{'query-authorize':'authorization_offer','query-bootstrap':'bootstrap_offer','query-execute':'query_offer'}[action]];if(!o)return;const body={...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true};if(action==='query-authorize'){const words=realResearcherWords('query-authorize');if(!words)return;body.user_input=words;}const ok=realCanSend(),sent=await livePost('stage1/'+action,body);if(action==='query-authorize')realReasonDone(action,ok);return sent;}
+  if(action.startsWith('query-')){const q=rt.overview.stage1.query_execution;const o=action==='query-restore-owner'?realQueryOwnerOffer():q?.[{'query-authorize':'authorization_offer','query-bootstrap':'bootstrap_offer','query-execute':'query_offer'}[action]];if(!o){realActNotSent(realActId(b),'stage1/'+action,'offer-missing');return;}const body={...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true};if(action==='query-authorize'){const words=realResearcherWords('query-authorize');if(!words)return;body.user_input=words;}const ok=realCanSend(),sent=await livePost('stage1/'+action,body);if(action==='query-authorize')realReasonDone(action,ok);return sent;}
 },true);
 
+// ---- One feedback record for every write click (gaps 9, 13, 15, 18): rt.act = {id, ref, tail, state, ...}.
+// state: busy (request sent) | done | fail | not-sent (the click did not send anything). The V1 page draws it next to the
+// button (wsActSlot in wiki-stage1-ops.js). Slow requests (a busy Host takes 40-47 s) get a second line after 10 s.
+const realActSlowMs=10000;
+let realActHint=null,realActTimer=null,realPostSeq=0,realReqSeq=0,realLastPost=null;
+function realActId(control){
+ const get=name=>control?.getAttribute?.(name);
+ for(const name of ['data-v7-workflow','data-real-action','data-live-action','data-ws-confirm']){const value=get(name);if(value!==null&&value!==undefined)return name.slice(5)+'='+value;}
+ return control?.hasAttribute?.('data-ws-advance')?'ws-advance':'';
+}
+function realActHintSet(id){realActHint=id?{id,at:Date.now()}:null;}
+function realActHintPeek(){return realActHint&&Date.now()-realActHint.at<=400?realActHint.id:'';}
+function realActHintTake(){const id=realActHintPeek();realActHint=null;return id;}
+function realActSet(act){clearTimeout(realActTimer);rt.act=act;return act;}
+function realActBegin(id,tail,body){
+ const act=realActSet({id,ref:rt.ref,tail,state:'busy',slow:false,t0:Date.now(),decision:body?.decision,work:body?.work_ref});
+ realActTimer=setTimeout(()=>{if(rt.act===act&&act.state==='busy'){act.slow=true;livePaint();}},realActSlowMs);
+ return act;
+}
+function realActEnd(act,fields){if(rt.act===act)clearTimeout(realActTimer);Object.assign(act,fields);return rt.act===act;}
+// The click sent nothing: say so on the page. why: locked | offer-missing | record-not-current | reason-required | invalid | guard
+// A record that is waiting for its result is never replaced: the request is out, and a note that says "not sent" would be false.
+// The extra click is only counted on it (act.again), and the result of the request is what the page shows in the end.
+function realActNotSent(id,tail,why,detail){
+ if(rt.act&&rt.act.state==='busy'&&rt.act.ref===rt.ref){rt.act.again=(rt.act.again||0)+1;livePaint();return;}
+ realActSet({id,ref:rt.ref,tail,state:'not-sent',why,detail:detail||'',t0:Date.now()});livePaint();
+}
+async function realActRun(id,tail,run){
+ const act=realActBegin(id,tail);livePaint();
+ try{const value=await run();realActEnd(act,value===false?{state:'fail',kind:'read',code:'read-discarded'}:{state:'done',outcome:'confirmed'});livePaint();return value;}
+ catch(error){realActEnd(act,{state:'fail',code:error?.message,kind:error?.status>=400&&error?.status<500?'refused':'read'});livePaint();throw error;}
+}
+// What a 2xx answer really says. "saved" is only claimed when the service has committed (intake receipts carry status "saved" only
+// after the commit, project_intake.py _intent). Classes: confirmed = committed result; accepted = taken in, not finished;
+// queued = put in a queue, not started (sources/execute job_status "queued"); dispatched = handed to the worker, result still to come
+// (query-execute query_status "dispatch-unobserved" inside a saved receipt: the normal moment right after the worker starts);
+// unknown = the service itself says it cannot tell. The table of response shapes is pinned in test_wiki_v1_write_feedback.cjs.
+const REAL_UNKNOWN=new Set(['execution-unknown','failed-or-unknown','dispatch-unobserved']);
+const REAL_ACCEPTED=new Set(['running','intent-recorded','dispatching','bootstrap-queued','submitted','in_progress','content-review-pending']);
+const REAL_CONFIRMED=new Set(['saved','completed','authorized','plan-validated-not-executed','permission-saved-not-executed','owner-restored-history-only','known-unsent','refused-known-unsent','result-observed']);
+function realOutcome(value){
+ if(!value||typeof value!=='object')return 'accepted';
+ if(value.result_unknown===true||value.outcome==='unknown'||value.outcome==='result-unknown')return 'unknown';
+ const names=[value.status,value.query_status,value.source_status,value.job_status,value.outcome].filter(x=>typeof x==='string');
+ if(value.status==='saved'&&names.includes('dispatch-unobserved'))return 'dispatched';
+ if(names.some(x=>REAL_UNKNOWN.has(x)))return 'unknown';
+ if(names.includes('queued'))return 'queued';
+ if(value.pending===true||names.some(x=>REAL_ACCEPTED.has(x)))return 'accepted';
+ return names.some(x=>REAL_CONFIRMED.has(x))?'confirmed':'accepted';
+}
+// Every POST passes here once: whether one was sent and how it ended is read from realLastPost, never guessed.
+const realOldRequest=liveRequest;
+liveRequest=async function(path,body,...rest){
+ realReqSeq++;
+ if(!body)return realOldRequest(path,body,...rest);
+ realPostSeq++;
+ try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path,value};return value;}
+ catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
+};
 // The researcher's own words, written on the page. Without them no authorization is sent.
-function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();}return words;}
+function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();realActNotSent(realActHintPeek(),'','reason-required');realFocusReason(action);}return words;}
+// The reason box lives in a card that may be folded: open the fold and put the cursor in the box, instead of only reporting the error.
+function realFocusReason(action){
+ const box=document.querySelector(`[data-wsg-reason-words="${action}"]`);if(!box)return;
+ for(let node=box.parentElement;node;node=node.parentElement)if(node.tagName==='DETAILS'&&!node.open)node.open=true;
+ if(typeof box.scrollIntoView==='function')box.scrollIntoView({block:'center'});if(typeof box.focus==='function')box.focus();
+}
 // livePost returns early (no error) while the page is busy; the request was then never sent, so keep the words.
 function realCanSend(){return !(rt.busy||rt.loading||rt.pending||rt.controlHeld);}
 function realReasonDone(action,wasSent){if(wasSent&&!rt.error&&typeof wsgClearReason==='function'){wsgClearReason(action);livePaint();}}
@@ -355,7 +479,8 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.matches('[data-real-plan]')&&realPlanDraftCurrent()&&!rt.busy&&!rt.loading&&!rt.pending)rt.planDraft.text=e.target.value;if(e.target.matches('[data-v7-followup-question]'))rt.followupDraft={...realFollowupDraft(),question:e.target.value};});
 document.addEventListener('click',async e=>{
- const button=e.target.closest('[data-v7-workflow]');if(!button||!liveReal())return;e.preventDefault();e.stopImmediatePropagation();if(rt.busy||rt.loading||rt.pending||button.disabled||rt.workflowReading)return;
+ const button=e.target.closest('[data-v7-workflow]');if(!button||!liveReal())return;e.preventDefault();e.stopImmediatePropagation();const actId=realActId(button),actStart=Date.now(),reqStart=realReqSeq;if(rt.busy||rt.loading||rt.pending||button.disabled||rt.workflowReading){if(!button.disabled)realActNotSent(actId,'','locked');return;}
+ realActHintSet(actId);
  const action=button.dataset.v7Workflow,index=Number(button.dataset.v7Index),s=rt.overview?.stage1,p=rt.overview?.project,detail=rt.paperDetail,work=realCurrent(detail)&&detail.binding?.ledger_state_sha256===s?.ledger?.state_sha256?detail.row?.work_id:null;
  const read=async(tail,property)=>{rt.workflowReading=true;try{return await realRead(tail,property);}finally{rt.workflowReading=false;}};
  try{
@@ -379,9 +504,10 @@ document.addEventListener('click',async e=>{
   }
   if(action==='library-next'){
    const l=rt.library;if(!l||l.next_offset===null)return;const ref=rt.ref,basis=realBasis();rt.workflowReading=true;
-   try{const page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`));if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
+   try{let page;try{page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`));}catch(error){if(!REAL_STALE_READS.has(error?.message))throw error;await realRestate(ref);if(ref!==rt.ref)return;rt.library=await realLoadLibrary(ref);rt.libraryError={code:error.message,afterRetry:false,reloaded:true};livePaint();return;}if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
   }
-  if(action==='source-preview'&&work)return await read('stage1/sources/works/'+encodeURIComponent(work),'sourceOffer');
+  if(action==='source-preview'&&work)return await realActRun(actId,'stage1/sources/works',()=>read('stage1/sources/works/'+encodeURIComponent(work),'sourceOffer'));
+  if(action==='source-preview'||(action==='screen'&&!work)){realActNotSent(actId,'','record-not-current');return;}
   if(action==='source-recover-owner'){
    if(apps[0].stage!==1)return;const o=realSourceRecoveryOffer();if(!o)return;
    return await livePost('stage1/sources/recover-owner',{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true});
@@ -418,5 +544,5 @@ document.addEventListener('click',async e=>{
    else if(!['open-round','close-round'].includes(o.operation))return;
    return await livePost('stage1/coverage',{...realLedgerBody(),operation:o.operation,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
   }
- }catch(error){rt.error=error.message;livePaint();}
+ }catch(error){rt.error=error.message;if(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart)livePaint();else if(realReqSeq!==reqStart)realActEnd(realActSet({id:actId,ref:rt.ref,tail:'',state:'fail',kind:'read',code:error.message,t0:Date.now()}),{}),livePaint();else realActNotSent(actId,'','invalid',error.message);}
 },true);
