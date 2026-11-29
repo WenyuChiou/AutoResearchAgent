@@ -99,7 +99,43 @@ function wsgConsentCard() {
   (n, s) => `${v1t('勾选表示：这个课题可以联网检索公开文献，最多')} <code>${esc(n)}</code> ${v1t('次检索，总共最多')} <code>${esc(s)}</code> ${v1t('秒（来自这次启动的上限）')}`)}
  ${wsgConsentRow('public_source_read', 'source', v1t('同意读取公开来源'), limits?.source_reads,
   (n, s) => `${v1t('勾选表示：可以读取公开来源的原文，最多')} <code>${esc(n)}</code> ${v1t('次，总共最多')} <code>${esc(s)}</code> ${v1t('秒（来自这次启动的上限）')}`)}
+ ${wsgConfirmStep()}
  </section>`;
+}
+
+// The step before 「保存并确认范围」 really sends (gaps 3 and 14): each consent on its own line, what ticking and not ticking
+// means, the unticked ones marked loudly. Nothing is saved until the second button is pressed.
+function wsgConsentLines() {
+ const ticked = wsgScopeConsent(), limits = wsgLimits() || {}, zero = !wsgPositive(limits.seconds);
+ return [
+  {field: 'external_search', label: v1t('同意外部检索'), on: ticked.external_search,
+   yes: v1t('勾了：这个课题可以联网检索公开文献。'),
+   no: v1t('没勾：这个课题之后不能联网检索，也就没有候选论文。范围保存后目前不能修改。')},
+  {field: 'public_source_read', label: v1t('同意读取公开来源'), on: ticked.public_source_read,
+   yes: v1t('勾了：这个课题可以读取公开来源的原文。'),
+   no: v1t('没勾：这个课题之后不能取源、不能读全文，也就没有证据。范围保存后目前不能修改。')}
+ ].map(row => ({...row, zero}));
+}
+function wsgConfirmStep() {
+ const form = wsgFormFor(rt.ref);
+ if (!form.confirming || wsReadonly()) return '';
+ const lines = wsgConsentLines(), off = lines.filter(row => !row.on);
+ const gate = (typeof wsScopeGate === 'function' ? wsScopeGate(apps[0]) : '') || '';
+ return `<div class="ws-consent-step" data-wsg-confirm-step role="group" aria-label="${v1t('保存之前，请逐项确认两个同意项')}">
+ <h3>${v1t('保存之前，请逐项确认两个同意项')}</h3>
+ ${off.length ? `<p class="ws-blocked" role="alert">${wsTag('block', v1t('有 {n} 项没勾', {n: off.length}))} ${v1t('请确认你是故意不勾的。保存之后范围目前不能修改（需要后台）。')}</p>` : `<p class="wiki-s1-muted">${v1t('两项都勾了。保存之后范围目前不能修改（需要后台）。')}</p>`}
+ <ul class="ws-consent-lines">${lines.map(row => `<li class="${row.on ? 'ws-consent-on' : 'ws-consent-off'}" data-wsg-consent-line="${row.field}" data-on="${row.on}">${wsTag(row.on ? 'done' : 'block', row.on ? v1t('勾了') : v1t('没勾'))} <b>${row.label}</b>：${esc(row.on ? row.yes : row.no)}${row.zero && !row.on ? ` <small class="ws-why">${v1t('这次启动的上限是 0，这项勾不了。')}</small>` : ''}</li>`).join('')}</ul>
+ <div class="ws-actions">${wsBtn(v1t('确认这些选择并保存'), `data-ws-confirm="${esc(form.confirming)}" data-ws-final`, gate, 'hs-button-primary')}<button type="button" class="hs-button" data-wsg-confirm-cancel>${v1t('返回修改')}</button></div></div>`;
+}
+// What the service really stored (project.settings.consent), read back, so a wrong tick is seen at once and not at source time.
+function wsgConsentReadback() {
+ const consent = rt.overview?.project?.settings?.consent;
+ if (!consent || typeof consent !== 'object' || !wsScopeConfirmed()) return '';
+ const word = value => value === true ? v1t('同意') : value === false ? v1t('不同意') : v1t('未提供');
+ return `<section class="wiki-s1-card ws-consent-readback" data-ws-consent-readback>
+ <p><b>${v1t('已保存的同意项')}</b>：${v1t('外部检索 {a}；读取公开来源 {b}', {a: word(consent.external_search), b: word(consent.public_source_read)})}</p>
+ ${consent.public_source_read === false ? `<p class="ws-blocked" role="status">${wsTag('block', v1t('不能取源'))} ${v1t('这个课题没有同意读取公开来源：不能取源、不能读全文，也就没有证据。范围保存后目前不能修改（需要后台）；要继续取源，只能新建课题并把两项同意都勾上。')}</p>` : ''}
+ ${consent.external_search === false ? `<p class="ws-blocked" role="status">${wsTag('block', v1t('不能检索'))} ${v1t('这个课题没有同意外部检索：不能联网检索，也就没有候选论文。')}</p>` : ''}</section>`;
 }
 
 // ---------- run tab: words box, limits, validity, creation ----------
@@ -256,7 +292,7 @@ wsRunTab = function (app) {
  const html = wsgPrevRunTab(app);
  const marker = '<div class="ws-ps-head">';
  const at = html.indexOf(marker);
- return at < 0 ? html : html.slice(0, at) + wsgCardHtml() + html.slice(at);
+ return at < 0 ? html : html.slice(0, at) + wsgConsentReadback() + wsgCardHtml() + html.slice(at);
 };
 function wsgPatchSubmit(app) {
  const cache = rt.wsg, project = rt.overview?.project;
@@ -352,6 +388,8 @@ document.addEventListener('change', event => {
  }
 });
 document.addEventListener('click', event => {
+ const cancel = event.target.closest?.('[data-wsg-confirm-cancel]');
+ if (cancel) { wsgFormFor(rt.ref).confirming = null; livePaint(); return; }
  const button = event.target.closest?.('[data-wsg-submit]');
  if (button && !button.disabled) wsgSubmit();
 });

@@ -100,3 +100,11 @@ p.ws-run { background:none; padding:0; }
 .ws-act-not-sent { color:#8a5a12; }
 .ws-act .ws-tag { margin-inline-end:6px; }
 .ws-act .ws-tech { display:block; margin-top:4px; }
+/* consent step before the scope is saved, consent readback, an action without a result yet */
+.ws-consent-step { margin-top:16px; border:2px solid #a1392b; border-radius:8px; padding:16px 20px; background:#fff; }
+.ws-consent-lines { list-style:none; margin:12px 0; padding:0; display:grid; gap:10px; }
+.ws-consent-lines li { border-radius:6px; padding:10px 12px; border:1px solid #c4d1cd; }
+.ws-consent-lines .ws-consent-off { border:2px solid #a1392b; background:#f6e8e5; font-weight:600; }
+.ws-consent-lines .ws-consent-on { background:#e4f0ed; }
+.ws-consent-readback p, .ws-inflight p { margin:6px 0; }
+.ws-inflight { border-left:4px solid #8a5a12; }
