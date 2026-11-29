@@ -6,7 +6,9 @@ service, loading history or reopening SQLite never initializes/probes a runtime.
 
 from copy import deepcopy
 from contextlib import contextmanager
+import contextvars
 import json
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -18,7 +20,13 @@ from stage1_ledger.validation import validate_run
 from stage1_retrieval import verification_clock
 from stage1_retrieval.runner import execute as execute_backend
 from .planned_queries import PlannedQueryService
-from .planned_query_contract import HASH, KEY, require, tree_sha
+from .planned_query_contract import (
+    HASH,
+    KEY,
+    PROBE_TIMEOUT_SECONDS,
+    require,
+    tree_sha,
+)
 from .project_coverage_hint import coverage_requirement_hint
 from .project_intake_contract import BOUND_FIELDS, _fields, _text
 from .project_query_permit import (
@@ -38,15 +46,48 @@ from . import project_query_run as run_adapter
 FIELDS = BOUND_FIELDS | {"offer_ref", "offer_sha256", "confirmed"}
 
 
+# Seconds a bootstrap worker spent waiting for the project lock: [waited].
+_LOCK_WAIT = contextvars.ContextVar("bootstrap_lock_wait", default=None)
+
+
+@contextmanager
+def _waited(lock):
+    """Take ``lock``; inside a bootstrap worker, record how long the wait took.
+
+    The worker shares the project lock with the request that queued it (which
+    holds it until its intent is saved) and with every read of the project,
+    each of which holds it through its own full runtime verification. That
+    time is other requests' work, not the probe's, so the worker's business
+    clock does not charge it (bounded, see ``_queued``).
+    """
+    waits = _LOCK_WAIT.get()
+    start = time.time()  # the same clock as the saved deadline
+    with lock:
+        if waits is not None:
+            waits[0] += max(0.0, time.time() - start)
+        yield
+
+
+def _queued():
+    """Lock-wait seconds a bootstrap worker may skip: at most one probe window."""
+    waits = _LOCK_WAIT.get()
+    return 0.0 if waits is None else min(waits[0], PROBE_TIMEOUT_SECONDS)
+
+
+def _local_files(root):
+    return sum(len(names) for _, _, names in os.walk(root))
+
+
 def _bootstrap_live(deadline_unix, permit):
     """Saved business deadline minus metered local verification; expiry is hard.
 
     ``deadline_unix`` bounds the probe/I-O work (``bootstrap_probe_seconds``);
-    pure local integrity passes inside the worker's meter do not consume it.
-    The permit's ``expires_at_unix`` is compared with the raw clock.
+    pure local integrity passes inside the worker's meter and (bounded by one
+    more probe window) the worker's waits for the project lock do not consume
+    it. The permit's ``expires_at_unix`` is compared with the raw clock.
     """
     return (
-        time.time() - verification_clock.excluded() < deadline_unix
+        time.time() - verification_clock.excluded() - _queued() < deadline_unix
         and time.time() < permit["expires_at_unix"]
     )
 
@@ -461,7 +502,7 @@ class ProjectStage1QueryService:
         )
 
     def _save_job(self, principal, ref, key, change, *, run=None):
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             self.intake.db.execute("BEGIN IMMEDIATE")
             try:
                 state = self.intake._load(principal, ref)
@@ -513,7 +554,7 @@ class ProjectStage1QueryService:
                 raise
 
     def _guard(self, credential, ref, authorization, phase, *, expansion=None):
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             principal, state = self._state(credential, ref)
             require(
                 not self.closing
@@ -543,7 +584,7 @@ class ProjectStage1QueryService:
         )
 
         # Finish this verifier with callback-free byte/binding checks too.
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 current.get("stage1_query_authorization") == authorization,
@@ -575,7 +616,7 @@ class ProjectStage1QueryService:
             403,
         )
         # A trusted admission callback can still mutate settings/config; recheck.
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 not self.closing
@@ -589,7 +630,7 @@ class ProjectStage1QueryService:
             self.verify_source, ref, source_item, phase, execute_backend
         )
 
-        with self.intake._lock:
+        with _waited(self.intake._lock):
             _, current = self._state(credential, ref)
             require(
                 not self.closing
@@ -693,14 +734,19 @@ class ProjectStage1QueryService:
     def _bootstrap_worker(self, credential, ref, request_hash):
         # Local integrity passes get their own file-count budget and do not
         # consume the saved probe deadline; see stage1_retrieval.verification_clock.
-        with verification_clock.metering(verification_clock.Meter()):
-            self._bootstrap_attempt(credential, ref, request_hash)
+        # Waits for the project lock are counted separately (_waited/_queued).
+        token = _LOCK_WAIT.set([0.0])
+        try:
+            with verification_clock.metering(verification_clock.Meter()):
+                self._bootstrap_attempt(credential, ref, request_hash)
+        finally:
+            _LOCK_WAIT.reset(token)
 
     def _bootstrap_attempt(self, credential, ref, request_hash):
         entered, service = False, None
         principal = self.intake._principal(credential)
         try:
-            with self.intake._lock:
+            with _waited(self.intake._lock):
                 _, state = self._state(credential, ref)
                 job = deepcopy(state["stage1_query_jobs"][request_hash])
                 authorization = deepcopy(state["stage1_query_authorization"])
@@ -750,15 +796,21 @@ class ProjectStage1QueryService:
                 citation_backends=["semantic-scholar"],
             )
             seed.open_round()
-            report = validate_run(parent)
+            # Replay and tree hashes are pure local reads (no process, no
+            # network); the copy between them is a local write and stays counted.
+            with verification_clock.local_verification(_local_files(parent)):
+                report = validate_run(parent)
             require(
                 report["valid"] and _bootstrap_live(job["deadline_unix"], permit),
                 "project-query-bootstrap-replay-or-deadline",
             )
-            parent_hash = tree_sha(parent)
+            with verification_clock.local_verification(_local_files(parent)):
+                parent_hash = tree_sha(parent)
             shutil.copytree(parent, working)
+            with verification_clock.local_verification(_local_files(working)):
+                clone_hash = tree_sha(working)
             require(
-                tree_sha(working) == parent_hash,
+                clone_hash == parent_hash,
                 "project-query-bootstrap-clone-differs",
             )
             receipt = dict(
@@ -792,7 +844,7 @@ class ProjectStage1QueryService:
                 manifest_sha256=receipt["ledger_manifest_sha256"],
                 query_owned=True,
             )
-            with self.intake._lock:
+            with _waited(self.intake._lock):
                 self._save_job(
                     principal,
                     ref,

@@ -471,7 +471,15 @@ class ProjectQueryCases(QueryCase):
     # Saved probe deadline counts external actions only; local verification
     # has its own file-count budget (stage1_retrieval.verification_clock).
     def _timed_bootstrap(
-        self, key, *, verify_seconds=0, admit_seconds=0, limits=None, on_verify=None
+        self,
+        key,
+        *,
+        verify_seconds=0,
+        admit_seconds=0,
+        limits=None,
+        on_verify=None,
+        lock_wait=0,
+        replay_seconds=0,
     ):
         from contextlib import ExitStack
         from time import time as wall_time
@@ -509,6 +517,27 @@ class ProjectQueryCases(QueryCase):
             for name, value in limits.items():
                 stack.enter_context(patch.object(verification_clock, name, value))
             stack.enter_context(patch.object(runtime_identity, "tree_files", slow_tree))
+            if lock_wait:
+                # The worker's first lock acquisition waits behind the queuing
+                # request and project reads (each holding the lock through
+                # its own verification).
+                stack.enter_context(
+                    patch.object(
+                        self.intake,
+                        "_lock",
+                        _SlowFirstLock(self.intake._lock, clock, lock_wait),
+                    )
+                )
+            if replay_seconds:
+                from research_workspace_native import project_stage1_queries as psq
+
+                real_replay = psq.validate_run
+
+                def slow_replay(root):
+                    clock.now += replay_seconds  # a slow local ledger replay
+                    return real_replay(root)
+
+                stack.enter_context(patch.object(psq, "validate_run", slow_replay))
             stack.enter_context(
                 patch(
                     "stage1_retrieval.runtime_identity.verify_identity",
@@ -605,6 +634,34 @@ class ProjectQueryCases(QueryCase):
             },
         )
         self.assert_not_activated(state)
+
+    def test_bootstrap_waiting_for_the_project_lock_does_not_spend_probe_deadline(
+        self,
+    ):
+        job, state, elapsed, _ = self._timed_bootstrap("lock-wait", lock_wait=35)
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 35)  # > the 30 s saved probe deadline
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
+
+    def test_bootstrap_lock_wait_excluded_at_most_one_probe_window(self):
+        job, state, _, _ = self._timed_bootstrap("lock-wait-cap", lock_wait=61)
+        self.assertEqual(job["status"], "refused-known-unsent")
+        self.assertEqual(job["error"]["code"], "project-query-bootstrap-expired")
+        self.assert_not_activated(state)
+
+    def test_bootstrap_slow_ledger_replay_is_local_verification(self):
+        job, state, elapsed, _ = self._timed_bootstrap(
+            "slow-replay",
+            replay_seconds=31,
+            limits=dict(PER_FILE_SECONDS=10.0),
+        )
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 31)
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
 
     def test_bootstrap_last_callback_deadline_is_unknown_and_does_not_activate(self):
         self._late_bootstrap("callback")
@@ -711,3 +768,30 @@ class ProjectQueryCases(QueryCase):
                 expected_records_sha256="0" * 64,
                 expected_ledger_state_sha256="0" * 64,
             )
+
+
+class _SlowFirstLock:
+    """Project lock whose first acquisition by a worker thread takes ``seconds``."""
+
+    def __init__(self, inner, clock, seconds):
+        self.inner, self.clock, self.seconds, self.waited = inner, clock, seconds, False
+
+    def __enter__(self):
+        import threading
+
+        if (
+            not self.waited
+            and threading.current_thread() is not threading.main_thread()
+        ):
+            self.waited = True
+            self.clock.now += self.seconds
+        return self.inner.__enter__()
+
+    def __exit__(self, *exc):
+        return self.inner.__exit__(*exc)
+
+    def acquire(self, *args, **kwargs):
+        return self.inner.acquire(*args, **kwargs)
+
+    def release(self):
+        return self.inner.release()
