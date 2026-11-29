@@ -1,4 +1,4 @@
-// While a source fetch, a paper reading or a bootstrap runs, the page must not send GET /overview on its timer (p19 field finding).
+// While a source fetch, a paper reading or a bootstrap runs, the page must not send GET /overview on its timer (found in a real run).
 // The backend's overview holds the project store lock for the whole read (10-45 s on the real data), a running source job's guard
 // waits only 2 s for that lock, and the 10-second refresh used to win: the Host's fetching broke. No project GET avoids that lock
 // (see the comment above realRefreshPaused in renderer/src/real-runtime.js), so the timer waits for the job's own limit instead.

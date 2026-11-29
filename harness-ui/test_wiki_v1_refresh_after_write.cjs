@@ -1,4 +1,4 @@
-// What the page does after a write and while something is still running (p19 field findings, 2026-11-29):
+// What the page does after a write and while something is still running (found in a real run):
 //   1. an action that sits in "dispatch-unobserved" used to stop the automatic refresh: nothing re-read it for minutes;
 //   2. a write that was only dispatched / queued got one re-read, and when the service had not landed yet that read showed
 //      the old state, so nothing re-read again (it worked for some queries and not for others);
