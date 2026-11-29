@@ -15,7 +15,7 @@ from stage1_deliverable.common import identifier, private_output, sha
 from stage1_export.bundle import export_run, validate_export
 from stage1_ledger.journal import canonical
 from stage1_ledger.readiness import readiness
-from stage1_ledger.validation import validate_run
+from stage1_ledger.validation import validate_run, validate_run_scoped
 
 from .project_intake import ProjectIntakeService
 from .project_intake_contract import _fields, _text
@@ -108,7 +108,10 @@ class ProjectStage1Service:
             == run["manifest_sha256"],
             "stage1-ledger-manifest-differs",
         )
-        report = validate_run(ledger.root)
+        # Replay only reads and hashes the saved ledger files: a pure local
+        # integrity pass, measured apart from the request deadline and done once
+        # per request for an unchanged ledger (validate_run_scoped).
+        report = validate_run_scoped(ledger.root)
         _check(report["valid"], "stage1-ledger-replay-failed")
         if run.get("query_owned") and run.get("last_checkpoint") is not None:
             _check(

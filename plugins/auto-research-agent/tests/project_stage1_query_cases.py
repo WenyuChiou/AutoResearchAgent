@@ -471,7 +471,16 @@ class ProjectQueryCases(QueryCase):
     # Saved probe deadline counts external actions only; local verification
     # has its own file-count budget (stage1_retrieval.verification_clock).
     def _timed_bootstrap(
-        self, key, *, verify_seconds=0, admit_seconds=0, limits=None, on_verify=None
+        self,
+        key,
+        *,
+        verify_seconds=0,
+        admit_seconds=0,
+        limits=None,
+        on_verify=None,
+        lock_wait=0,
+        lock_waits=None,
+        replay_seconds=0,
     ):
         from contextlib import ExitStack
         from time import time as wall_time
@@ -509,6 +518,29 @@ class ProjectQueryCases(QueryCase):
             for name, value in limits.items():
                 stack.enter_context(patch.object(verification_clock, name, value))
             stack.enter_context(patch.object(runtime_identity, "tree_files", slow_tree))
+            if lock_wait or lock_waits:
+                # Worker lock acquisitions wait behind the queuing request and
+                # project reads (each holding the lock through its own
+                # verification). Keys are the worker's acquisition order.
+                stack.enter_context(
+                    patch.object(
+                        self.intake,
+                        "_lock",
+                        _SlowLock(
+                            self.intake._lock, clock, lock_waits or {0: lock_wait}
+                        ),
+                    )
+                )
+            if replay_seconds:
+                from research_workspace_native import project_stage1_queries as psq
+
+                real_replay = psq.validate_run
+
+                def slow_replay(root):
+                    clock.now += replay_seconds  # a slow local ledger replay
+                    return real_replay(root)
+
+                stack.enter_context(patch.object(psq, "validate_run", slow_replay))
             stack.enter_context(
                 patch(
                     "stage1_retrieval.runtime_identity.verify_identity",
@@ -605,6 +637,82 @@ class ProjectQueryCases(QueryCase):
             },
         )
         self.assert_not_activated(state)
+
+    def test_bootstrap_waiting_for_the_project_lock_does_not_spend_probe_deadline(
+        self,
+    ):
+        job, state, elapsed, _ = self._timed_bootstrap("lock-wait", lock_wait=35)
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 35)  # > the 30 s saved probe deadline
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
+
+    def test_bootstrap_lock_wait_excluded_at_most_one_probe_window(self):
+        job, state, _, _ = self._timed_bootstrap("lock-wait-cap", lock_wait=61)
+        self.assertEqual(job["status"], "refused-known-unsent")
+        self.assertEqual(job["error"]["code"], "project-query-bootstrap-expired")
+        self.assert_not_activated(state)
+
+    def test_bootstrap_lock_waits_accumulate_across_acquisitions(self):
+        # 5 s at the first acquisition plus 32 s at the first lock of the
+        # after-probe guard (outermost acquisition 7): 37 s in all; counting
+        # only the first wait would still expire.
+        job, state, elapsed, _ = self._timed_bootstrap(
+            "lock-wait-accumulates", lock_waits={0: 5, 7: 32}
+        )
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 37)
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
+
+    def test_bootstrap_repeated_lock_waits_stop_counting_at_the_cap(self):
+        # 35 s + 30 s of waits: only 30 s is skipped, 35 s stays on the clock.
+        job, state, _, _ = self._timed_bootstrap(
+            "lock-wait-repeated-cap", lock_waits={0: 35, 7: 30}
+        )
+        self.assertEqual(job["status"], "execution-unknown")
+        self.assertEqual(
+            job["error"]["code"], "project-query-bootstrap-replay-or-deadline"
+        )
+        self.assert_not_activated(state)
+
+    def test_bootstrap_lock_wait_never_crosses_permit_expiry(self):
+        from research_workspace_native import project_stage1_queries as psq
+
+        def past_expiry(clock):
+            saved = self.intake._load("alice", self.ref)
+            permit = saved["stage1_query_authorization"]["permit"]
+            return max(0.0, permit["expires_at_unix"] + 1 - clock.now)
+
+        # Every wait is skipped (cap lifted), so only the hard permit expiry
+        # can refuse this job.
+        with patch.object(psq, "BOOTSTRAP_LOCK_WAIT_CAP_SECONDS", 10.0**9):
+            job, state, _, _ = self._timed_bootstrap(
+                "lock-wait-permit-expiry", lock_waits={7: past_expiry}
+            )
+        self.assertEqual(job["status"], "execution-unknown")
+        self.assertIn(
+            job["error"]["code"],
+            {
+                "project-query-bootstrap-replay-or-deadline",
+                "project-query-bootstrap-expired",
+            },
+        )
+        self.assert_not_activated(state)
+
+    def test_bootstrap_slow_ledger_replay_is_local_verification(self):
+        job, state, elapsed, _ = self._timed_bootstrap(
+            "slow-replay",
+            replay_seconds=31,
+            limits=dict(PER_FILE_SECONDS=10.0),
+        )
+        self.assertEqual(job["status"], "completed", job)
+        self.assertGreaterEqual(elapsed, 31)
+        self.assertEqual(
+            state["stage1_active"], "stage1-live-" + job["request_sha256"][:24]
+        )
 
     def test_bootstrap_last_callback_deadline_is_unknown_and_does_not_activate(self):
         self._late_bootstrap("callback")
@@ -711,3 +819,42 @@ class ProjectQueryCases(QueryCase):
                 expected_records_sha256="0" * 64,
                 expected_ledger_state_sha256="0" * 64,
             )
+
+
+class _SlowLock:
+    """Project lock whose N-th outermost worker-thread acquisition takes waits[N] s.
+
+    Re-entrant acquisitions (the lock is an RLock already held by the worker)
+    never wait, so they are neither counted nor delayed. A value may be a
+    callable of the fake clock returning the seconds.
+    """
+
+    def __init__(self, inner, clock, waits):
+        self.inner, self.clock, self.waits = inner, clock, waits
+        self.count, self.depth = 0, 0
+
+    def __enter__(self):
+        import threading
+
+        worker = threading.current_thread() is not threading.main_thread()
+        if worker and self.depth == 0:
+            seconds = self.waits.get(self.count, 0)
+            self.count += 1
+            self.clock.now += seconds(self.clock) if callable(seconds) else seconds
+        entered = self.inner.__enter__()
+        if worker:
+            self.depth += 1
+        return entered
+
+    def __exit__(self, *exc):
+        import threading
+
+        if threading.current_thread() is not threading.main_thread():
+            self.depth -= 1
+        return self.inner.__exit__(*exc)
+
+    def acquire(self, *args, **kwargs):
+        return self.inner.acquire(*args, **kwargs)
+
+    def release(self):
+        return self.inner.release()

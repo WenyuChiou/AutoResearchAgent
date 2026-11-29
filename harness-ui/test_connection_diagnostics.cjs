@@ -20,7 +20,7 @@ test('the standalone runtime provides cold settings guidance without a shell aft
   window:{RESEARCH_PROJECTS:{wiki_v9:true}},
   document:{addEventListener(){}},
   render:noop,liveControls:noop,liveAssistant:noop,liveHeader:noop,livePost:noop,
-  liveResults:noop,liveModelOutputs:noop,otherPage:noop,liveRefresh:noop,liveReason:noop,
+  liveResults:noop,liveModelOutputs:noop,otherPage:noop,liveRefresh:noop,liveRequest:noop,liveReason:noop,
   rl:(_zh,en)=>en,
  });
  vm.runInContext(fs.readFileSync(filename,'utf8'),c,{filename});
