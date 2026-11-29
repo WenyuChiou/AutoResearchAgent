@@ -36,6 +36,8 @@ def main(argv=None, *, stage1_dispatch=None):
                     MAX_CONSENT_BYTES + 1
                 ), options.stage_progression_consent_sha256
 
+        # Served in /v7-case.json by `original`, so the page asks for the route only where it exists.
+        metadata["stage_progression_registered"] = True
         original(host, assets, metadata, project_handler, atlas_handler)
         install_project_progression(
             host,
