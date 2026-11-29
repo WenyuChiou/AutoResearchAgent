@@ -53,7 +53,7 @@ test('sent: the button is disabled and says so; after 10 seconds it says the ser
 test('done shows the value the service read back, and says so when it differs from what was chosen', async () => {
  const h = await loaded();
  current(h); fields(h, 'include');
- h.server.override = (url, init) => { if (url.endsWith('/stage1/screen') && init.method === 'POST') { h.server.papers[0].status = 'exclude'; h.server.ledger = sha('d'); return {status: 200, body: {}}; } };
+ h.server.override = (url, init) => { if (url.endsWith('/stage1/screen') && init.method === 'POST') { h.server.papers[0].status = 'exclude'; h.server.ledger = sha('d'); return {status: 200, body: {status: 'saved'}}; } };
  await h.click(button(h, {'data-v7-workflow': 'screen'}));
  await h.settle();
  assert.match(strip(card(h, SCREEN)), /已保存，但服务读回的是「排除」，和你选的「纳入」不同，请核对/);
@@ -112,7 +112,7 @@ test('a query execution is answered whatever happens: sent and saved, or not sen
  await h.settle();
  assert.equal(h.fetchLog.filter(call => call.method === 'POST').length, 1);
  assert.equal(h.rt.act.state, 'done');
- assert.match(strip(card(h, QUERY)), /已提交：执行当前查询。服务已接受/);
+ assert.match(strip(card(h, QUERY)), /已保存：执行当前查询已登记/);
  // the service gave no offer: the click used to return without a word
  h.rt.overview.stage1.query_execution = {query_offer: null};
  h.fetchLog.length = 0;
@@ -131,9 +131,9 @@ test('gap 9: a click while the page is reading or saving sends nothing, and the 
  assert.equal(h.fetchLog.length, 0, 'nothing was sent');
  assert.equal(h.rt.act.state, 'not-sent');
  assert.equal(h.rt.act.why, 'locked');
- assert.match(strip(card(h, QUERY, h.context.wsLock())), /这次点击没有发出：正在读取保存记录 下一步：读完（几秒到几十秒）后再点一次/);
+ assert.match(strip(card(h, QUERY, h.context.wsLock())), /这次点击没有发出：正在读取保存记录/);
  h.rt.loading = false;
- assert.match(strip(card(h, QUERY, '')), /刚才那次点击没有发出。页面已经读完，现在可以再点一次/);
+ assert.match(strip(card(h, QUERY, '')), /刚才那次点击没有发出，当时页面正在读取或保存/);
  // the same for a workflow button (screening) while a save is running
  const g = await loaded();
  current(g); fields(g);
@@ -159,7 +159,7 @@ test('gap 9: a click on a disabled button is caught by its wrapper and answered 
  assert.equal(h.rt.act.id, 'real-action=query-execute');
  assert.match(strip(card(h, 'data-real-action="query-execute"', '现在还不能做这一步：服务当时没有给出这个操作')), /这次点击没有发出：现在还不能做这一步：服务当时没有给出这个操作/);
  // once the reason is gone (the service gave the offer), the old answer no longer says the button is blocked
- assert.match(strip(card(h, 'data-real-action="query-execute"', '')), /刚才那次点击没有发出。页面已经读完，现在可以再点一次/);
+ assert.match(strip(card(h, 'data-real-action="query-execute"', '')), /刚才那次点击没有发出，当时这个按钮不能点/);
  assert.doesNotMatch(strip(card(h, 'data-real-action="query-execute"', '')), /现在还不能做这一步/);
  // a click on the button's own reason text, or on a button that is not disabled, is not answered this way
  h.rt.act = null;
@@ -249,4 +249,126 @@ test('a fold that holds the button stays open while the record of its click is s
  h.rt.act.ref = 'other';
  assert.equal(h.context.wsActShown(['v7-workflow=source-preview']), false);
  assert.match(read('wiki-stage1-ops.js'), /class="ws-step" \$\{sourceKind === 'run' \|\| sourceKind === 'err' \|\| wsActShown\(/, 'the source fold asks');
+});
+
+// ---------------------------------------------------------------- review of 5e47c3bd
+const opsSource = () => read('wiki-stage1-ops.js');
+const wrapperClick = (h, attrs, why = '正在提交，请稍等') => {
+ const disabled = h.control({'data-v1-write': '', ...attrs}, {disabled: true});
+ const wrap = {tagName: 'SPAN', closest: selector => selector === '.ws-btn' ? wrap : null, querySelector: selector => selector === 'button[data-v1-write]' ? disabled : selector === '.ws-why' ? {textContent: why} : null};
+ return h.click(wrap);
+};
+const withWrapper = h => { h.run('const wsOpsActive = () => true;'); h.run(slice(opsSource(), '// A disabled button swallows the click', "document.addEventListener('toggle'")); };
+
+test('P1: a click on a greyed button while a write is waiting does not replace its record; the write ends as saved, sent once', async () => {
+ const h = await loaded();
+ withWrapper(h);
+ current(h); fields(h, 'include');
+ h.server.hold = true;
+ const clicked = h.click(button(h, {'data-v7-workflow': 'screen'}));
+ await h.settle();
+ const act = h.rt.act;
+ assert.equal(act.state, 'busy');
+ await wrapperClick(h, {'data-v7-workflow': 'screen'});            // the same greyed button again
+ await wrapperClick(h, {'data-real-action': 'query-execute'});     // and another greyed button
+ assert.equal(h.rt.act, act, 'the waiting record is still the one on the page');
+ assert.equal(h.rt.act.state, 'busy');
+ assert.equal(h.rt.act.again, 2, 'the extra clicks are only counted');
+ assert.match(strip(card(h, SCREEN, h.context.wsLock())), /正在提交，请稍等.*刚才又点了一下，没有再发/);
+ // the page repaints every 10 s while something runs: the record stays
+ h.context.livePaint(); h.fireTimers();
+ assert.equal(h.rt.act, act);
+ h.server.held.splice(0).forEach(release => release());
+ await clicked; await h.settle();
+ assert.equal(h.rt.act.state, 'done');
+ assert.doesNotMatch(strip(card(h, SCREEN, '')), /没有发出/);
+ assert.match(strip(card(h, SCREEN, '')), /已保存：纳入/);
+ assert.equal(h.fetchLog.filter(call => call.method === 'POST').length, 1, 'one POST');
+ assert.equal(h.server.papers[0].status, 'include');
+});
+test('P1: when nothing is waiting, a click on a greyed button is still answered, without telling anyone to click again', async () => {
+ const h = await loaded();
+ withWrapper(h);
+ await wrapperClick(h, {'data-real-action': 'query-execute'}, '现在还不能做这一步：服务当时没有给出这个操作');
+ assert.equal(h.rt.act.state, 'not-sent');
+ for (const lock of ['', '正在读取保存记录']) assert.doesNotMatch(strip(card(h, 'data-real-action="query-execute"', lock)), /再点一次|现在可以再点/);
+});
+
+test('P2-1: a paper read that a refresh overtook clears the loading note and says why', async () => {
+ const h = await loaded();
+ h.server.override = url => { if (url.includes('screening-detail')) h.rt.epoch++; return undefined; }; // a refresh starts while the read is out
+ await h.click(h.control({'data-real-paper': '0'}));
+ await h.settle();
+ assert.equal(h.rt.paperLoading, null, 'the loading note is gone');
+ assert.equal(h.rt.paperDetail, null);
+ assert.equal(h.rt.paperError.code, 'paper-read-superseded');
+ assert.match(strip(h.context.wsReadError(h.rt.paperError)), /页面在读取这篇论文的途中自动刷新了，这次读到的结果没有采用.*没有写入任何东西。 下一步：再点一次这篇论文/);
+ h.app.lang = 'en';
+ assert.doesNotMatch(strip(h.context.wsReadError(h.rt.paperError)).replace(/paper-read-superseded/g, ''), /[一-鿿]/);
+});
+
+// P2-2: what a 2xx answer says. Classification by response fields (real-runtime.js realOutcome); the table is in the report.
+const answers = [
+ ['saved receipt', {status: 'saved'}, 'confirmed'],
+ ['completed job', {status: 'completed'}, 'confirmed'],
+ ['running job', {status: 'running'}, 'accepted'],
+ ['queued bootstrap', {status: 'saved', query_status: 'bootstrap-queued'}, 'accepted'],
+ ['pending flag', {status: 'saved', pending: true}, 'accepted'],
+ ['no status field at all', {}, 'accepted'],
+ ['execution-unknown job', {status: 'execution-unknown'}, 'unknown'],
+ ['dispatch-unobserved query', {status: 'saved', query_status: 'dispatch-unobserved'}, 'unknown'],
+ ['result_unknown flag', {status: 'saved', result_unknown: true}, 'unknown']
+];
+for (const [name, answer, outcome] of answers) {
+ test(`P2-2: a 2xx answer of "${name}" is shown as ${outcome}`, async () => {
+  const h = await loaded();
+  h.rt.overview.stage1.query_execution = {query_offer: {offer_ref: 'o', offer_sha256: sha('9')}};
+  h.server.override = (url, init) => url.endsWith('/stage1/query-execute') && init.method === 'POST' ? {status: 200, body: answer} : undefined;
+  await h.click(button(h, {'data-real-action': 'query-execute'}));
+  await h.settle();
+  assert.equal(h.rt.act.state, 'done');
+  assert.equal(h.rt.act.outcome, outcome);
+  const text = strip(card(h, 'data-real-action="query-execute"'));
+  if (outcome === 'confirmed') assert.match(text, /已保存：执行当前查询已登记/);
+  else if (outcome === 'accepted') assert.match(text, /已受理，结果待确认/);
+  else assert.match(text, /结果未知：服务回应了，但没有确认结果/);
+  if (outcome !== 'confirmed') assert.doesNotMatch(text, /已保存|服务已接受/, 'not worded as success');
+  for (const lang of ['en', 'tw']) { h.app.lang = lang; assert.ok(!card(h, 'data-real-action="query-execute"').includes('⁠'), lang); }
+ });
+}
+test('P2-2: an answer livePost could not tie to the request (rt.pending kept) is a result unknown, whatever the status code was', async () => {
+ const h = await loaded();
+ // citation expansion: livePost keeps rt.pending while the receipt cannot be tied to the request (liveReceiptBound is false in the harness)
+ h.run("realActHintSet('real-action=query-execute')");
+ await h.context.livePost('stage1/expansion-execute', {x: 1});
+ assert.equal(h.rt.act.outcome, 'unknown');
+});
+
+test('P3: a read that was sent and then failed its binding check is a failed read, never "the click was not sent" or "invalid input"', async () => {
+ const h = await loaded();
+ current(h);
+ h.server.override = url => url.includes('/stage1/sources/works/') ? {status: 200, body: {project_ref: 'p', document: {kind: 'wrong'}}} : undefined;
+ await h.click(button(h, {'data-v7-workflow': 'source-preview'}));
+ await h.settle();
+ assert.equal(h.rt.act.state, 'fail');
+ assert.equal(h.rt.act.kind, 'read');
+ assert.doesNotMatch(strip(card(h, 'data-v7-workflow="source-preview"')), /没有发出|没通过检查/);
+ // a read whose answer is dropped because the page moved on is a discarded read
+ const g = await loaded();
+ current(g);
+ g.run('realRead = async () => false;');
+ await g.click(button(g, {'data-v7-workflow': 'source-preview'}));
+ assert.equal(g.rt.act.code, 'read-discarded');
+ assert.match(strip(card(g, 'data-v7-workflow="source-preview"')), /这次读到的结果因为页面状态在途中变了而没有采用.*没有写入任何东西/);
+ assert.doesNotMatch(strip(card(g, 'data-v7-workflow="source-preview"')), /没有发出/);
+});
+test('P3: reason-code texts: decision-invalid no longer carries the length rule; the permit and unreconciled texts say what the backend checks', async () => {
+ const h = await loaded();
+ const text = code => strip(h.context.wsActText({state: 'fail', kind: 'refused', code}));
+ assert.doesNotMatch(text('stage1-screening-decision-invalid'), /4096/);
+ assert.match(text('stage1-screening-decision-invalid'), /只能是纳入、排除或待定/);
+ assert.match(text('intake-text-too-large'), /4096/);
+ assert.match(text('query-permit-budget-or-expiry'), /快过期.*返回条数超出了授权的上限/);
+ assert.match(text('query-unreconciled-action'), /意图还没有完成落账.*仍不行就到操作历史核对/);
+ assert.match(strip(h.context.wsActText({state: 'fail', kind: 'submit', code: 'Failed to fetch'})), /结果未知：这次提交没有得到服务确定的回应/);
 });

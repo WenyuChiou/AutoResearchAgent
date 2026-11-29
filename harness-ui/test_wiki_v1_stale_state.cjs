@@ -90,6 +90,8 @@ test('the screening list read after a refresh also retries once, and shows a sec
  assert.match(g.context.wsReadError(g.rt.libraryError), /data-ws-read-error/);
 });
 
+// Guard test: on 07ca188d it is red only because rt.act does not exist. The one-POST and the re-read after the refusal already held there;
+// what this batch adds, and what only the act assertions below pin, is the plain text and the record.
 test('a write that meets a stale state is not sent again: the state is read, the person is told to confirm and click again', async () => {
  const h = await loaded();
  h.server.ledger = sha('e'); // changed elsewhere after the page read it
@@ -104,7 +106,7 @@ test('a write that meets a stale state is not sent again: the state is read, the
  assert.ok(urls(h).slice(urls(h).indexOf('POST stage1/screen')).includes('GET overview'), 'the state is read again after the refusal');
  assert.equal(h.rt.overview.stage1.ledger.state_sha256, sha('e'), 'the page now holds the new hash');
  assert.equal(h.rt.act.state, 'fail');
- assert.equal(h.rt.act.code, STALE);
+ assert.equal(h.rt.act.code, 'stage1-ledger-state-stale', 'writes are answered with the write code');
  assert.equal(h.server.papers[0].status, 'not-screened', 'nothing was saved');
  const slot = h.context.wsBtn('x', 'data-v7-workflow="screen"', '');
  assert.match(slot, /没有保存，也没有自动重发/);
@@ -120,6 +122,7 @@ test('a write that meets a stale state is not sent again: the state is read, the
  assert.equal(h.server.papers[0].status, 'include');
 });
 
+// Guard test: the re-read after a write already existed (livePost finally). On 07ca188d it is red only because rt.act does not exist.
 test('after a write the page reads the state again, so the next request carries the new hash', async () => {
  const h = await loaded();
  h.rt.paperDetail = {row: {work_id: 'w1'}, binding: {ledger_state_sha256: sha('a')}, project_ref: 'p', input_version: 1, brief_sha256: sha('b')};

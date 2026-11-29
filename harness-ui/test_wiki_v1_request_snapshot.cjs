@@ -16,7 +16,7 @@ const test = require('node:test');
 const {execFileSync} = require('node:child_process');
 const {callsOf} = require('./v1_scan_util.cjs');
 
-const CALLEES = ['liveRequest', 'canonicalOldRequest', 'wsPrevRequest', 'ncRequest', 'wikiChatPost', 'livePost', 'savedPost', 'canonicalOldPost', 'fetch'];
+const CALLEES = ['liveRequest', 'canonicalOldRequest', 'wsPrevRequest', 'ncRequest', 'wikiChatPost', 'livePost', 'savedPost', 'canonicalOldPost', 'realOldRequest', 'fetch'];
 const EXTRA = new Set(['trigger', 'control', 'b', '...rest']);
 const FIXTURE = path.join(__dirname, 'request-calls-990116b6.json');
 const ROOT = process.env.V1_SNAPSHOT_ROOT || __dirname;
@@ -41,7 +41,10 @@ if (process.env.V1_SNAPSHOT_BUILD) {
 
 // Reads added on purpose after 990116b6 (file -> argument text). They are GETs: the page re-reads the overview when the
 // service answers 409 stage1-library-ledger-state-stale (real-runtime.js realRestate), see test_wiki_v1_stale_state.cjs.
-const ADDED_READS = {'renderer/src/real-runtime.js': ["projectPath(ref,'overview')"]};
+// Keyed by file and callee, so no other callee in the file gets the same allowance.
+const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')"]};
+// Callees that did not exist on 990116b6, with the calls each file may make to them (the wrapper that counts POSTs in real-runtime.js).
+const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,body,...rest', 'path,body,...rest']};
 
 // The differences between a baseline call list and the current one, as readable strings.
 // Writes (calls with a body: two or more arguments) are compared call by call, in order, as before. Reads (one argument)
@@ -58,7 +61,7 @@ function compare(baseline, current) {
    const readsBefore = before.filter(c => c.args.length === 1).map(c => c.args[0]), readsAfter = after.filter(c => c.args.length === 1).map(c => c.args[0]);
    const left = [...readsAfter];
    for (const text of readsBefore) { const at = left.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read is gone: ${callee}(${text})`); else left.splice(at, 1); }
-   const allowed = [...(ADDED_READS[file] || [])];
+   const allowed = [...(ADDED_READS[file + '|' + callee] || [])];
    for (const text of left) { const at = allowed.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read added without being listed: ${callee}(${text})`); else allowed.splice(at, 1); }
    const writesBefore = before.filter(c => c.args.length >= 2), writesAfter = after.filter(c => c.args.length >= 2);
    // Calls are matched by order within the file and callee; added calls at the end are new code and not compared.
@@ -68,6 +71,18 @@ function compare(baseline, current) {
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
     const handsOver = b.length === a.length + 1 && a.length >= 2 && EXTRA.has(b[b.length - 1]) && JSON.stringify(a) === JSON.stringify(b.slice(0, -1));
     if (!handsOver) problems.push(`${file}: ${callee} call #${i + 1} changed\n   was: ${callee}(${a.join(', ')})\n   now: ${callee}(${b.join(', ')})`);
+   }
+  }
+ }
+ // a callee that the baseline does not have in this file: only the listed wrapper calls, with exactly the listed arguments
+ for (const [file, calls] of Object.entries(current)) {
+  const known = new Set((baseline[file] || []).map(c => c.callee));
+  for (const callee of new Set(calls.map(c => c.callee))) {
+   if (known.has(callee)) continue;
+   const wanted = [...(ADDED_CALLEES[file + '|' + callee] || [])];
+   for (const call of calls.filter(c => c.callee === callee)) {
+    const at = wanted.indexOf(call.args.join(','));
+    if (at < 0) problems.push(`${file}: new callee ${callee} called with (${call.args.join(', ')}) and not listed`); else wanted.splice(at, 1);
    }
   }
  }
@@ -96,4 +111,14 @@ test('the comparison catches the regression of da9e9ef6 (a read given the contro
  assert.equal(mutate("'/api/v9/register'", call => { call.args[0] = "'/api/v9/other'"; }).length, 1, 'a changed path is found');
  assert.equal(mutate("'/api/v9/register'", call => { call.args[call.args.length - 1] = 'ref'; }).length, 1, 'an extra argument that is not the control is found');
  assert.ok(now[file].some(c => c.args[0].includes("'/api/v9/register'") && c.args.at(-1) === 'b'), 'register hands the control over, and that is allowed');
+});
+
+test('a new request wrapper that is not listed is reported, and an added read is only allowed for its own callee', () => {
+ const base = baseline(), now = current();
+ const copy = JSON.parse(JSON.stringify(now));
+ copy['renderer/src/real-runtime.js'].push({callee: 'realOldRequest', args: ['somewhere', 'body']});
+ assert.ok(compare(base, copy).some(line => /new callee realOldRequest/.test(line)), 'an unlisted call to the wrapper is found');
+ const other = JSON.parse(JSON.stringify(now));
+ other['renderer/src/real-runtime.js'].push({callee: 'livePost', args: ["projectPath(ref,'overview')"]});
+ assert.ok(compare(base, other).some(line => /livePost read added without being listed/.test(line)), 'the overview allowance belongs to liveRequest only');
 });

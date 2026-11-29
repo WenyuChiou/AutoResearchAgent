@@ -45,7 +45,7 @@ async function realReadFresh(run){
  try{return await run();}
  catch(error){
   if(!REAL_STALE_READS.has(error?.message))throw error;
-  await realRestate();
+  if(await realRestate()===false)throw error;
   try{return await run();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
  }
 }
@@ -72,6 +72,8 @@ liveRefresh=async function(...args){
   rt.library=value;livePaint();
  }catch(error){if(epoch===rt.epoch){rt.error=error.message;rt.libraryError={code:error.message,afterRetry:error.afterRetry===true};livePaint();}}
 };
+// The paper read was overtaken by a refresh (every 10 s while something runs): its answer is dropped, and the page says so.
+function realPaperSuperseded(index){rt.paperLoading=null;rt.paperError={code:'paper-read-superseded',afterRetry:false,index};livePaint();}
 function realLibrary(){
  const library=rt.library;
  if(!library?.rows?.length)return '';
@@ -113,7 +115,8 @@ livePost = async function(tail,body,ref=rt.ref){
   await savedPost(tail,body,ref);
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
   const post=realLastPost;
-  realActEnd(act,post.ok?{state:'done',note:rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
+  // livePost keeps rt.pending for an answer it could not tie to the request: that is an unknown result, whatever the status code said
+  realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
   livePaint();
 };
 liveHeader = app => {
@@ -251,13 +254,13 @@ document.addEventListener('click',async e=>{
     catch(error){
      // The ledger changed since the page read it: read the state again, reload the list under the new hash, ask once more.
      if(!REAL_STALE_READS.has(error?.message))throw error;
-     await realRestate(ref);if(ref!==rt.ref||epoch!==rt.epoch)return;
-     rt.library=await realLoadLibrary(ref);if(ref!==rt.ref||epoch!==rt.epoch)return;
+     await realRestate(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
+     rt.library=await realLoadLibrary(ref);if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);
      if(!rt.library)throw error;
      try{value=await fetchDetail();}catch(second){if(REAL_STALE_READS.has(second?.message))second.afterRetry=true;throw second;}
     }
-    if(ref!==rt.ref||epoch!==rt.epoch)return;if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;rt.paperLoading=null;livePaint();
-   }catch(error){if(ref===rt.ref&&epoch===rt.epoch){rt.error=error.message;rt.paperError={code:error.message,afterRetry:error.afterRetry===true,index};rt.paperLoading=null;livePaint();}}return;
+    if(ref!==rt.ref)return;if(epoch!==rt.epoch)return realPaperSuperseded(index);if(value.project_ref!==ref)throw new Error('candidate-project-binding-differs');rt.paperDetail=value;rt.paperLoading=null;livePaint();
+   }catch(error){if(ref===rt.ref){rt.error=error.message;rt.paperError={code:error.message,afterRetry:error.afterRetry===true,index};rt.paperLoading=null;livePaint();}}return;
   }
   const outputButton=e.target.closest('[data-real-output]');
   if(outputButton){e.preventDefault();const ref=rt.ref,epoch=rt.epoch,r0=rt.modelHistory.actions[Number(outputButton.dataset.realOutput)],r=r0.result||r0;let text='',offset=0;try{for(let n=0;n<32;n++){const part=await liveRequest(projectPath(ref,`models/outputs/${r.output_ref}/${offset}`));if(ref!==rt.ref||epoch!==rt.epoch)return;if(part.project_ref!==ref||part.output_ref!==r.output_ref||part.output_sha256!==r.output_sha256||part.offset!==offset)throw new Error('model-output-binding-mismatch');text+=part.text;if(part.next_offset===null)break;offset=part.next_offset;}rt.modelOutput={ref,sha:r.output_sha256,text};livePaint();}catch(err){rt.error=err.message;livePaint();}return;}
@@ -291,14 +294,14 @@ document.addEventListener('click',async e=>{
 // state: busy (request sent) | done | fail | not-sent (the click did not send anything). The V1 page draws it next to the
 // button (wsActSlot in wiki-stage1-ops.js). Slow requests (a busy Host takes 40-47 s) get a second line after 10 s.
 const realActSlowMs=10000;
-let realActHint=null,realActTimer=null,realPostSeq=0,realLastPost=null;
+let realActHint=null,realActTimer=null,realPostSeq=0,realReqSeq=0,realLastPost=null;
 function realActId(control){
  const get=name=>control?.getAttribute?.(name);
  for(const name of ['data-v7-workflow','data-real-action','data-live-action','data-ws-confirm']){const value=get(name);if(value!==null&&value!==undefined)return name.slice(5)+'='+value;}
  return control?.hasAttribute?.('data-ws-advance')?'ws-advance':'';
 }
 function realActHintSet(id){realActHint=id?{id,at:Date.now()}:null;}
-function realActHintPeek(){return realActHint&&Date.now()-realActHint.at<=1500?realActHint.id:'';}
+function realActHintPeek(){return realActHint&&Date.now()-realActHint.at<=400?realActHint.id:'';}
 function realActHintTake(){const id=realActHintPeek();realActHint=null;return id;}
 function realActSet(act){clearTimeout(realActTimer);rt.act=act;return act;}
 function realActBegin(id,tail,body){
@@ -306,20 +309,40 @@ function realActBegin(id,tail,body){
  realActTimer=setTimeout(()=>{if(rt.act===act&&act.state==='busy'){act.slow=true;livePaint();}},realActSlowMs);
  return act;
 }
-function realActEnd(act,fields){if(rt.act!==act)return false;clearTimeout(realActTimer);Object.assign(act,fields);return true;}
+function realActEnd(act,fields){if(rt.act===act)clearTimeout(realActTimer);Object.assign(act,fields);return rt.act===act;}
 // The click sent nothing: say so on the page. why: locked | offer-missing | record-not-current | reason-required | invalid | guard
-function realActNotSent(id,tail,why,detail){realActSet({id,ref:rt.ref,tail,state:'not-sent',why,detail:detail||'',t0:Date.now()});livePaint();}
+// A record that is waiting for its result is never replaced: the request is out, and a note that says "not sent" would be false.
+// The extra click is only counted on it (act.again), and the result of the request is what the page shows in the end.
+function realActNotSent(id,tail,why,detail){
+ if(rt.act&&rt.act.state==='busy'&&rt.act.ref===rt.ref){rt.act.again=(rt.act.again||0)+1;livePaint();return;}
+ realActSet({id,ref:rt.ref,tail,state:'not-sent',why,detail:detail||'',t0:Date.now()});livePaint();
+}
 async function realActRun(id,tail,run){
  const act=realActBegin(id,tail);livePaint();
- try{const value=await run();realActEnd(act,value===false?{state:'not-sent',why:'record-not-current'}:{state:'done'});livePaint();return value;}
+ try{const value=await run();realActEnd(act,value===false?{state:'fail',kind:'read',code:'read-discarded'}:{state:'done',outcome:'confirmed'});livePaint();return value;}
  catch(error){realActEnd(act,{state:'fail',code:error?.message,kind:error?.status>=400&&error?.status<500?'refused':'read'});livePaint();throw error;}
+}
+// What a 2xx answer really says. Sources: intake receipts (project_intake.py _intent) answer 2xx only with status "saved"; model jobs
+// (project_model.py) answer with the job status; query and source routes add query_status / source status.
+// confirmed = saved or completed; accepted = taken in, not finished; unknown = the service itself says it cannot tell.
+const REAL_UNKNOWN=new Set(['execution-unknown','failed-or-unknown','dispatch-unobserved','refused-known-unsent-unconfirmed']);
+const REAL_ACCEPTED=new Set(['running','queued','intent-recorded','dispatching','bootstrap-queued','submitted','in_progress','content-review-pending']);
+const REAL_CONFIRMED=new Set(['saved','completed','authorized','plan-validated-not-executed','permission-saved-not-executed','owner-restored-history-only','known-unsent','refused-known-unsent','result-observed']);
+function realOutcome(value){
+ if(!value||typeof value!=='object')return 'accepted';
+ if(value.result_unknown===true||value.outcome==='unknown'||value.outcome==='result-unknown')return 'unknown';
+ const names=[value.status,value.query_status,value.source_status,value.outcome].filter(x=>typeof x==='string');
+ if(names.some(x=>REAL_UNKNOWN.has(x)))return 'unknown';
+ if(value.pending===true||names.some(x=>REAL_ACCEPTED.has(x)))return 'accepted';
+ return names.some(x=>REAL_CONFIRMED.has(x))?'confirmed':'accepted';
 }
 // Every POST passes here once: whether one was sent and how it ended is read from realLastPost, never guessed.
 const realOldRequest=liveRequest;
 liveRequest=async function(path,body,...rest){
+ realReqSeq++;
  if(!body)return realOldRequest(path,body,...rest);
  realPostSeq++;
- try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path};return value;}
+ try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path,value};return value;}
  catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
 };
 // The researcher's own words, written on the page. Without them no authorization is sent.
@@ -444,7 +467,7 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.matches('[data-real-plan]')&&realPlanDraftCurrent()&&!rt.busy&&!rt.loading&&!rt.pending)rt.planDraft.text=e.target.value;if(e.target.matches('[data-v7-followup-question]'))rt.followupDraft={...realFollowupDraft(),question:e.target.value};});
 document.addEventListener('click',async e=>{
- const button=e.target.closest('[data-v7-workflow]');if(!button||!liveReal())return;e.preventDefault();e.stopImmediatePropagation();const actId=realActId(button),actStart=Date.now();if(rt.busy||rt.loading||rt.pending||button.disabled||rt.workflowReading){if(!button.disabled)realActNotSent(actId,'','locked');return;}
+ const button=e.target.closest('[data-v7-workflow]');if(!button||!liveReal())return;e.preventDefault();e.stopImmediatePropagation();const actId=realActId(button),actStart=Date.now(),reqStart=realReqSeq;if(rt.busy||rt.loading||rt.pending||button.disabled||rt.workflowReading){if(!button.disabled)realActNotSent(actId,'','locked');return;}
  realActHintSet(actId);
  const action=button.dataset.v7Workflow,index=Number(button.dataset.v7Index),s=rt.overview?.stage1,p=rt.overview?.project,detail=rt.paperDetail,work=realCurrent(detail)&&detail.binding?.ledger_state_sha256===s?.ledger?.state_sha256?detail.row?.work_id:null;
  const read=async(tail,property)=>{rt.workflowReading=true;try{return await realRead(tail,property);}finally{rt.workflowReading=false;}};
@@ -509,5 +532,5 @@ document.addEventListener('click',async e=>{
    else if(!['open-round','close-round'].includes(o.operation))return;
    return await livePost('stage1/coverage',{...realLedgerBody(),operation:o.operation,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
   }
- }catch(error){rt.error=error.message;if(!(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart))realActNotSent(actId,'','invalid',error.message);else livePaint();}
+ }catch(error){rt.error=error.message;if(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart)livePaint();else if(realReqSeq!==reqStart)realActEnd(realActSet({id:actId,ref:rt.ref,tail:'',state:'fail',kind:'read',code:error.message,t0:Date.now()}),{}),livePaint();else realActNotSent(actId,'','invalid',error.message);}
 },true);

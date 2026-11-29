@@ -47,7 +47,7 @@ function build({lang = 'zh'} = {}) {
     row: {work_id: paper.work_id, source_status: 'none', screening_status: paper.status, metadata: {title: paper.title}}});
   }
   if (url === '/api/projects/p/stage1/screen' && method === 'POST') {
-   if (body.ledger_state_sha256 !== server.ledger) return respond(409, {error: 'stage1-library-ledger-state-stale'});
+   if (body.ledger_state_sha256 !== server.ledger) return respond(409, {error: 'stage1-ledger-state-stale'}); // the code writes get (project_stage1.py)
    const paper = server.papers.find(item => item.work_id === body.work_ref);
    if (server.hold) return new Promise(resolve => server.held.push(() => { paper.status = body.decision; server.ledger = sha('d'); resolve(respond(200, {status: 'saved'})); }));
    paper.status = body.decision; server.ledger = sha('d');
@@ -61,7 +61,7 @@ function build({lang = 'zh'} = {}) {
  const documentStub = {addEventListener: (type, fn) => { (handlers[type] ||= []).push(fn); }, querySelector: () => null, activeElement: null, hidden: false};
  const context = vm.createContext({
   apps: [app], document: documentStub, console: {warn() {}, error() {}, log() {}}, TextEncoder,
-  crypto: {randomUUID: () => 'k-' + Math.random().toString(16).slice(2)},
+  crypto: {randomUUID: () => 'k-' + Math.random().toString(16).slice(2), subtle: require('node:crypto').webcrypto.subtle},
   sessionStorage: {getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)},
   window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}}, fetch: fetchImpl,
   setTimeout: (fn, ms) => { const t = {fn, ms, done: false}; timers.push(t); return t; }, clearTimeout: t => { if (t) t.done = true; },

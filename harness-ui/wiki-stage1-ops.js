@@ -55,16 +55,18 @@ const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
- 'stage1-screening-decision-invalid': ['筛选决定的内容没有通过检查。', '选纳入、排除或待定之一，理由不超过 4096 字节，再点一次。'],
+ 'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],
+ 'paper-read-superseded': ['页面在读取这篇论文的途中自动刷新了，这次读到的结果没有采用。这是读取，没有写入任何东西。', '再点一次这篇论文。'],
+ 'read-discarded': ['这次读到的结果因为页面状态在途中变了而没有采用。这是读取，没有写入任何东西。', '再点一次。'],
  'stage1-screening-work-unavailable': ['这篇论文现在不在候选里。', '点「刷新进度」，读完后重新点这篇论文。'],
  'stage1-screening-decision-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
  'stage1-screening-history-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
  'stage1-screening-library-binding-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
  'model-permit-expired': ['模型授权已经过期，授权只在设定的时间内有效。', '重新授权一次，再运行。'],
  'model-permit-call-budget-exhausted': ['这次授权允许的调用次数已经用完。', '再授权一次，再运行。'],
- 'query-permit-budget-or-expiry': ['检索授权的额度用完了，或已过期。', '重新授权已保存查询。'],
+ 'query-permit-budget-or-expiry': ['检索授权不能用了：额度用完、已过期或快过期，或这次的返回条数超出了授权的上限。', '重新授权已保存查询。'],
  'project-query-snapshot-semantics-differ': ['保存的输入和当前配置不一致，不能继续。', '这一步需要后台处理；原始记录里有具体差异。'],
- 'query-unreconciled-action': ['上一条查询的结果还没有落进账本，所以不能发下一条。', '等几秒，点「刷新进度」，账本里出现上一条的观察记录后再点。'],
+ 'query-unreconciled-action': ['上一条查询的意图还没有完成落账，所以不能发下一条。', '等几秒，点「刷新进度」；仍不行就到操作历史核对上一条的结果。'],
  'origin-or-host-rejected': ['服务拒绝了这次请求：页面不是从 Wiki 服务打开的。', '用启动脚本打印的地址重新打开页面。'],
  'cross-site-rejected': ['服务拒绝了这次请求：页面不是从 Wiki 服务打开的。', '用启动脚本打印的地址重新打开页面。'],
  'credential-rejected': ['服务不接受页面带的访问凭据。', '用启动脚本打印的地址重新打开页面。'],
@@ -83,15 +85,15 @@ function wsActKind(kind) {
  if (kind === 'refused') return [v1t('这次操作没有完成，服务拒绝了这次提交；已保存的内容没有丢，原因见下面的技术细节。'), v1t('看技术细节里的原因，改正后再点一次。')];
  if (kind === 'read') return [v1t('这次读取没有完成；已经读到的内容没有丢，原因见下面的技术细节。'), v1t('点「刷新进度」重新读取，仍不行就看技术细节里的原因。')];
  if (kind === 'not-sent') return [v1t('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。'), ''];
- return [v1t('这次提交没有完成，结果还要核对；不会自动重发，原因见下面的技术细节。'), v1t('先点「刷新进度」或到操作历史核对有没有保存，再决定要不要重试。')];
+ return [v1t('结果未知：这次提交没有得到服务确定的回应，不会自动重发，原因见下面的技术细节。'), v1t('先点「刷新进度」或到操作历史核对有没有保存，再决定要不要重试。')];
 }
 function wsActNotSent(a, reason) {
  const lock = typeof wsLock === 'function' ? wsLock() : '';
  if (a.why === 'locked') {
-  if (!lock) return [v1t('刚才那次点击没有发出。页面已经读完，现在可以再点一次。'), ''];
-  return [v1t('这次点击没有发出：{why}', {why: lock}), v1t('读完（几秒到几十秒）后再点一次。')];
+  if (!lock) return [v1t('刚才那次点击没有发出，当时页面正在读取或保存。'), ''];
+  return [v1t('这次点击没有发出：{why}', {why: lock}), ''];
  }
- if (a.why === 'blocked') return reason ? [v1t('这次点击没有发出：{why}', {why: a.detail || v1t('现在不能做这一步')}), ''] : [v1t('刚才那次点击没有发出。页面已经读完，现在可以再点一次。'), ''];
+ if (a.why === 'blocked') return reason ? [v1t('这次点击没有发出：{why}', {why: a.detail || v1t('现在不能做这一步')}), ''] : [v1t('刚才那次点击没有发出，当时这个按钮不能点。'), ''];
  const table = {
   'offer-missing': [v1t('服务当时没有给出这个操作'), v1t('先点「刷新进度」，读完后再看这个按钮能不能点。')],
   'record-not-current': [v1t('这篇的保存记录已经不是最新的'), v1t('先点左边这篇论文重新读取，再操作。')],
@@ -108,19 +110,21 @@ function wsActDone(a) {
   if (now === want) return v1t('已保存：{what}（服务读回的也是这个）', {what: label});
   return v1t('已保存，但服务读回的是「{now}」，和你选的「{want}」不同，请核对', {now: wsScreenNames[now] || now, want: label});
  }
- if (a.tail === 'stage1/query-execute') return v1t('已提交：执行当前查询。服务已接受，查询结果稍后会出现在上面的查询表里。');
+ if (a.tail === 'stage1/sources/works') return v1t('已读取来源获取条件。');
+ if (a.tail === 'stage1/query-execute') return v1t('已保存：执行当前查询已登记。查询结果稍后会出现在上面的查询表里。');
  if (a.tail === 'compile') return v1t('已保存修订，校验通过。');
  if (a.tail === 'confirm' || a.tail === 'stage1/initialize') return v1t('范围已保存。');
- if (a.tail === 'stage1/sources/works') return v1t('已读取来源获取条件。');
- return v1t('已提交，服务已接受。');
+ return v1t('已保存（服务读回确认）。');
 }
 function wsActText(a, reason) {
- if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}`;
+ if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
+ if (a.state === 'done' && a.outcome === 'unknown') return `${wsTag('block', v1t('结果未知'))} ${esc(v1t('结果未知：服务回应了，但没有确认结果。不会自动重发，先点「刷新进度」或到操作历史核对。'))}`;
+ if (a.state === 'done' && a.outcome === 'accepted') return `${wsTag('part', v1t('已受理'))} ${esc(v1t('已受理，结果待确认：服务收下了这次提交，还没给出最终结果。先点「刷新进度」确认，不要重复点。'))}`;
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
  if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a, reason); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
  if (a.state === 'fail') {
   const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || wsActKind(a.kind);
-  return `${wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
+  return `${a.kind === 'submit' && !wsActReasonFor(code) ? wsTag('block', v1t('结果未知')) : wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
  }
  return '';
 }
