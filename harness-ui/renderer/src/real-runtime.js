@@ -116,6 +116,8 @@ livePost = async function(tail,body,ref=rt.ref){
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
   const post=realLastPost;
   // livePost keeps rt.pending for an answer it could not tie to the request: that is an unknown result, whatever the status code said
+  // a restored owner needs no second tick: the confirmation belongs to this one restore
+  if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
   realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
   livePaint();
 };

@@ -2078,7 +2078,24 @@ const v1Text = {
  "已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。": {en:"Queued: the service put this submission in a queue and has not started it. Click Refresh progress to follow it; do not click again.", tw:"已排隊：服務把這次送出排進了佇列，還沒有開始執行。按「重新整理進度」看進展，不要重複按。"},
  "已派发": {en:"Dispatched", tw:"已派發"},
  "已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。": {en:"Dispatched, waiting for the result: the service handed this query to its worker and the result is recorded only when it arrives. Progress is in the note above about an action without a result; do not click again.", tw:"已派發，正在等結果：服務已把這次查詢派出去，結果出來後才會記入。進度見上面「有一個動作還沒有結果」，不要重複按。"},
- "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"}
+ "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"},
+ "这个课题的检索所有权已经在用了，不需要再恢复。": {en:"Search ownership of this topic is already in use; nothing needs restoring.", tw:"這個課題的檢索所有權已經在使用了，不需要再恢復。"},
+ "点「刷新进度」确认当前状态。": {en:"Click Refresh progress to confirm the current state.", tw:"按「重新整理進度」確認目前狀態。"},
+ "这个课题的「准备查询运行」还没有完成（不是唯一一个已完成的作业），所以恢复不了所有权。": {en:"The query-run preparation of this topic is not finished (it is not the one completed job), so ownership cannot be restored.", tw:"這個課題的「準備查詢執行」還沒有完成（不是唯一一個已完成的作業），所以恢復不了所有權。"},
+ "需要后台处理，或重开课题。": {en:"The backend must handle it, or reopen the topic.", tw:"需要後台處理，或重開課題。"},
+ "已保存的准备记录和这个课题对不上，不能恢复所有权。": {en:"The saved preparation record does not match this topic, so ownership cannot be restored.", tw:"已儲存的準備紀錄和這個課題對不上，不能恢復所有權。"},
+ "需要后台核对，或重开课题。": {en:"The backend must check it, or reopen the topic.", tw:"需要後台核對，或重開課題。"},
+ "检索环境的登记和授权对不上，不能恢复所有权。": {en:"The search environment registration does not match the authorization, so ownership cannot be restored.", tw:"檢索環境的登記和授權對不上，不能恢復所有權。"},
+ "执行版本或来源绑定对不上，不能恢复所有权。": {en:"The execution version or source binding does not match, so ownership cannot be restored.", tw:"執行版本或來源綁定對不上，不能恢復所有權。"},
+ "需要后台核对；换过程序版本后授权会作废，可能要重开课题。": {en:"The backend must check it; after a program version change the authorization is void and the topic may have to be reopened.", tw:"需要後台核對；換過程式版本後授權會作廢，可能要重開課題。"},
+ "检索授权已经过期，不能恢复所有权。": {en:"The search authorization has expired, so ownership cannot be restored.", tw:"檢索授權已經過期，不能恢復所有權。"},
+ "重新授权后再试，或重开课题。": {en:"Authorize again and retry, or reopen the topic.", tw:"重新授權後再試，或重開課題。"},
+ "这次请求缺少明确的确认或格式不对，服务没有接受。": {en:"The request lacked an explicit confirmation or was malformed, so the service did not accept it.", tw:"這次請求缺少明確的確認或格式不對，服務沒有接受。"},
+ "刷新页面后重试；仍不行需要后台看。": {en:"Reload the page and retry; if that fails the backend must look at it.", tw:"重新整理頁面後重試；仍不行需要後台看。"},
+ "账本输入的格式不对，后台目前不能恢复所有权，需要后台修复。": {en:"The ledger input has the wrong shape; the backend cannot restore ownership for now and must be fixed.", tw:"帳本輸入的格式不對，後台目前不能恢復所有權，需要後台修復。"},
+ "需要后台修复，或重开课题。": {en:"The backend must fix it, or reopen the topic.", tw:"需要後台修復，或重開課題。"},
+ "恢复没有完成。服务给的原因码：{code}": {en:"Restoring did not complete. The service's reason code: {code}", tw:"恢復沒有完成。服務給的原因碼：{code}"},
+ "把这个原因码交给后台；它也在技术细节里。": {en:"Give this reason code to the backend; it is also in the technical details.", tw:"把這個原因碼交給後台；它也在技術細節裡。"}
 };
 
 const V1_MARK = '⁠'; // word joiner: zero width, appended to every text that fell back to Simplified

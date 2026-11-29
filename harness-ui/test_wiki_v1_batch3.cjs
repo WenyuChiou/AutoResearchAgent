@@ -23,7 +23,7 @@ test('f: the owner offer appears in the query row as a folded block with a tick;
  const button = html.slice(html.indexOf('data-real-action="query-restore-owner"') - 80, html.indexOf('</span>', html.indexOf('data-real-action="query-restore-owner"')) + 7);
  assert.match(button, /disabled/);
  assert.match(strip(button), /请先勾选确认/);
- h.app.wikiS1.wsOwnerOk = true;
+ h.app.wikiS1.wsOwnerOk = true; h.app.wikiS1.wsOwnerRef = 'p';
  const ticked = h.run('wsQueryDetail(false)');
  assert.match(ticked, /data-ws-owner-check checked/);
  assert.doesNotMatch(ticked.slice(ticked.indexOf('data-real-action="query-restore-owner"') - 80, ticked.indexOf('data-real-action="query-restore-owner"') + 80), /disabled/);
@@ -282,4 +282,79 @@ test('P3: jobs in intent-recorded are part of the 10 second automatic refresh', 
 test('P3: no text says the page has no button for restoring ownership, now that it has one', () => {
  for (const file of ['wiki-stage1-ops.js', 'wiki-v1-text.js']) assert.doesNotMatch(read(file), /页面还没有这个按钮|the page has no button for/i, file);
  assert.match(read('wiki-stage1-ops.js'), /data-real-action="query-restore-owner"/);
+});
+
+// ---------------------------------------------------------------- P3 of the pre-merge review of 7ffc1640
+test('P3: the restore tick is cleared once the restore succeeded, and belongs to one project', async () => {
+ const h = build();
+ await h.run('liveRefresh')('p');
+ const stage1 = h.rt.overview.stage1, project = h.rt.overview.project;
+ Object.assign(stage1, {project_ref: 'p', revision: 1, input_version: 1});
+ stage1.progress = {binding: {project_ref: 'p', revision: 1, input_version: 1, brief_sha256: project.brief_sha256}};
+ stage1.query_execution = {status: 'owner-reopen-required', owner_offer: OWNER, jobs: {}};
+ h.app.wikiS1 = {wsOwnerOk: true, wsOwnerRef: 'p'};
+ h.server.override = (url, init) => url.endsWith('/stage1/query-restore-owner') && init.method === 'POST' ? {status: 200, body: {status: 'saved', query_status: 'owner-restored-history-only'}} : undefined;
+ await h.click(h.control({'data-v1-write': '', 'data-real-action': 'query-restore-owner'}));
+ await h.settle();
+ assert.equal(h.rt.act.state, 'done');
+ assert.equal(h.app.wikiS1.wsOwnerOk, false, 'the tick is gone after the restore');
+ // a failed restore keeps the tick (the person may retry), and another project never inherits it
+ const g = page({stage1: {progress: {phases: []}, query_execution: {status: 'owner-reopen-required', owner_offer: OWNER, jobs: {}}, queries: []}}, {extra: {realQueryOwnerOffer: () => OWNER}});
+ g.app.wikiS1.wsOwnerOk = true; g.app.wikiS1.wsOwnerRef = 'p';
+ assert.match(g.run('wsOwnerBlock("")'), /data-ws-owner-check checked/);
+ g.app.wikiS1.wsOwnerRef = 'another-project';
+ assert.doesNotMatch(g.run('wsOwnerBlock("")'), /data-ws-owner-check checked/);
+});
+
+test('P3: a dispatched or queued note goes away when the job has finished (nothing in flight)', () => {
+ const inflight = {stage1: {progress: {phases: [], next_action: {phase_id: 'query', reason: 'active-action'}}, queries: []}};
+ for (const outcome of ['dispatched', 'queued']) {
+  const running = page(inflight);
+  running.rt.act = {id: 'real-action=query-execute', ref: 'p', tail: 'stage1/query-execute', state: 'done', outcome};
+  assert.match(running.run('wsBtn("x", "data-real-action=\\"query-execute\\"", "")'), /data-ws-act="done"/, outcome + ' is shown while the job is in flight');
+  const done = page({stage1: {progress: {phases: []}, queries: [], query_execution: {status: 'completed', jobs: {}}}});
+  done.rt.act = {id: 'real-action=query-execute', ref: 'p', tail: 'stage1/query-execute', state: 'done', outcome};
+  assert.doesNotMatch(done.run('wsBtn("x", "data-real-action=\\"query-execute\\"", "")'), /data-ws-act|已派发|已排队/, outcome + ' is gone once the job finished');
+ }
+ // a saved result stays: it is a fact, not a wait
+ const kept = page({stage1: {progress: {phases: []}, queries: []}});
+ kept.rt.act = {id: 'real-action=query-execute', ref: 'p', tail: 'stage1/query-execute', state: 'done', outcome: 'confirmed'};
+ assert.match(kept.run('wsBtn("x", "data-real-action=\\"query-execute\\"", "")'), /data-ws-act="done"/);
+});
+
+// reasons of the refusal path of query-restore-owner (project_stage1_queries.py restore_owner, reopen, _request; stage_inputs.py)
+const RESTORE_CODES = {
+ 'input-file-bound': /账本太大（超过 64 MiB），后台目前不能恢复所有权，需要后台修复/,
+ 'project-query-owner-offer-differs': /恢复提议已经变了/,
+ 'project-query-owner-already-open': /检索所有权已经在用了/,
+ 'project-query-bootstrap-not-completed': /「准备查询运行」还没有完成/,
+ 'project-query-bootstrap-saved-observation-differs': /已保存的准备记录和这个课题对不上/,
+ 'project-query-bootstrap-registration-differs': /检索环境的登记和授权对不上/,
+ 'project-query-bootstrap-binding-differs': /执行版本或来源绑定对不上/,
+ 'project-query-snapshot-semantics-differ': /保存的输入和当前配置不一致/,
+ 'project-query-seal-expired': /检索授权已经过期/,
+ 'project-query-explicit-action-required': /缺少明确的确认或格式不对/,
+ 'stage-input-shape': /账本输入的格式不对/
+};
+for (const [code, say] of Object.entries(RESTORE_CODES)) {
+ test(`P3: a refused restore with ${code} is explained in words, in three languages`, () => {
+  const h = page();
+  const act = {state: 'fail', kind: 'refused', tail: 'stage1/query-restore-owner', code};
+  const text = strip(h.run(`wsActText(${JSON.stringify(act)})`));
+  assert.match(text, say);
+  assert.doesNotMatch(text, /原因码：/, 'a known code is not shown as a bare code');
+  for (const lang of ['en', 'tw']) {
+   const other = page({}, {lang}).run(`wsActText(${JSON.stringify(act)})`);
+   assert.ok(!other.includes('⁠'), `${code} ${lang}: translated`);
+   if (lang === 'en') assert.doesNotMatch(strip(other.replace(/<code>[^<]*<\/code>/g, '')), CJK, code);
+  }
+ });
+}
+test('P3: an unknown code of the restore path is shown as it is, in every language', () => {
+ for (const lang of ['zh', 'en', 'tw']) {
+  const html = page({}, {lang}).run('wsActText({state: "fail", kind: "refused", tail: "stage1/query-restore-owner", code: "some-new-restore-code"})');
+  assert.ok(strip(html).includes('some-new-restore-code'), lang);
+  assert.ok(!html.includes('⁠'), lang);
+ }
+ assert.match(strip(page().run('wsActText({state: "fail", kind: "refused", tail: "stage1/query-restore-owner", code: "some-new-restore-code"})')), /恢复没有完成。服务给的原因码：some-new-restore-code/);
 });

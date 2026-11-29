@@ -75,6 +75,14 @@ const wsActCodes = v1Lazy({
  'intake-text-too-large': ['这一项文字太长，超过了 4096 字节。', '缩短后再点一次。'],
  'input-file-bound': ['账本太大（超过 64 MiB），后台目前不能恢复所有权，需要后台修复。', '这个课题现在没法恢复所有权；需要后台修复，或重开课题。'],
  'project-query-owner-offer-differs': ['恢复提议已经变了，这次没有恢复。', '点「刷新进度」读到新的提议后再试。'],
+ 'project-query-owner-already-open': ['这个课题的检索所有权已经在用了，不需要再恢复。', '点「刷新进度」确认当前状态。'],
+ 'project-query-bootstrap-not-completed': ['这个课题的「准备查询运行」还没有完成（不是唯一一个已完成的作业），所以恢复不了所有权。', '需要后台处理，或重开课题。'],
+ 'project-query-bootstrap-saved-observation-differs': ['已保存的准备记录和这个课题对不上，不能恢复所有权。', '需要后台核对，或重开课题。'],
+ 'project-query-bootstrap-registration-differs': ['检索环境的登记和授权对不上，不能恢复所有权。', '需要后台核对，或重开课题。'],
+ 'project-query-bootstrap-binding-differs': ['执行版本或来源绑定对不上，不能恢复所有权。', '需要后台核对；换过程序版本后授权会作废，可能要重开课题。'],
+ 'project-query-seal-expired': ['检索授权已经过期，不能恢复所有权。', '重新授权后再试，或重开课题。'],
+ 'project-query-explicit-action-required': ['这次请求缺少明确的确认或格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'],
+ 'stage-input-shape': ['账本输入的格式不对，后台目前不能恢复所有权，需要后台修复。', '需要后台修复，或重开课题。'],
  'saved-view-readonly': ['这是历史归档，不能在这里改。', '回到当前课题再操作。']});
 function wsActReasonFor(code) {
  if (/^coverage-schema/.test(code)) return [v1t('修订没有通过校验。服务给的原文：{raw}。校验每次只报第一个不合格项，改好这一处后可能还会露出下一处。', {raw: code}), v1t('按原文改好，再点一次「校验并保存修订」。')];
@@ -127,7 +135,7 @@ function wsActText(a, reason) {
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
  if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a, reason); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
  if (a.state === 'fail') {
-  const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || wsActKind(a.kind);
+  const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || (a.tail === 'stage1/query-restore-owner' && /^[a-z][a-z0-9-]*$/.test(code) ? [v1t('恢复没有完成。服务给的原因码：{code}', {code}), v1t('把这个原因码交给后台；它也在技术细节里。')] : wsActKind(a.kind));
   return `${a.kind === 'submit' && !wsActReasonFor(code) ? wsTag('block', v1t('结果未知')) : wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
  }
  return '';
@@ -137,6 +145,7 @@ function wsActShown(ids) { const a = rt.act; return !!(a && a.ref === rt.ref && 
 function wsActSlot(attrs, reason) {
  const a = rt.act;
  if (!a || a.ref !== rt.ref || !a.id || a.id !== wsActIdFromAttrs(attrs)) return {html: '', busy: false};
+ if ((a.outcome === 'dispatched' || a.outcome === 'queued') && a.state === 'done' && !wsInflight()) return {html: '', busy: false}; // it has finished: the page shows the result, not the wait
  const html = wsActText(a, reason);
  return html ? {html: `<small class="ws-act ws-act-${a.state}" role="${a.state === 'busy' || a.state === 'done' ? 'status' : 'alert'}" data-ws-act="${a.state}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
 }
@@ -529,7 +538,7 @@ function wsPlanDraft() {
 // POST stage1/query-restore-owner {revision, input_version, brief_sha256, offer_ref, offer_sha256, confirmed:true}.
 // Not in the design draft: kept as small as it can be, folded, and only after a tick.
 function wsOwnerBlock(common) {
- const state = apps[0]?.wikiS1 || {}, ok = state.wsOwnerOk === true;
+ const state = apps[0]?.wikiS1 || {}, ok = state.wsOwnerOk === true && state.wsOwnerRef === rt.ref;
  return `<details class="ws-owner" data-ws-owner ${state.wsOwnerOpen || wsActShown(['real-action=query-restore-owner']) ? 'open' : ''}><summary><b>${v1t('恢复账本所有权（服务重启后需要）')}</b></summary>
  <p class="wiki-s1-muted">${v1t('只恢复控制权和历史，不执行查询、不调用模型；下一步仍要你单独操作。')}</p>
  <p class="wiki-s1-muted">${v1t('账本太大时后台目前恢复不了（input-file-bound），那时需要后台修复。')}</p>
@@ -1015,7 +1024,7 @@ document.addEventListener('click', event => {
  realActNotSent(id, '', wsLock() ? 'locked' : 'blocked', wrap.querySelector('.ws-why')?.textContent || '');
 }, true);
 document.addEventListener('toggle', event => { if (event.target.matches?.('[data-ws-owner]') && event.target.isConnected && apps[0]?.wikiS1) apps[0].wikiS1.wsOwnerOpen = event.target.open; }, true);
-document.addEventListener('change', event => { if (event.target.matches?.('[data-ws-owner-check]') && wsOpsActive(apps[0]) && apps[0].wikiS1) { apps[0].wikiS1.wsOwnerOk = event.target.checked; livePaint(); } });
+document.addEventListener('change', event => { if (event.target.matches?.('[data-ws-owner-check]') && wsOpsActive(apps[0]) && apps[0].wikiS1) { apps[0].wikiS1.wsOwnerOk = event.target.checked; apps[0].wikiS1.wsOwnerRef = rt.ref; livePaint(); } });
 document.addEventListener('toggle', event => { if (event.target.matches?.('[data-ws-adv]') && event.target.isConnected) rt.wsAdvOpen = event.target.open; }, true);
 
 // Which request produced the last failure: only a submit (non-GET) refused with 4xx is "rejected" (re-review P2).
