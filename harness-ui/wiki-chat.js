@@ -295,7 +295,8 @@ async function wikiChatPost(route, body, trigger) {
 
 function wikiChatFail(app, exception, unknownText) {
  const ctl = wikiChatCtl(app);
- if (exception.definite) ctl.notice = {tone:'warn', text:exception.message, code:exception.code};
+ if (exception.v1Refused) ctl.notice = {tone:'warn', text:exception.v1Text || exception.message, code:''};
+ else if (exception.definite) ctl.notice = {tone:'warn', text:exception.message, code:exception.code};
  else ctl.notice = {tone:'warn', text:unknownText, code:''};
  return !!exception.definite;
 }
@@ -351,6 +352,7 @@ async function wikiChatAnswer(app, turnId) {
 }
 
 async function wikiChatDecline(app, turnId) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app), pending = wikiChatTurns(ctl.state).find(t => t.id === turnId)?.pending;
  if (!pending || ctl.sending) return;
  const key = ctl.key;
