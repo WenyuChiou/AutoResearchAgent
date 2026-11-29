@@ -243,10 +243,19 @@ class Ledger(Journal):
         stderr,
         records=None,
         execution_ref=None,
+        provider_total=None,
     ):
         attempt = self.event(attempt_id, "ActionStarted")
         if attempt["operation"] != "backend" or attempt_id not in self.pending():
             raise LedgerError("attempt-not-open")
+        if provider_total is not None:
+            # Executed runs derive the total from saved evidence; only offline
+            # synthetic ledgers may state it, and they are labelled as such.
+            if self.manifest["mode"] == "research-hub-cli" or execution_ref:
+                raise LedgerError("provider-total-is-derived")
+            from stage1_retrieval.totals import check_offline_total
+
+            check_offline_total(provider_total)
         for ref in [stdout, stderr] + ([records] if records else []):
             self.read_ref(ref)
         value = dict(
@@ -265,13 +274,19 @@ class Ledger(Journal):
             value["execution_ref"] = execution_ref
         if self.manifest["mode"] == "research-hub-cli":
             from stage1_retrieval.receipt import validate_execution
+            from stage1_retrieval.totals import execution_total
 
-            validate_execution(self.manifest, attempt, value, self.read_ref)
+            receipt = validate_execution(self.manifest, attempt, value, self.read_ref)
             if (
                 attempt["arguments"]["input"]
                 != self.event(attempt["parent_id"], "ActionStarted")["arguments"]
             ):
                 raise LedgerError("execution-query-mismatch")
+            # Fact only: recorded for every executed backend, including an
+            # explicit unknown. Coverage decisions are made elsewhere.
+            value["provider_total"] = execution_total(attempt, receipt, self.read_ref)
+        elif provider_total is not None:
+            value["provider_total"] = provider_total
         return self.append(value)["event_id"]
 
     @mutation

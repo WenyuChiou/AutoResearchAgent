@@ -188,13 +188,25 @@ def validate_run(root, *, verify_runtime=True):
                 )
                 if manifest["mode"] == "research-hub-cli" or "execution_ref" in p:
                     from stage1_retrieval.receipt import validate_execution
+                    from stage1_retrieval.totals import execution_total
 
-                    validate_execution(manifest, attempt, p, read_ref)
+                    receipt = validate_execution(manifest, attempt, p, read_ref)
                     require(
                         attempt["arguments"]["input"]
                         == starts[attempt["parent_id"]]["arguments"],
                         "execution-query-mismatch",
                     )
+                    # Older ledgers have no recorded total; it stays unknown.
+                    require(
+                        "provider_total" not in p
+                        or p["provider_total"]
+                        == execution_total(attempt, receipt, read_ref),
+                        "provider-total-mismatch",
+                    )
+                elif "provider_total" in p:
+                    from stage1_retrieval.totals import check_offline_total
+
+                    check_offline_total(p["provider_total"])
                 finishes[p["attempt_id"]] = p
                 if p["outcome"] not in SUCCESS:
                     counts["backend_failures"] += 1

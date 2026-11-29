@@ -33,7 +33,8 @@ from stage1_export.bundle import (
 def synthetic_audit(root, backend, mode, argv):
     root.mkdir()
     (root / "artifacts").mkdir()
-    rows = [SYNTHETIC] if mode in {"rows", "partial"} else []
+    totals = {"total-complete": 1, "total-truncated": 7}
+    rows = [SYNTHETIC] if mode in {"rows", "partial", *totals} else []
     status = 429 if mode in {"limited", "partial"} else 410 if mode == "gone" else 200
     outcome = (
         "rate_limited"
@@ -53,9 +54,13 @@ def synthetic_audit(root, backend, mode, argv):
     }.get(argv[0], argv[0])
     absent = object()
 
-    def event(i, parent, op, kind, result=None, http=None, artifact=absent):
+    def event(i, parent, op, kind, result=None, http=None, artifact=absent, body=None):
         identifier = str(i) * 32
         refs = []
+        if body is not None:
+            path = "artifacts/" + identifier + ".bin"
+            (root / path).write_bytes(body)
+            refs = [dict(path=path, bytes=len(body), sha256=digest(body))]
         if artifact is not absent:
             raw = canonical(artifact)
             path = "artifacts/" + identifier + ".json"
@@ -89,7 +94,20 @@ def synthetic_audit(root, backend, mode, argv):
     event(1, None, "command", "started")
     event(2, 1, operation, "started")
     event(3, 2, "http", "started")
-    event(3, 2, "http", "finished", "success" if status == 200 else outcome, status)
+    body = (
+        canonical(dict(meta=dict(count=totals[mode]), results=rows))
+        if mode in totals
+        else None
+    )
+    event(
+        3,
+        2,
+        "http",
+        "finished",
+        "success" if status == 200 else outcome,
+        status,
+        body=body,
+    )
     if status == 200 or rows:
         event(4, 2, "parse", "started")
         event(4, 2, "parse", "finished", "success")
