@@ -61,8 +61,44 @@ def render(manifest, events, read_ref):
                 for key, row in sorted(coverage["clusters"].items())
             ],
         )
-        text += f"\nRecent sweep complete: {cell(coverage['recent_complete'])}\n"
+        accepted = coverage.get("acknowledged_truncations", [])
+        recent = [row for row in accepted if row.get("purpose") == "recent"]
+        if coverage["recent_complete"] and recent:
+            # Never call a sweep complete when it rests on accepted truncation.
+            text += (
+                "\nRecent sweep: not exhaustive; passes only with accepted truncation: "
+                + cell("; ".join(row["statement"] for row in recent))
+                + "\n"
+            )
+        else:
+            text += f"\nRecent sweep complete: {cell(coverage['recent_complete'])}\n"
         text += f"\nVerified closest-work selections: {len(coverage['closest_verified_work_ids'])}\n"
+        if accepted:
+            text += "\n## Accepted truncations\n\n"
+            text += "Only the first results of these searches were read. The researcher accepted each limit; the reason is quoted.\n\n"
+            text += table(
+                [
+                    "Query",
+                    "Cluster",
+                    "Purpose",
+                    "Limit",
+                    "Read",
+                    "Reason",
+                    "Accepted by",
+                ],
+                [
+                    [
+                        row["query"],
+                        row["cluster_id"],
+                        row["purpose"],
+                        row["limit"],
+                        row["statement"],
+                        row["rationale"],
+                        f"{row['acknowledged_by']} at {row['acknowledged_at']}",
+                    ]
+                    for row in accepted
+                ],
+            )
     text += "\n## Strongest candidates from recorded selections\n\n"
     text += "Current cluster reviews supply this list; verified closest-work selections appear first. No new ranking or scientific judgment is computed.\n\n"
     qualified = {

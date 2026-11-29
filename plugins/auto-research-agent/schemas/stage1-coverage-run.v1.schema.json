@@ -24,7 +24,8 @@
           "const": [
             "semantic-scholar"
           ]
-        }
+        },
+        "truncation_rule": {"enum": ["provider-total-acknowledged-v1", "result-count-cap-v1"]}
       }
     },
     "CoverageRoundOpened": {
@@ -38,7 +39,28 @@
       "properties": {
         "kind": {"const": "CoverageReceipt"}, "query_event_id": {"$ref": "#/$defs/Id"},
         "truncated": {"type": ["boolean", "null"]}, "note": {"$ref": "#/$defs/Text"},
-        "replaces_event_id": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]}
+        "replaces_event_id": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]},
+        "truncation_acknowledgment": {
+          "type": "object", "additionalProperties": false,
+          "required": ["truncated_backends", "rationale", "acknowledged_by", "reviewed_state_sha256"],
+          "properties": {
+            "truncated_backends": {
+              "type": "array", "minItems": 1,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["backend", "provider_total", "retrieved_count"],
+                "properties": {
+                  "backend": {"$ref": "#/$defs/Text"},
+                  "provider_total": {"type": "integer", "minimum": 1},
+                  "retrieved_count": {"type": "integer", "minimum": 0}
+                }
+              }
+            },
+            "rationale": {"$ref": "#/$defs/Text"},
+            "acknowledged_by": {"$ref": "#/$defs/Text"},
+            "reviewed_state_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+          }
+        }
       }
     },
     "CoverageHumanAction": {
@@ -79,7 +101,8 @@
           "properties": {
             "complete": {"type": "boolean"}, "query_event_ids": {"$ref": "#/$defs/Ids"},
             "missing_planned_ids": {"$ref": "#/$defs/Ids"}, "failed_query_ids": {"$ref": "#/$defs/Ids"},
-            "truncated_query_ids": {"$ref": "#/$defs/Ids"}, "new_discovered_work_ids": {"$ref": "#/$defs/Ids"}
+            "truncated_query_ids": {"$ref": "#/$defs/Ids"}, "new_discovered_work_ids": {"$ref": "#/$defs/Ids"},
+            "acknowledged_truncated_query_ids": {"$ref": "#/$defs/Ids"}
           }
         }
       }
