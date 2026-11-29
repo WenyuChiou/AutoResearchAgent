@@ -10,8 +10,8 @@ import json
 from stage1_ledger.journal import LedgerError
 from .audit import descendants, read_audit, require
 
-OFFLINE_SOURCE = "caller-asserted-offline"
 OPENALEX_SOURCE = "openalex:meta.count"
+COUNT_CHANGING_PARAMS = {"sample", "seed", "group_by", "group-by"}
 
 
 def unknown(reason):
@@ -42,12 +42,19 @@ def provider_total(files, *, backend, operation):
         ]
         # A single successful page is the only shape the OpenAlex search uses.
         require(len(responses) == 1, "one-successful-http-response")
+        params = responses[0]["parameters"].get("params") or {}
+        if not isinstance(params, dict) or set(params) & COUNT_CHANGING_PARAMS:
+            # Sampling or grouping changes what meta.count counts.
+            return unknown("provider-request-not-plain-search")
         bodies = [r for r in responses[0]["artifacts"] if r["path"].endswith(".bin")]
         require(len(bodies) == 1, "one-response-body")
         body = json.loads(audit["files"][bodies[0]["path"]].decode("utf-8"))
         count = body["meta"]["count"]
         require(type(count) is int and count >= 0, "count-type")
         require(isinstance(body.get("results"), list), "results-array")
+        if count < len(body["results"]):
+            # A total smaller than the rows returned is a data anomaly.
+            return unknown("provider-total-inconsistent")
         return reported(count, OPENALEX_SOURCE)
     except (LedgerError, KeyError, TypeError, ValueError, UnicodeError):
         return unknown("provider-total-not-readable")
@@ -59,15 +66,3 @@ def execution_total(attempt, receipt, read_ref):
     return provider_total(
         files, backend=attempt["backend"], operation=attempt["arguments"]["operation"]
     )
-
-
-def check_offline_total(value):
-    if value not in (unknown(OFFLINE_SOURCE),) and not (
-        type(value) is dict
-        and set(value) == {"status", "count", "source"}
-        and value["status"] == "reported"
-        and value["source"] == OFFLINE_SOURCE
-        and type(value["count"]) is int
-        and value["count"] >= 0
-    ):
-        raise LedgerError("offline-provider-total-invalid")

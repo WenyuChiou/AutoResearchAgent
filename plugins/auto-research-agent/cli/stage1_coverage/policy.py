@@ -55,6 +55,15 @@ def query_complete(state, query):
     )
 
 
+def truncation_statement(backends):
+    """Plain wording for readers: never 'complete', always the numbers."""
+    return "; ".join(
+        f"Read the first {row['retrieved_count']} of {row['provider_total']} "
+        f"results reported by {row['backend']}; the researcher accepted this limit"
+        for row in backends
+    )
+
+
 def acknowledged_truncations(state):
     """Carry each accepted truncation, its provider facts and reason verbatim."""
     rows = []
@@ -62,18 +71,25 @@ def acknowledged_truncations(state):
         if state.truncation(query) != "acknowledged":
             continue
         receipt = state.receipts[event_id]
+        value = receipt["truncation_acknowledgment"]
+        binding = query["arguments"].get("coverage", {})
+        planned = state.queries.get(binding.get("planned_query_id"), {})
         rows.append(
             dict(
                 query_event_id=event_id,
                 receipt_event_id=receipt["event_id"],
-                coverage=query["arguments"].get("coverage", {}),
+                coverage=binding,
+                cluster_id=planned.get("cluster_id"),
+                purpose=planned.get("purpose"),
                 query=query["arguments"].get("query"),
                 operation=query["arguments"].get("operation", "search"),
                 limit=state.binding["limit"],
-                truncated_backends=receipt["truncation_acknowledgment"][
-                    "truncated_backends"
-                ],
-                rationale=receipt["truncation_acknowledgment"]["rationale"],
+                truncated_backends=value["truncated_backends"],
+                statement=truncation_statement(value["truncated_backends"]),
+                rationale=value["rationale"],
+                acknowledged_by=value["acknowledged_by"],
+                acknowledged_at=receipt.get("created_at"),
+                reviewed_state_sha256=value["reviewed_state_sha256"],
                 note=receipt["note"],
             )
         )

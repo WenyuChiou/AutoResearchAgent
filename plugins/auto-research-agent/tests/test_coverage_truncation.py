@@ -1,10 +1,17 @@
-"""Truncation is decided from recorded provider totals; acceptance is explicit."""
+"""Truncation is decided from saved provider totals; acceptance is explicit.
 
+Every total here comes from a saved (synthetic) provider response through the
+real execution path; no test states a total itself.
+"""
+
+from datetime import datetime
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import test_coverage_rounds
+from test_retrieval_execution import runtime
 from test_stage1_coverage import proposal
 from test_stage1_ledger import SYNTHETIC, rewrite_for_tamper_test
 from stage1_coverage.plan import compile_plan
@@ -13,21 +20,226 @@ from stage1_coverage.rounds import LEGACY_RULE, PROVIDER_TOTAL_RULE
 from stage1_coverage.run import CoverageLedger
 from stage1_ledger.journal import LedgerError, canonical
 from stage1_ledger.validation import validate_run
-from stage1_retrieval.totals import OFFLINE_SOURCE
+from stage1_retrieval.runner import execute
+
+REASON = "Relevance-ranked results; the narrower planned queries cover the tail."
+TRUNCATED = [dict(backend="openalex", provider_total=7, retrieved_count=1)]
 
 
-def offline(count):
-    return dict(status="reported", count=count, source=OFFLINE_SOURCE)
-
-
-def row(index):
-    return dict(SYNTHETIC, title=f"Synthetic item {index}", doi=f"10.5555/t{index}")
+class _FixedLedgerClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 9, 20, tzinfo=tz)
 
 
 class TruncationRuleTests(unittest.TestCase):
-    """Steps 2-4 on an offline ledger whose totals are labelled caller-asserted."""
+    """limit=1 and one row per search: every search sits at the old cap."""
+
+    def setUp(self):
+        clock = patch("stage1_ledger.journal.datetime", _FixedLedgerClock)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def make(self, rule=None):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        value = proposal()
+        value["clusters"] = value["clusters"][:1]
+        compile_plan(value, self.root / "plan", as_of="2026-09-20", actor="synthetic")
+        ledger = CoverageLedger.create(
+            self.root / "run",
+            run_id="synthetic",
+            objective=value["topic"],
+            research_hub_pin=runtime(self.root),
+        )
+        options = {} if rule is None else dict(truncation_rule=rule)
+        ledger.bind_plan(self.root / "plan", backends=["openalex"], limit=1, **options)
+        ledger.open_round()
+        return ledger
+
+    def observe(self, ledger, planned_id, mode, truncated="skip"):
+        """mode: total-complete (1 of 1), total-truncated (1 of 7), rows
+        (no total, 1 row), empty (no rows)."""
+        (self.root / "mode.txt").write_text(mode)
+        query = ledger.start_planned(planned_id)
+        execute(ledger.root, query, "openalex")
+        completed = ledger.complete_query(query)
+        ledger.extract()
+        if truncated != "skip":
+            ledger.receipt(completed, truncated=truncated, note="Synthetic receipt")
+        return completed
+
+    def acknowledgment(self, ledger, **changes):
+        value = dict(
+            truncated_backends=TRUNCATED,
+            rationale=REASON,
+            acknowledged_by="synthetic-reviewer",
+            reviewed_state_sha256=ledger.state_hash(),
+        )
+        value.update(changes)
+        return value
+
+    def acknowledge(self, ledger, query, **changes):
+        return ledger.receipt(
+            query,
+            truncated=True,
+            note="Accepted top results",
+            truncation_acknowledgment=self.acknowledgment(ledger, **changes),
+        )
+
+    def test_default_binding_records_provider_total_rule(self):
+        ledger = self.make()
+        self.assertEqual(
+            ledger.coverage_state().binding["truncation_rule"], PROVIDER_TOTAL_RULE
+        )
+
+    def test_proven_complete_search_needs_no_receipt_even_at_cap(self):
+        ledger = self.make()
+        for planned in ledger.coverage_state().queries:
+            self.observe(ledger, planned, "total-complete")
+        summary = ledger.close_round()["summary"]
+        self.assertEqual(summary["truncated_query_ids"], [])
+        self.assertTrue(summary["complete"])
+        self.assertTrue(validate_run(ledger.root)["valid"])
+
+    def test_reviewer_can_still_mark_a_proven_complete_search_truncated(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        marked = self.observe(ledger, ids[0], "total-complete", truncated=True)
+        for planned in ids[1:]:
+            self.observe(ledger, planned, "total-complete")
+        self.assertEqual(
+            ledger.close_round()["summary"]["truncated_query_ids"], [marked]
+        )
+
+    def test_known_truncation_without_acknowledgment_blocks(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=False)
+        for planned in ids[1:]:
+            self.observe(ledger, planned, "total-complete")
+        state = ledger.coverage_state()
+        self.assertFalse(query_complete(state, state.completed[cut]))
+        summary = ledger.close_round()["summary"]
+        self.assertEqual(summary["truncated_query_ids"], [cut])
+        self.assertEqual(summary["acknowledged_truncated_query_ids"], [])
+        self.assertFalse(summary["complete"])
+
+    def test_acknowledged_truncation_passes_and_is_carried_verbatim(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        for planned in ids[1:]:
+            self.observe(ledger, planned, "total-complete")
+        reviewed = ledger.state_hash()
+        self.acknowledge(ledger, cut)
+        state = ledger.coverage_state()
+        self.assertTrue(query_complete(state, state.completed[cut]))
+        summary = ledger.close_round()["summary"]
+        # Still listed as truncated; acceptance is a separate visible list.
+        self.assertEqual(summary["truncated_query_ids"], [cut])
+        self.assertEqual(summary["acknowledged_truncated_query_ids"], [cut])
+        self.assertTrue(summary["complete"])
+        report = evaluate(ledger.coverage_state())
+        self.assertEqual(report["truncation_rule"], PROVIDER_TOTAL_RULE)
+        [carried] = report["acknowledged_truncations"]
+        planned = ledger.coverage_state().queries[ids[0]]
+        self.assertEqual(
+            {
+                k: carried[k]
+                for k in carried
+                if k not in {"receipt_event_id", "coverage", "acknowledged_at"}
+            },
+            dict(
+                query_event_id=cut,
+                cluster_id=planned["cluster_id"],
+                purpose=planned["purpose"],
+                query=planned["query"],
+                operation="search",
+                limit=1,
+                truncated_backends=TRUNCATED,
+                statement="Read the first 1 of 7 results reported by openalex; "
+                "the researcher accepted this limit",
+                rationale=REASON,
+                acknowledged_by="synthetic-reviewer",
+                reviewed_state_sha256=reviewed,
+                note="Accepted top results",
+            ),
+        )
+        receipt = ledger.event(carried["receipt_event_id"], "CoverageReceipt")
+        self.assertEqual(carried["acknowledged_at"], receipt["created_at"])
+        run = validate_run(ledger.root)
+        self.assertTrue(run["valid"], run)
+        self.assertEqual(run["coverage"], report)
+        # The checkpoint view states the numbers and never says "complete".
+        ledger.checkpoint()
+        view = (ledger.root / "coverage_and_stop.md").read_text(encoding="utf-8")
+        self.assertIn("## Accepted truncations", view)
+        self.assertIn("Read the first 1 of 7 results reported by openalex", view)
+        self.assertIn("synthetic-reviewer", view)
+        if planned["purpose"] == "recent":
+            self.assertIn("Recent sweep: not exhaustive", view)
+
+    def test_acknowledgment_must_match_facts_reviewer_state_and_shape(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        unknown = self.observe(ledger, ids[1], "rows", truncated=True)
+        exact = self.observe(ledger, ids[2], "total-complete", truncated=True)
+        wrong = [dict(TRUNCATED[0], provider_total=6)]
+        for query, changes, code in (
+            (cut, dict(truncated_backends=wrong), "acknowledgment-facts-mismatch"),
+            (unknown, {}, "acknowledgment-needs-known"),
+            (exact, {}, "acknowledgment-needs-known"),
+            (cut, dict(reviewed_state_sha256="0" * 64), "stale-acknowledgment"),
+            (cut, dict(acknowledged_by=" "), "acknowledgment-invalid"),
+            (cut, dict(rationale=123), "acknowledgment-invalid"),
+            (cut, dict(extra=True), "acknowledgment-invalid"),
+        ):
+            with self.subTest(code=code, changes=changes):
+                with self.assertRaisesRegex(LedgerError, code):
+                    self.acknowledge(ledger, query, **changes)
+        with self.assertRaisesRegex(LedgerError, "acknowledgment-requires-truncated"):
+            ledger.receipt(
+                cut,
+                truncated=False,
+                note="x",
+                truncation_acknowledgment=self.acknowledgment(ledger),
+            )
+        for rationale in ("TBD", "x", "N/A.", "accepted!", "Too short reason"):
+            with self.subTest(rationale=rationale):
+                with self.assertRaisesRegex(
+                    LedgerError, "acknowledgment-rationale-invalid"
+                ):
+                    self.acknowledge(ledger, cut, rationale=rationale)
+        with self.assertRaisesRegex(LedgerError, "acknowledgment-invalid"):
+            ledger.receipt(
+                cut, truncated=True, note="x", truncation_acknowledgment="not a dict"
+            )
+
+    def test_acknowledgment_does_not_follow_a_rerun(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        first = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        self.acknowledge(ledger, first)
+        rerun = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        state = ledger.coverage_state()
+        self.assertEqual(state.truncation(state.completed[first]), "acknowledged")
+        self.assertEqual(state.truncation(state.completed[rerun]), "truncated")
+
+    def test_unknown_total_keeps_legacy_cap_judgment(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        at_cap = self.observe(ledger, ids[0], "rows", truncated=False)
+        self.observe(ledger, ids[1], "empty", truncated=False)
+        # Without a total, an empty search still needs the reviewer's receipt.
+        unreviewed = self.observe(ledger, ids[2], "empty")
+        summary = ledger.close_round()["summary"]
+        self.assertEqual(summary["truncated_query_ids"], [at_cap, unreviewed])
+        self.assertFalse(summary["complete"])
+
+    def test_offline_ledger_rows_have_no_trusted_total(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -40,167 +252,46 @@ class TruncationRuleTests(unittest.TestCase):
             objective=value["topic"],
             clock=lambda: "2026-09-20T00:00:00Z",
         )
-        options = {} if rule is None else dict(truncation_rule=rule)
-        ledger.bind_plan(root / "plan", backends=["synthetic"], limit=3, **options)
+        ledger.bind_plan(root / "plan", backends=["synthetic"], limit=1)
         ledger.open_round()
-        return ledger
-
-    def observe(self, ledger, planned_id, count, total=None, truncated=False):
-        query = ledger.start_planned(planned_id)
+        planned = next(iter(ledger.coverage_state().queries))
+        query = ledger.start_planned(planned)
         attempt = ledger.start(
             "backend", {"variant": "base"}, backend="synthetic", parent_id=query
         )
-        rows = [row(planned_id + str(i)) for i in range(count)]
-        raw = ledger.save_bytes(canonical(rows), producer=attempt)
-        stderr = ledger.save_bytes(b"", producer=attempt)
+        raw = ledger.save_bytes(canonical([SYNTHETIC]), producer=attempt)
         ledger.finish(
             attempt,
-            outcome="success_nonempty" if rows else "success_empty",
+            outcome="success_nonempty",
             http_status=200,
             exit_code=0,
             stdout=raw,
-            stderr=stderr,
+            stderr=raw,
             records=raw,
-            provider_total=total,
         )
         completed = ledger.complete_query(query)
-        ledger.extract()
-        ledger.receipt(completed, truncated=truncated, note="Synthetic receipt")
-        return completed
-
-    def acknowledgment(self, total, retrieved):
-        return dict(
-            truncated_backends=[
-                dict(
-                    backend="synthetic",
-                    provider_total=total,
-                    retrieved_count=retrieved,
-                )
-            ],
-            rationale="Relevance-ranked; narrower planned queries cover the tail.",
-        )
-
-    def test_default_binding_records_provider_total_rule(self):
-        ledger = self.make()
-        self.assertEqual(
-            ledger.coverage_state().binding["truncation_rule"], PROVIDER_TOTAL_RULE
-        )
-
-    def test_known_total_fully_retrieved_is_not_truncated_even_at_cap(self):
-        ledger = self.make()
-        ids = list(ledger.coverage_state().queries)
-        for planned in ids:
-            self.observe(ledger, planned, 3, offline(3))
-        summary = ledger.close_round()["summary"]
-        self.assertEqual(summary["truncated_query_ids"], [])
-        self.assertEqual(summary["acknowledged_truncated_query_ids"], [])
-        self.assertTrue(summary["complete"])
-        self.assertTrue(validate_run(ledger.root)["valid"])
-
-    def test_known_truncation_without_acknowledgment_blocks(self):
-        ledger = self.make()
-        ids = list(ledger.coverage_state().queries)
-        cut = self.observe(ledger, ids[0], 3, offline(71), truncated=False)
-        for planned in ids[1:]:
-            self.observe(ledger, planned, 1, offline(1))
+        ledger.receipt(completed, truncated=False, note="Caller says complete")
         state = ledger.coverage_state()
-        self.assertFalse(query_complete(state, state.completed[cut]))
-        summary = ledger.close_round()["summary"]
-        self.assertEqual(summary["truncated_query_ids"], [cut])
-        self.assertEqual(summary["acknowledged_truncated_query_ids"], [])
-        self.assertFalse(summary["complete"])
+        self.assertEqual(state.truncation(state.completed[completed]), "truncated")
 
-    def test_acknowledged_truncation_passes_and_is_carried_verbatim(self):
-        ledger = self.make()
-        ids = list(ledger.coverage_state().queries)
-        cut = self.observe(ledger, ids[0], 3, offline(71), truncated=True)
-        for planned in ids[1:]:
-            self.observe(ledger, planned, 1, offline(1))
-        before = ledger.coverage_state().receipts[cut]["event_id"]
-        ledger.receipt(
-            cut,
-            truncated=True,
-            note="Accepted top results",
-            truncation_acknowledgment=self.acknowledgment(71, 3),
-        )
-        state = ledger.coverage_state()
-        self.assertTrue(query_complete(state, state.completed[cut]))
-        summary = ledger.close_round()["summary"]
-        # Still listed as truncated; acceptance is a separate visible list.
-        self.assertEqual(summary["truncated_query_ids"], [cut])
-        self.assertEqual(summary["acknowledged_truncated_query_ids"], [cut])
-        self.assertTrue(summary["complete"])
-        report = evaluate(ledger.coverage_state())
-        self.assertEqual(report["truncation_rule"], PROVIDER_TOTAL_RULE)
-        [carried] = report["acknowledged_truncations"]
-        self.assertEqual(carried["query_event_id"], cut)
-        self.assertNotEqual(carried["receipt_event_id"], before)
-        self.assertEqual(
-            carried["truncated_backends"],
-            self.acknowledgment(71, 3)["truncated_backends"],
-        )
-        self.assertEqual(carried["rationale"], self.acknowledgment(71, 3)["rationale"])
-        self.assertEqual(carried["limit"], 3)
-        report_run = validate_run(ledger.root)
-        self.assertTrue(report_run["valid"], report_run)
-        self.assertEqual(report_run["coverage"], report)
-
-    def test_acknowledgment_must_match_facts_and_cannot_cover_unknown(self):
-        ledger = self.make()
-        ids = list(ledger.coverage_state().queries)
-        cut = self.observe(ledger, ids[0], 3, offline(71), truncated=True)
-        unknown = self.observe(ledger, ids[1], 3, None, truncated=True)
-        exact = self.observe(ledger, ids[2], 2, offline(2), truncated=True)
-        for query, ack, code in (
-            (cut, self.acknowledgment(70, 3), "acknowledgment-facts-mismatch"),
-            (unknown, self.acknowledgment(71, 3), "acknowledgment-needs-known"),
-            (exact, self.acknowledgment(71, 2), "acknowledgment-needs-known"),
-        ):
-            with self.assertRaisesRegex(LedgerError, code):
-                ledger.receipt(
-                    query, truncated=True, note="x", truncation_acknowledgment=ack
-                )
-        with self.assertRaisesRegex(LedgerError, "acknowledgment-requires-truncated"):
-            ledger.receipt(
-                cut,
-                truncated=False,
-                note="x",
-                truncation_acknowledgment=self.acknowledgment(71, 3),
-            )
-        with self.assertRaisesRegex(LedgerError, "acknowledgment-rationale-invalid"):
-            ledger.receipt(
-                cut,
-                truncated=True,
-                note="x",
-                truncation_acknowledgment=dict(
-                    self.acknowledgment(71, 3), rationale="unknown"
-                ),
+        def caller_total(rows):
+            next(
+                r["payload"] for r in rows if r["payload"]["kind"] == "ActionFinished"
+            )["provider_total"] = dict(
+                status="reported", count=1, source="caller-asserted-offline"
             )
 
-    def test_unknown_total_keeps_legacy_cap_judgment(self):
-        ledger = self.make()
-        ids = list(ledger.coverage_state().queries)
-        at_cap = self.observe(ledger, ids[0], 3, None)
-        below = self.observe(ledger, ids[1], 2, None)
-        self.observe(ledger, ids[2], 0, None)
-        summary = ledger.close_round()["summary"]
-        self.assertEqual(summary["truncated_query_ids"], [at_cap])
-        self.assertNotIn(below, summary["truncated_query_ids"])
-        self.assertFalse(summary["complete"])
+        rewrite_for_tamper_test(ledger, caller_total)
+        self.assertFalse(validate_run(ledger.root)["valid"])
 
     def test_explicit_legacy_rule_ignores_totals_and_acknowledgments(self):
         ledger = self.make(LEGACY_RULE)
         ids = list(ledger.coverage_state().queries)
-        full = self.observe(ledger, ids[0], 3, offline(3))
-        cut = self.observe(ledger, ids[1], 3, offline(71), truncated=True)
-        self.observe(ledger, ids[2], 1, offline(1))
+        full = self.observe(ledger, ids[0], "total-complete", truncated=False)
+        cut = self.observe(ledger, ids[1], "total-truncated", truncated=True)
+        self.observe(ledger, ids[2], "empty", truncated=False)
         with self.assertRaisesRegex(LedgerError, "acknowledgment-needs-total-rule"):
-            ledger.receipt(
-                cut,
-                truncated=True,
-                note="x",
-                truncation_acknowledgment=self.acknowledgment(71, 3),
-            )
+            self.acknowledge(ledger, cut)
         summary = ledger.close_round()["summary"]
         self.assertEqual(summary["truncated_query_ids"], [full, cut])
         self.assertNotIn("acknowledged_truncated_query_ids", summary)

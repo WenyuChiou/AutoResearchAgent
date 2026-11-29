@@ -10,7 +10,38 @@ LEGACY_RULE = "result-count-cap-v1"
 # accepted only through an explicit, recorded researcher acknowledgment.
 PROVIDER_TOTAL_RULE = "provider-total-acknowledged-v1"
 TRUNCATION_RULES = (PROVIDER_TOTAL_RULE, LEGACY_RULE)
-PLACEHOLDERS = {"", "unknown", "pending", "unclear", "n/a", "na", "none", "todo"}
+# Only totals copied from a saved provider response count as facts; anything a
+# caller states (for example in an offline ledger) is treated as unknown.
+TRUSTED_TOTAL_SOURCES = {"openalex:meta.count"}
+# The reason must say why reading only the first N results is acceptable.
+MIN_RATIONALE_CHARS = 20
+PLACEHOLDERS = {
+    "",
+    "unknown",
+    "pending",
+    "unclear",
+    "na",
+    "none",
+    "todo",
+    "tbd",
+    "tbc",
+    "x",
+    "ok",
+    "okay",
+    "yes",
+    "fine",
+    "accepted",
+    "accept",
+    "seenote",
+    "asabove",
+    "same",
+}
+ACKNOWLEDGMENT_FIELDS = {
+    "truncated_backends",
+    "rationale",
+    "acknowledged_by",
+    "reviewed_state_sha256",
+}
 
 
 def require(condition, message):
@@ -176,12 +207,19 @@ class CoverageReplay:
             )
         return facts
 
+    @staticmethod
+    def trusted(total):
+        return (
+            total["status"] == "reported"
+            and total.get("source") in TRUSTED_TOTAL_SOURCES
+        )
+
     def truncated_backends(self, result):
         """Return (known truncations, count of results with no usable total)."""
         known, unknown_count = [], 0
         for fact in self.provider_facts(result):
             total = fact["provider_total"]
-            if total["status"] != "reported":
+            if not self.trusted(total):
                 unknown_count += fact["retrieved_count"]
             elif total["count"] > fact["retrieved_count"]:
                 known.append(
@@ -208,22 +246,51 @@ class CoverageReplay:
                 return "truncated"
             return "not-truncated"
         known, unknown_count = self.truncated_backends(result)
-        if receipt is None or unknown_count >= self.binding["limit"]:
+        if unknown_count >= self.binding["limit"]:
             # Without a provider total the legacy cap rule still applies to the
             # backends that reported nothing; that case cannot be acknowledged.
             return "truncated"
         if known:
-            if receipt["truncated"] is True and "truncation_acknowledgment" in receipt:
+            if (
+                receipt is not None
+                and receipt["truncated"] is True
+                and "truncation_acknowledgment" in receipt
+            ):
                 return "acknowledged"
             return "truncated"
-        return "not-truncated" if receipt["truncated"] is False else "truncated"
+        if all(self.trusted(f["provider_total"]) for f in self.provider_facts(result)):
+            # Every backend has a saved total proving it was read in full:
+            # decided from facts, no receipt needed. A reviewer may still mark
+            # it truncated; that is honoured.
+            if receipt is not None and receipt["truncated"] is True:
+                return "truncated"
+            return "not-truncated"
+        if receipt is None or receipt["truncated"] is not False:
+            return "truncated"
+        return "not-truncated"
 
     def check_acknowledgment(self, payload, result):
         value = payload.get("truncation_acknowledgment")
         if value is None:
             return
         require(self.rule() == PROVIDER_TOTAL_RULE, "acknowledgment-needs-total-rule")
+        require(
+            type(value) is dict
+            and set(value) == ACKNOWLEDGMENT_FIELDS
+            and isinstance(value["truncated_backends"], list)
+            and isinstance(value["rationale"], str)
+            and isinstance(value["acknowledged_by"], str)
+            and value["acknowledged_by"].strip()
+            and isinstance(value["reviewed_state_sha256"], str),
+            "acknowledgment-invalid",
+        )
         require(payload["truncated"] is True, "acknowledgment-requires-truncated")
+        # Bind the decision to the exact ledger state the person reviewed.
+        require(
+            value["reviewed_state_sha256"]
+            == digest(canonical(dict(manifest=self.manifest, events=self.material))),
+            "stale-acknowledgment",
+        )
         known, unknown_count = self.truncated_backends(result)
         require(
             known and unknown_count < self.binding["limit"],
@@ -231,8 +298,10 @@ class CoverageReplay:
         )
         require(value["truncated_backends"] == known, "acknowledgment-facts-mismatch")
         rationale = value["rationale"].strip()
+        normalized = "".join(ch for ch in rationale.casefold() if ch.isalnum())
         require(
-            rationale.casefold() not in PLACEHOLDERS
+            normalized not in PLACEHOLDERS
+            and len(rationale) >= MIN_RATIONALE_CHARS
             and len(rationale.encode("utf8")) <= 1024,
             "acknowledgment-rationale-invalid",
         )

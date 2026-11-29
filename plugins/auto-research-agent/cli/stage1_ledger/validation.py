@@ -203,10 +203,11 @@ def validate_run(root, *, verify_runtime=True):
                         == execution_total(attempt, receipt, read_ref),
                         "provider-total-mismatch",
                     )
-                elif "provider_total" in p:
-                    from stage1_retrieval.totals import check_offline_total
-
-                    check_offline_total(p["provider_total"])
+                else:
+                    # A total is only ever derived from saved provider evidence.
+                    require(
+                        "provider_total" not in p, "provider-total-without-execution"
+                    )
                 finishes[p["attempt_id"]] = p
                 if p["outcome"] not in SUCCESS:
                     counts["backend_failures"] += 1

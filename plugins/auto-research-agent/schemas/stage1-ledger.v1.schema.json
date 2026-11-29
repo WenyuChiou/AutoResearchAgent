@@ -432,9 +432,7 @@
               "properties": {
                 "status": {"const": "reported"},
                 "count": {"type": "integer", "minimum": 0},
-                "source": {
-                  "enum": ["openalex:meta.count", "caller-asserted-offline"]
-                }
+                "source": {"const": "openalex:meta.count"}
               }
             },
             {
@@ -448,7 +446,8 @@
                     "operation-has-no-total-contract",
                     "backend-total-not-read",
                     "provider-total-not-readable",
-                    "caller-asserted-offline"
+                    "provider-total-inconsistent",
+                    "provider-request-not-plain-search"
                   ]
                 }
               }
