@@ -7,6 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {build} = require('./v1_feedback_harness.cjs');
+const F = require('./v1_long_job_fixtures.cjs'); // backend shapes (fixtures/long_job_shapes.json)
 
 const OVERVIEW = '/api/projects/p/overview';
 const overviews = h => h.fetchLog.filter(r => r.url === OVERVIEW).length;
@@ -31,9 +32,7 @@ async function loaded(change) {
  h.setState = next => { current = next; };
  return h;
 }
-const sourceJob = (h, expiresIn) => body => {
- body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'g1', status: 'dispatching'}}, grants: {g1: {status: 'authorized', expires_at: sec(h) + expiresIn}}};
-};
+const sourceJob = (h, expiresIn) => body => F.apply(body, F.source(h.clock.now, 'running', {grantExpiresIn: expiresIn}));
 const tick = async h => { h.run('liveAutoRefreshTick')(); await h.settle(); };
 
 test('a running source job: ticks send no /overview until its own timeout (60 s + 10 s grace, shorter than the 120 s grant), then one read', async () => {
@@ -45,10 +44,10 @@ test('a running source job: ticks send no /overview until its own timeout (60 s 
  for (let i = 0; i < 6; i++) { await tick(h); h.clock.now += 10000; }   // 0..50 s
  assert.equal(overviews(h), 0, 'nothing sent while the job runs');
  h.clock.now += 20000;                                                  // 80 s: past the 70 s limit
- state = body => { body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'g1', status: 'completed'}}, grants: {}}; };
+ state = body => F.apply(body, F.source(h.clock.now, 'failure')); // the job ended (execution-unknown, a terminal source state)
  await tick(h);
  assert.equal(overviews(h), 1, 'one read after the limit');
- assert.equal(h.rt.overview.stage1.source_execution.jobs.j1.status, 'completed');
+ assert.equal(h.rt.overview.stage1.source_execution.jobs[F.SOURCE_KEY].status, 'execution-unknown');
 });
 
 test('after the job has ended the page goes back to reading every tick when something else runs', async () => {
@@ -57,7 +56,7 @@ test('after the job has ended the page goes back to reading every tick when some
  serve(h, body => state(body));
  await h.run('liveRefresh')('p');
  h.clock.now += 31000;
- state = body => { body.models.jobs = [{key: 'm1', operation: 'plan-search', status: 'running'}]; body.models.active_jobs = [{key: 'm1', status: 'running', input_version: 1, brief_sha256: 'b'}]; };
+ state = body => F.apply(body, F.reading(h.clock.now, 'running', {operation: 'plan-search'}));
  h.fetchLog.length = 0;
  await tick(h);                       // limit passed: one read, which shows the job is over and a planning job runs
  assert.equal(overviews(h), 1);
@@ -67,7 +66,7 @@ test('after the job has ended the page goes back to reading every tick when some
 
 test('a model reading (analyze-full-paper) waits for started_at + reservation_seconds', async () => {
  const h = build();
- serve(h, body => { body.models.jobs = [{key: 'm1', operation: 'analyze-full-paper', status: 'running', started_at: sec(h), reservation_seconds: 600}]; });
+ serve(h, body => F.apply(body, F.reading(h.clock.now, 'running'))); // reservation_seconds 599.48 (a real value)
  await h.run('liveRefresh')('p');
  h.fetchLog.length = 0;
  h.clock.now += 590000; await tick(h);
@@ -80,7 +79,7 @@ test('a model reading (analyze-full-paper) waits for started_at + reservation_se
 
 test('the service shows no timeout for the source job: the 60 s profile default (+ grace) is used, and the page says it is an estimate', async () => {
  const h = build();
- serve(h, body => { body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'gone', status: 'dispatching'}}, grants: {}}; });
+ serve(h, body => F.apply(body, F.source(h.clock.now, 'running', {noGrant: true})));
  await h.run('liveRefresh')('p');
  h.fetchLog.length = 0;
  await tick(h);
@@ -100,7 +99,7 @@ test('with a limit from the service the note gives the seconds left and no estim
  serve(h, sourceJob(h, 90));
  await h.run('liveRefresh')('p');
  h.rt.sourceOffer = {document: {limits: {timeout_seconds: 50}}}; // the page's source offer gives the job's timeout
- h.run('realHolds.clear()'); h.run('realHoldSync()');
+ h.run('realHolds.clear(); realHoldsSave()'); h.run('realHoldSync()');
  await tick(h);
  assert.match(strip(h.context.wsInflightNote()), /预计 60 秒后查看结果。想现在看/);
  h.app.lang = 'en';

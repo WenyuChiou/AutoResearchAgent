@@ -2090,6 +2090,8 @@ const v1Text = {
  "确定读取": {en:"Yes, read now", tw:"確定讀取"},
  "取消": {en:"Cancel", tw:"取消"},
  "取源/阅读进行中，完成后再操作": {en:"A source fetch or reading is running; do this when it has finished", tw:"取得來源／閱讀進行中，完成後再操作"},
+ "已暂停自动读取": {en:"Automatic reading is paused", tw:"已暫停自動讀取"},
+ "有一个未识别类型的作业在进行": {en:"A job of a kind the page does not recognize is running", tw:"有一個未識別類型的作業在進行"},
  "以下是暂停前的记录，作业结束后会重新读取。": {en:"This is the record from before the pause; it is read again when the job has finished.", tw:"以下是暫停前的紀錄，作業結束後會重新讀取。"},
  "刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。": {en:"The read just made may have interrupted this source fetch or reading. If it failed, the job shows Result unknown and is not retried, and the page has no recovery that works: after a failed fetch this service refuses every later fetch, which currently needs a restart of the service; after a restart the fetch ownership cannot be restored, so for now the only way is a new topic. For a failed reading, check the model task records; it is not retried.", tw:"剛才這次讀取可能已經打斷了這個取得來源／閱讀。如果它失敗了，作業會顯示「結果未知」，不會自動重試，頁面上也沒有走得通的恢復辦法：取得來源失敗後，這個服務之後的取得來源都會被拒，目前需要重新啟動服務；服務重新啟動後取得來源的所有權也恢復不了，目前只能新建課題再取得。閱讀失敗的，到模型任務紀錄核對，不會自動重試。"},
  "停止正在运行的模型任务；这次请求本身可能打断同时进行的取源": {en:"Stop the running model task. The request itself may interrupt a source fetch that is running at the same time.", tw:"停止正在執行的模型任務；這次請求本身可能打斷同時進行的取得來源"},

@@ -12,6 +12,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {build, sha} = require('./v1_feedback_harness.cjs');
+const F = require('./v1_long_job_fixtures.cjs');
 
 const OVERVIEW = '/api/projects/p/overview';
 const overviews = h => h.fetchLog.filter(r => r.url === OVERVIEW).length;
@@ -33,16 +34,13 @@ async function start(change = () => {}) {
  h.fetchLog.length = 0;
  return h;
 }
-const sourceRow = (followup, status = 'source-observation-saved') => ({key: 'j1', grant_ref: 'g1', job_binding_sha256: sha('1'), input_version: 1, brief_sha256: sha('b'), work_ref: 'w1',
- saved_status: status, status, runner_invoked: true, invocation_claimed: true, result_scope: 'historical-saved-observation', current_physical_bytes_verified: false, failure: null,
- ...(followup ? {followup} : {}), automatic_retry: false, execution_authorized: false});
-const followup = (status, deadlineMs) => ({status, pipeline_sha256: sha('2'), original_deadline_utc: new Date(deadlineMs).toISOString().replace('Z', '+00:00'), parser_output_dir: '/x/p-1', core_action_key: 'source-core-1', automatic_retry: false, reading_complete: false, stage1_complete: false});
+// the source job and its follow-up: backend shapes (fixtures/long_job_shapes.json kinds.source / kinds.sourceFollowup, v1_long_job_fixtures.cjs)
+const followupPart = (h, phase, opts) => F.source(h.clock.now, phase, opts);
 
 // ---------- 2. the follow-up of a source fetch ----------
 test('a source job whose parse is running is held until the original fetch deadline (+ grace): no /overview before it', async () => {
  const h = build();
- const deadline = h.clock.now + 40000;
- h.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = h.server.overviewBody(); body.stage1.source_execution = {jobs: {j1: sourceRow(followup('processing-intent', deadline))}, grants: {}}; return {status: 200, body}; };
+ h.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; return {status: 200, body: F.apply(h.server.overviewBody(), followupPart(h, 'followup', {followupDeadlineIn: 40}))}; };
  await h.run('liveRefresh')('p'); h.fetchLog.length = 0;
  const jobs = h.run('realLongJobs()');
  assert.equal(jobs.length, 1); assert.equal(jobs[0].kind, 'sourceFollowup');
@@ -52,10 +50,10 @@ test('a source job whose parse is running is held until the original fetch deadl
  assert.equal(overviews(h), 1);
  assert.match(strip(h.context.wsInflightNote()), /来源获取或阅读/, 'the in-flight card shows it');
 });
-test('the parse states that are over (source-core-registered, execution-unknown) are not in flight; a saved observation with no follow-up yet is', async () => {
- for (const [row, count] of [[sourceRow(followup('source-core-registered', Date.now() + 60000)), 0], [sourceRow(followup('execution-unknown', Date.now() + 60000), 'execution-unknown'), 0], [sourceRow(null), 1], [sourceRow(followup('parser-observation-saved', Date.now() + 60000)), 1]]) {
-  const h = await start(body => { body.stage1.source_execution = {jobs: {j1: row}, grants: {}}; });
-  assert.equal(h.run('realLongJobs().length'), count, JSON.stringify(row.followup?.status ?? row.status));
+test('the parse states that are over (source-core-registered, execution-unknown) are not in flight; a saved observation with no follow-up yet is, but only when the service has a pipeline', async () => {
+ for (const [phase, opts, count] of [['followup-success', {}, 0], ['followup-failure', {}, 0], ['success', {}, 1], ['success', {noPipeline: true}, 0], ['parsed', {}, 1], ['followup', {}, 1], ['failure', {}, 0]]) {
+  const h = await start((body, g) => F.apply(body, followupPart(g, phase, opts)));
+  assert.equal(h.run('realLongJobs().length'), count, phase + ' ' + JSON.stringify(opts));
  }
 });
 test('the timer no longer looks for follow-up states that the backend does not have', () => {
@@ -129,7 +127,7 @@ test('materials and upload routes that read the project under the intake lock ar
  const h = await start();
  holdOn(h);
  for (const [method, url] of [['GET', '/api/v9/materials'], ['GET', '/api/v9/files/file-0123'], ['POST', '/api/v9/register'], ['POST', '/api/v9/import-packet'], ['POST', '/api/v9/upload/start'], ['POST', '/api/v9/upload/chunk'], ['POST', '/api/v9/upload/finish']]) {
-  await assert.rejects(h.run(`fetch(${JSON.stringify(url)}, {method: '${method}'})`), /read-held-by-long-job/, method + ' ' + url);
+  await assert.rejects(h.run(`fetch(${JSON.stringify(url)}, {method: '${method}'})`), method === 'GET' ? /read-held-by-long-job/ : /write-held-by-long-job/, method + ' ' + url);
  }
  for (const [method, url] of [['POST', '/api/v9/upload/abort'], ['GET', '/api/v9/packets/packet-1'], ['GET', '/api/v9/workflows/workflow-1'], ['POST', '/api/v9/workflow/prepare'], ['POST', '/api/v9/draft']]) {
   await h.run(`fetch(${JSON.stringify(url)}, {method: '${method}'})`);
@@ -143,7 +141,7 @@ test('the page no longer points at a recovery that does not work; it says what i
  assert.doesNotMatch(text, /用「恢复所有权」（页面给出提议时才有）/);
  assert.doesNotMatch(text, /Restore ownership in this paper's source step/);
  assert.doesNotMatch(text, /交给后台，再重新取源或阅读/);
- const h = await start(body => { body.stage1.source_execution = {jobs: {j1: sourceRow(followup('processing-intent', 1_700_000_060_000))}, grants: {}}; });
+ const h = await start((body, g) => F.apply(body, F.source(g.clock.now, 'followup', {followupDeadlineIn: 60})));
  h.run('realHoldSync()');
  const zh = strip(h.context.realHoldBar());
  assert.match(zh, /取源失败后，这个服务之后的取源都会被拒，目前需要重启服务/);

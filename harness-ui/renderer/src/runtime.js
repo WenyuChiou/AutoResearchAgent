@@ -331,8 +331,11 @@ document.addEventListener('click',async e=>{
 // The first roster read counts as loading: until it returns, "create" and other writes stay disabled.
 // Otherwise a create sent meanwhile was overtaken by the startup project selection, whose newer read
 // left the page on the previous project after the create succeeded.
+// While a source fetch or reading is in flight (real-gate.js, installed before this file) the roster read is held: the page then waits
+// (rt.bootHeld) and runs this again when the hold ends or the researcher confirms, instead of showing a read failure.
+function liveBoot(){
 rt.overview=null;rt.atlas=null;rt.loading=true;livePaint();
-Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
+return Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
  // Wiki HOME and archive links need the roster as wrapped by later modules (saved views): read it once more.
  if(typeof wikiHomeProjectOpened==='function'&&((liveWikiLang(apps[0])&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
  rt.meta=meta;rt.list=Array.isArray(list)?list:list.projects||[];const requested=typeof v93RouteTarget==='function'?v93RouteTarget(rt.list):null;
@@ -340,7 +343,9 @@ Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(as
  rt.projectFallback=!!linked&&/^[A-Za-z0-9_-]{1,64}$/.test(linked)&&!rt.list.some(p=>p.project_ref===linked);
  await liveSelectProject(rt.pending?.ref||requested?.ref||(typeof wikiHomeProjectOpened==='function'&&liveWikiHomeActive()?null:liveSavedProject()||liveHomeProject()),rt.pending?null:requested);
  if(rt.pending)await liveRecover();
-}).catch(e=>{rt.error=e.message;rt.loading=false;livePaint();});
+}).catch(e=>{if(e?.v1Held){rt.bootHeld=true;rt.autoReadHeld=true;}else rt.error=e.message;rt.loading=false;livePaint();});
+}
+liveBoot();
 function liveRefreshWanted(){
  const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];
  const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['processing-intent','parser-observation-saved'].includes(j.followup?.status));
@@ -349,6 +354,7 @@ function liveRefreshWanted(){
 function liveAutoRefreshTick(){
  if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;
  // while a source fetch, paper reading or bootstrap is running /overview is not sent: it holds the backend's intake lock for 10-45 s (real-runtime.js realRefreshPaused)
+ if(rt.bootHeld){if(typeof realHoldActive==='function'&&realHoldActive())return;rt.bootHeld=false;liveBoot();return;} // the first read was held: run it now
  if(typeof realRefreshPaused==='function'&&realRefreshPaused())return;
  if(liveRefreshWanted())liveRefresh();
 }

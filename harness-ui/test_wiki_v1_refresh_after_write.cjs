@@ -9,6 +9,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {build, sha} = require('./v1_feedback_harness.cjs');
+const F = require('./v1_long_job_fixtures.cjs'); // backend shapes (fixtures/long_job_shapes.json)
 
 const strip = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 const OVERVIEW = '/api/projects/p/overview';
@@ -20,13 +21,14 @@ async function loaded() {
  h.fetchLog.length = 0;
  return h;
 }
-// the overview the fake service returns, with the query part set by the test
+// the overview the fake service returns, with the query part set by the test: state.query is a phase of a planned query
+// (F.query: 'dispatch-unobserved', 'dispatching', 'failure', ...), a backend shape; state.reason is progress.next_action.reason
 function serve(h, state) {
  h.server.override = (url, init) => {
   if (url !== OVERVIEW || init.method !== 'GET') return undefined;
   const body = h.server.overviewBody();
   const q = state.query;
-  if (q) { body.stage1.query_execution = {status: q.status, jobs: q.jobs || []}; body.stage1.stage1_status = q.stageStatus; if (q.reason) body.stage1.progress = {next_action: {phase_id: 'query', reason: q.reason}}; }
+  if (q) { F.apply(body, F.query(h.clock.now, q)); if (state.reason) body.stage1.progress = {next_action: {phase_id: 'query', reason: state.reason}}; }
   if (state.revision) body.project.revision = state.revision;
   return {status: 200, body};
  };
@@ -41,11 +43,11 @@ const sendScreen = (h, body) => {
 // ---------- 1. the timer ----------
 test('1. dispatch-unobserved keeps the automatic refresh going (it used to stop)', async () => {
  const h = await loaded();
- const state = {query: {status: 'dispatch-unobserved', stageStatus: 'query-action-dispatch-unobserved', reason: 'uncertain-action'}};
+ const state = {query: 'dispatch-unobserved', reason: 'uncertain-action'};
  serve(h, state);
  await h.run('liveRefresh')('p');
  h.fetchLog.length = 0;
- // a dispatched bootstrap is a long job: the timer sends nothing for its limit (test_wiki_v1_long_job_refresh.cjs; no limit given: 300 s) ...
+ // a dispatched query is a long job: the timer reads it every 30 s (REAL_LONG_POLICY.query), not on every 10-second tick ...
  h.run('liveAutoRefreshTick')(); await h.settle();
  assert.equal(overviews(h), 0);
  // ... and then reads (it never did, however long the page stayed open)
@@ -56,7 +58,7 @@ test('1. dispatch-unobserved keeps the automatic refresh going (it used to stop)
 
 test('1. a state that will not change by itself (execution-unknown) is not polled forever', async () => {
  const h = await loaded();
- serve(h, {query: {status: 'execution-unknown', stageStatus: 'query-action-execution-unknown', reason: 'uncertain-action'}});
+ serve(h, {query: 'failure', reason: 'uncertain-action'});
  await h.run('liveRefresh')('p');
  h.fetchLog.length = 0;
  h.run('liveAutoRefreshTick')();
@@ -66,7 +68,7 @@ test('1. a state that will not change by itself (execution-unknown) is not polle
 
 test('1. dispatch-unobserved is polled for a bounded time, then the timer stops', async () => {
  const h = await loaded();
- serve(h, {query: {status: 'dispatch-unobserved', stageStatus: 'query-action-dispatch-unobserved', reason: 'uncertain-action'}});
+ serve(h, {query: 'dispatch-unobserved', reason: 'uncertain-action'});
  await h.run('liveRefresh')('p');
  h.run('liveAutoRefreshTick')(); await h.settle();   // the pause starts
  h.clock.now += 301000;
@@ -79,7 +81,7 @@ test('1. dispatch-unobserved is polled for a bounded time, then the timer stops'
 
 test('1. a 14-second overview is not dropped by the timer and ticks during it do not stack up requests', async () => {
  const h = await loaded();
- serve(h, {query: {status: 'dispatch-unobserved', stageStatus: 'query-action-dispatch-unobserved', reason: 'uncertain-action'}});
+ serve(h, {query: 'dispatch-unobserved', reason: 'uncertain-action'});
  await h.run('liveRefresh')('p');
  const release = [];
  const fast = h.server.override;
@@ -93,7 +95,7 @@ test('1. a 14-second overview is not dropped by the timer and ticks during it do
  assert.equal(overviews(h), 1, 'no second request while the first is out');
  h.clock.now += 4000; release.splice(0).forEach(fn => fn()); await h.settle(); // t = 14 s: answer arrives
  assert.equal(h.rt.loading, false);
- assert.equal(h.rt.overview.stage1.query_execution.status, 'dispatch-unobserved', 'the slow answer was applied');
+ assert.equal(h.rt.overview.stage1.stage1_status, 'query-action-dispatch-unobserved', 'the slow answer was applied');
  h.clock.now += 70000; h.run('liveAutoRefreshTick')(); await h.settle();
  assert.equal(overviews(h), 2, 'the next read comes after the one-minute gap');
 });
@@ -116,11 +118,11 @@ test('2. a dispatched write is re-read until the service lands it, shows the wai
  assert.equal(overviews(h), 1);
  assert.equal(h.rt.act.waiting, true);
  // read 3: running
- state.query = {status: 'running', stageStatus: 'query-action-running', reason: 'active-action'};
+ state.query = 'dispatching'; state.reason = 'active-action';
  h.clock.now += 10000; h.run('liveAutoRefreshTick')(); await h.settle();
  assert.equal(h.rt.act.waiting, true, 'running is not the end');
  // read 4: final (nothing in flight, state moved on)
- state.query = null; state.revision = 2;
+ state.query = null; state.reason = null; state.revision = 2;
  h.fetchLog.length = 0; h.clock.now += 10000; h.run('liveAutoRefreshTick')(); await h.settle();
  assert.equal(overviews(h), 0, 'a running query is a long job: no /overview for its limit');
  assert.equal(h.rt.act.waiting, true);

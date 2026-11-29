@@ -11,6 +11,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {build, sha} = require('./v1_feedback_harness.cjs');
+const F = require('./v1_long_job_fixtures.cjs');
 
 const OVERVIEW = '/api/projects/p/overview';
 const overviews = h => h.fetchLog.filter(r => r.url === OVERVIEW).length;
@@ -19,7 +20,8 @@ const posts = h => h.fetchLog.filter(r => r.method === 'POST');
 const strip = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 const sec = h => Math.floor(h.clock.now / 1000);
 const tick = async (h, ms = 0) => { h.clock.now += ms; h.run('liveAutoRefreshTick')(); await h.settle(); };
-const sourceJob = body => { body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'g1', status: 'dispatching'}}, grants: {g1: {status: 'authorized', expires_at: 4102444800}}}; };
+// a running source job, the backend shape (fixtures/long_job_shapes.json kinds.source.inflight)
+const sourceJob = (body, h) => F.apply(body, F.source(h.clock.now, 'running'));
 async function start(change = () => {}) {
  const h = build();
  const state = {change};
@@ -68,14 +70,26 @@ test('every request site in the code is classified: locked read (gated) or exemp
  assert.deepEqual(unknown, [], 'request sites that are not classified (add them to LOCKED or EXEMPT, with the reason):\n' + unknown.join('\n'));
 });
 
-test('with a hold on, no project GET leaves for any locked site; after the confirm they do', async () => {
+test('with a hold on, no project GET leaves for any locked site; reads the page started show only a status line, a read after a click asks; after the confirm they go out', async () => {
  const h = await start();
  hold(h);
  const urls = ['/api/projects', '/api/projects/actions/k1', '/api/v9/chat/state?project=p', ...LOCKED_TAILS.map(tail => '/api/projects/p/' + tail + (tail.endsWith('/') || tail.endsWith('-') ? 'x' : ''))];
  for (const url of urls) {
   await assert.rejects(h.run(`fetch(${JSON.stringify(url)})`), error => error.message === 'read-held-by-long-job', url);
  }
+ await h.settle();
  assert.equal(gets(h).length, 0, 'not one project GET was sent');
+ assert.ok(!h.rt.refreshConfirm, 'reads the page started by itself open no dialog');
+ assert.equal(h.rt.autoReadHeld, true);
+ assert.match(strip(h.context.realHoldBar()), /已暂停自动读取/);
+ assert.doesNotMatch(h.context.realHoldBar(), /data-ws-refresh-confirm-box/);
+ h.app.lang = 'en'; assert.match(strip(h.context.realHoldBar()), /Automatic reading is paused/);
+ h.app.lang = 'tw'; assert.match(strip(h.context.realHoldBar()), /已暫停自動讀取/);
+ h.app.lang = 'zh';
+ // a read right after a click of the researcher (a paper, a tab) asks in the confirm box
+ await h.click(h.control({'data-real-paper': '0'}));
+ await assert.rejects(h.run('fetch("/api/projects/p/stage1/screening-detail/x")'), /read-held-by-long-job/);
+ await h.settle();
  assert.equal(h.rt.refreshConfirm, true, 'the page asks');
  await h.click(h.control({'data-ws-refresh-confirm': 'yes'})); await h.settle();
  assert.ok(overviews(h) >= 1, 'after the confirm the reads go out');
@@ -107,7 +121,70 @@ test('the hold belongs to the Host: it survives a project switch and a reload of
  h.run('realHolds.clear()');
  assert.equal(h.run('realHoldActive()'), false);
  h.run('realHoldsLoad()');
- assert.equal(h.run('realHoldActive()'), true, 'read back from sessionStorage after F5');
+ assert.equal(h.run('realHoldActive()'), true, 'read back from localStorage after F5');
+});
+
+// ---------- R-P2-1: one hold list for every tab ----------
+test('a second tab of the same browser sees the hold: on load, and live through the storage event; an expired record holds nothing', async () => {
+ const storage = new Map();
+ const a = build({storage}), b = build({storage});
+ a.run(`realHoldsLoad(); realHolds.set('k', {ref: 'p', kind: 'source', until: Date.now() + 100000, estimated: false, origin: 'dispatch', afterRead: false}); realHoldsSave()`);
+ const c = build({storage}); // a tab opened now
+ assert.equal(c.run('realHoldActive()'), true, 'a newly opened tab is held from its first request');
+ await assert.rejects(c.run('fetch("/api/projects")'), /read-held-by-long-job/);
+ assert.equal(c.fetchLog.filter(r => r.url === '/api/projects').length, 0);
+ assert.equal(b.run('realHoldActive()'), false, 'tab b loaded before the hold and has not heard yet');
+ for (const fn of b.windowHandlers.storage || []) fn({key: 'v1-long-holds'});
+ assert.equal(b.run('realHoldActive()'), true, 'the storage event brings it over');
+ // tab a settles it (the job ended): the others follow
+ a.run(`realHolds.clear(); realHoldsSave()`);
+ for (const fn of b.windowHandlers.storage || []) fn({key: 'v1-long-holds'});
+ assert.equal(b.run('realHoldActive()'), false);
+ // an expired record is ignored, and one long past its expiry is dropped from the list
+ const d = build({storage});
+ d.run(`realHolds.set('old', {ref: 'p', kind: 'source', until: Date.now() - 1000, estimated: false, origin: 'dispatch', afterRead: false}); realHolds.set('stale', {ref: 'p', kind: 'source', until: Date.now() - 3600000, estimated: false, origin: 'dispatch', afterRead: false}); realHoldsSave()`);
+ const e = build({storage});
+ assert.equal(e.run('realHoldActive()'), false, 'past its expiry: no hold');
+ await e.run('fetch("/api/projects")');
+ assert.equal(e.fetchLog.filter(r => r.url === '/api/projects').length, 1, 'the read goes out');
+ assert.deepEqual(JSON.parse(e.run('JSON.stringify([...realHolds.keys()])')), ['old'], 'the record an hour past its expiry is gone');
+});
+test('a newly opened tab learns of a job from its first overview and writes it to the shared list', async () => {
+ const storage = new Map();
+ const h = build({storage});
+ h.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = h.server.overviewBody(); F.apply(body, F.reading(h.clock.now, 'running')); return {status: 200, body}; };
+ await h.run('liveRefresh')('p');
+ const other = build({storage});
+ assert.equal(other.run('realHoldActive()'), true, 'another tab opened after that read is held');
+ assert.equal(other.run('[...realHolds.values()][0].kind'), 'reading');
+});
+
+// ---------- P3: the page's first read ----------
+test('the gate is installed before runtime.js sends its first read; a held first read waits without an error or a dialog and runs when the hold ends', async () => {
+ const build7 = fs.readFileSync(path.join(__dirname, 'build_v7.py'), 'utf8');
+ const order = build7.match(/modules = \(([^)]*)\)/)[1].split(',').map(s => s.trim().replace(/'/g, ''));
+ assert.equal(order[0], 'real-gate.js', 'the gate is the first module of /app.js');
+ assert.ok(order.indexOf('real-gate.js') < order.indexOf('runtime.js'));
+ assert.match(build7, /SOURCE_NAMES = \([^)]*"real-gate\.js"/);
+ const storage = new Map();
+ const h = build({storage});
+ h.run(`realHolds.set('k', {ref: 'p', kind: 'source', until: Date.now() + 60000, estimated: false, origin: 'dispatch', afterRead: false}); realHoldsSave()`);
+ const runtime = fs.readFileSync(path.join(__dirname, 'renderer/src/runtime.js'), 'utf8');
+ const boot = runtime.slice(runtime.indexOf('function liveBoot('), runtime.indexOf('\nliveBoot();'));
+ Object.assign(h.context, {location: {hash: ''}, liveSavedProject: () => null, liveRecover: async () => {}});
+ h.run(boot);
+ h.fetchLog.length = 0;
+ await h.run('liveBoot()'); await h.settle();
+ assert.equal(h.fetchLog.filter(r => r.url === '/api/projects').length, 0, 'the project list was not sent');
+ assert.equal(h.rt.bootHeld, true);
+ assert.equal(h.rt.error, '', 'no read failure is shown');
+ assert.ok(!h.rt.refreshConfirm, 'no dialog');
+ assert.equal(h.rt.autoReadHeld, true, 'the status line says automatic reading is paused');
+ await tick(h, 30000);
+ assert.equal(h.fetchLog.filter(r => r.url === '/api/projects').length, 0, 'still held');
+ await tick(h, 31000);
+ assert.equal(h.fetchLog.filter(r => r.url === '/api/projects').length, 1, 'the first read runs once the hold has ended');
+ assert.equal(h.rt.bootHeld, false);
 });
 
 // ---------- P1-1: write entries ----------
@@ -130,38 +207,36 @@ test('writes are not sent and the controls are greyed out with the reason while 
  assert.match(strip(h.context.wsActText(h.rt.act, '')), /取源\/阅读进行中，完成后再操作/);
 });
 
-// ---------- P1-3: real backend shapes ----------
+/// ---------- P1-3 / R-P1: real backend shapes (fixtures/long_job_shapes.json) ----------
 test('plan-search is not mistaken for a reading: active_jobs has no operation, the models.jobs row of the same key has it', async () => {
- const h = await start(body => {
-  body.models.jobs = [{key: 'm1', operation: 'plan-search', status: 'running', started_at: 1_700_000_000, reservation_seconds: 120}];
-  body.models.active_jobs = [{key: 'm1', status: 'running', input_version: 1, brief_sha256: sha('b')}];
- });
+ const h = await start((body, g) => F.apply(body, F.reading(g.clock.now, 'running', {operation: 'plan-search'})));
  assert.equal(h.run('realLongJobs().length'), 0, 'no long job');
  await tick(h); await tick(h, 10000);
  assert.ok(overviews(h) >= 1, 'the page keeps reading while a plan is made');
 });
 test('an analyze-full-paper reading is held until started_at + reservation_seconds (+ grace), read from its models.jobs row', async () => {
+ const reservation = F.SHAPES.kinds.reading.inflight.overview.models.jobs[0].reservation_seconds;
  const h = build();
  h.server.override = (url, init) => {
   if (url !== OVERVIEW || init.method !== 'GET') return undefined;
-  const body = h.server.overviewBody();
-  body.models.jobs = [{key: 'm1', operation: 'analyze-full-paper', status: 'running', started_at: sec(h), reservation_seconds: 100}];
-  body.models.active_jobs = [{key: 'm1', status: 'running', input_version: 1, brief_sha256: sha('b')}];
-  return {status: 200, body};
+  return {status: 200, body: F.apply(h.server.overviewBody(), F.reading(h.clock.now, 'running'))};
  };
  await h.run('liveRefresh')('p'); h.fetchLog.length = 0;
  const jobs = h.run('realLongJobs()');
  assert.equal(jobs.length, 1); assert.equal(jobs[0].kind, 'reading');
- await tick(h); await tick(h, 105000);
- assert.equal(overviews(h), 0, 'inside 100 s + grace');
+ await tick(h); await tick(h, (reservation + 5) * 1000);
+ assert.equal(overviews(h), 0, 'inside reservation + grace');
  await tick(h, 10000);
  assert.equal(overviews(h), 1);
 });
+test('the terminal model job shapes (content-review-pending, failed-or-unknown) are not in flight', async () => {
+ for (const phase of ['success', 'failure']) {
+  const h = await start((body, g) => F.apply(body, F.reading(g.clock.now, phase)));
+  assert.equal(h.run('realLongJobs().length'), 0, phase);
+ }
+});
 test('the in-flight card names the planning step for a plan-search whose active_jobs row has no operation', async () => {
- const h = await start(body => {
-  body.models.jobs = [{key: 'm1', operation: 'plan-search', status: 'running'}];
-  body.models.active_jobs = [{key: 'm1', status: 'running', input_version: 1, brief_sha256: sha('b')}];
- });
+ const h = await start((body, g) => F.apply(body, F.reading(g.clock.now, 'running', {operation: 'plan-search'})));
  assert.match(strip(h.context.wsInflightNote()), /检索规划/);
 });
 
@@ -172,31 +247,44 @@ test('a source job is held for its own timeout, not for the grant expiry: 60 s d
  let note = h.run('realLongPauseNote()');
  assert.ok(note.seconds > 60 && note.seconds <= 70, 'about 60 s + grace, not the grant expiry: ' + note.seconds);
  assert.equal(note.estimated, true, 'the default is an estimate');
- h.run('realHolds.clear()');
+ h.run('realHolds.clear(); realHoldsSave()');
  h.rt.sourceOffer = {document: {limits: {timeout_seconds: 90}}};
  h.run('realHoldSync()');
  note = h.run('realLongPauseNote()');
  assert.ok(note.seconds > 90 && note.seconds <= 100, String(note.seconds));
  assert.equal(note.estimated, false);
 });
-test('a dispatch answer that did not start a job is not in flight: nested dispatch failure, replay, refusal, unknown', async () => {
+test('the dispatch answers the backend gives when nothing was started are not in flight: worker not started, replay, refusal, a run that already ended', async () => {
+ const now = Date.now();
+ const src = F.SHAPES.kinds.source.dispatch.not_dispatched_answers;
  const cases = [
-  ['stage1/sources/execute', {status: 'saved', job_status: 'queued', replayed: false, dispatch: {submitted: false, status: 'execution-unknown'}}],
-  ['stage1/sources/execute', {status: 'saved', job_status: 'queued', replayed: true, dispatch: {submitted: true, status: 'scheduled'}}],
-  ['stage1/sources/execute', {status: 'saved', job_status: 'queued'}],
-  ['stage1/sources/execute', {status: 'failed'}],
-  ['stage1/query-bootstrap', {status: 'refused-known-unsent'}],
-  ['stage1/query-execute', {status: 'saved', replayed: true, query_status: 'dispatch-unobserved'}],
-  ['models/actions', {status: 'failed-or-unknown'}]
+  ['stage1/sources/execute', F.answer('source', now, src.start_unobserved)],          // project_source_dispatcher.py:89/:96
+  ['stage1/sources/execute', F.answer('source', now, src.replayed)],                  // project_intake.py:172 + dispatcher :53
+  ['stage1/sources/execute', (a => { delete a.dispatch; return a; })(F.answer('source', now))], // no dispatcher connected: no dispatch key
+  ['stage1/query-bootstrap', F.answer('bootstrap', now, {replayed: true})],
+  ['stage1/query-execute', F.answer('query', now, {replayed: true})],
+  ['models/actions', F.answer('reading', now, {replayed: true})],
+  ['models/actions', (a => { a.job.status = 'failed-or-unknown'; return a; })(F.answer('reading', now))] // the run ended before the answer was built
  ];
  for (const [tail, answer] of cases) {
   const h = await start();
-  const started = h.run(`realLongDispatch(${JSON.stringify(tail)}, {grant_ref: 'g1', offer_ref: 'o1'}, ${JSON.stringify(answer)})`);
-  assert.equal(started, false, tail + ' ' + JSON.stringify(answer));
+  const started = h.run(`realLongDispatch(${JSON.stringify(tail)}, {grant_ref: 'grant-1'}, ${JSON.stringify(answer)})`);
+  assert.equal(started, false, tail + ' ' + JSON.stringify(answer).slice(0, 160));
   assert.equal(h.run('realHolds.size'), 0);
  }
+});
+test('R-P1: every dispatch answer of the backend is recognised as a start (all four kinds)', async () => {
+ const now = Date.now();
+ for (const [tail, name, hold] of [['stage1/sources/execute', 'source', true], ['models/actions', 'reading', true], ['stage1/query-bootstrap', 'bootstrap', false], ['stage1/query-execute', 'query', false]]) {
+  const h = await start();
+  assert.equal(h.run(`realDispatchStarted(${JSON.stringify(tail)}, ${JSON.stringify(F.answer(name, now))})`), true, tail);
+  assert.equal(h.run(`realLongDispatch(${JSON.stringify(tail)}, {grant_ref: 'grant-1'}, ${JSON.stringify(F.answer(name, now))})`), true, tail);
+  assert.equal(h.run('realHoldActive()'), hold, tail + (hold ? ' holds' : ' is read on its interval'));
+ }
+ // a reading whose job is already running when the answer is built (the worker started first, project_model.py:1875-1885)
  const h = await start();
- assert.equal(h.run('realLongDispatch("stage1/sources/execute", {grant_ref: "g1"}, {status: "saved", job_status: "queued", replayed: false, dispatch: {submitted: true, status: "scheduled", execution_observed: false}})'), true);
+ const running = F.answer('reading', now); running.job.status = 'running';
+ assert.equal(h.run(`realDispatchStarted('models/actions', ${JSON.stringify(running)})`), true);
 });
 test('an unsent answer (refused-known-unsent) starts no wait', async () => {
  const h = await start();
@@ -276,9 +364,31 @@ test('while a hold is on, the selected paper carries the note that the record is
 
 test('the first read after F5 loads its whole set even though its own overview sets up a hold (candidates are not cut off)', async () => {
  const h = build();
- h.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = h.server.overviewBody(); sourceJob(body); return {status: 200, body}; };
+ h.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = h.server.overviewBody(); sourceJob(body, h); return {status: 200, body}; };
  await h.run('liveRefresh')('p');
  assert.equal(h.run('realHoldActive()'), true);
  assert.equal(h.rt.library?.rows.length, 2, 'the candidate list was read in the same refresh');
  assert.ok(!h.rt.refreshConfirm, 'nothing of that refresh was refused');
+});
+
+// ---------- R-P2-2: writes are refused at the gate, not only by greyed-out buttons ----------
+test('during a hold every lock-taking POST is refused at the gate (chat send included); stop and cancel go out; no dialog for a write', async () => {
+ const h = await start();
+ hold(h);
+ const held = ['/api/v9/chat/send', '/api/v9/chat/answer', '/api/v9/chat/reconcile', '/api/projects', '/api/projects/p/stage1/screen', '/api/projects/p/confirm',
+  '/api/projects/p/stage1/sources/execute', '/api/projects/p/models/actions', '/api/projects/p/stage1-run-grant', '/api/projects/p/progression', '/api/projects/p/stage2/continuation',
+  '/api/v9/register', '/api/v9/import-packet', '/api/v9/upload/start'];
+ for (const url of held) await assert.rejects(h.run(`fetch(${JSON.stringify(url)}, {method: 'POST', body: '{}'})`), /write-held-by-long-job/, url);
+ await h.settle();
+ assert.equal(posts(h).length, 0, 'not one write left');
+ assert.ok(!h.rt.refreshConfirm, 'a refused write opens no read dialog');
+ const reachable = ['/api/v9/chat/stop', '/api/projects/p/models/native/interrupt', '/api/projects/p/models/retire', '/api/v9/upload/abort', '/api/v9/draft', '/api/v9/workflow/prepare'];
+ for (const url of reachable) await h.run(`fetch(${JSON.stringify(url)}, {method: 'POST', body: '{}'})`);
+ assert.deepEqual(posts(h).map(r => r.url), reachable, 'stop and cancel (and the store-only material routes) stay reachable');
+});
+test('the chat drawer cannot re-enable Send during a hold: wikiChatSync keeps it disabled with the reason', () => {
+ const chat = require('./v1_feedback_harness.cjs').read('wiki-chat.js'); // V1_TEST_ROOT: the checkout under test
+ const sync = chat.slice(chat.indexOf('function wikiChatSync('), chat.indexOf('\n}\n', chat.indexOf('function wikiChatSync(')));
+ assert.match(sync, /const held = typeof realHoldActive === 'function' && realHoldActive\(\);/);
+ assert.match(sync, /const bad = held \|\|/);
 });
