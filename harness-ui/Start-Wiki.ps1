@@ -155,9 +155,12 @@ function Invoke-Sync {
 function Get-ProcInfo {
     param([int]$ProcessId)
     try {
-        $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $ProcessId)
+        # [wmisearcher] (built into Windows PowerShell 5.1), not Get-CimInstance: the CimCmdlets module is shadowed when
+        # powershell.exe inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh).
+        $p = @(([wmisearcher]('SELECT ProcessId, ParentProcessId, CommandLine, CreationDate FROM Win32_Process WHERE ProcessId=' + [int]$ProcessId)).Get())[0]
         if (-not $p) { return $null }
-        return [pscustomobject]@{ Pid = [int]$p.ProcessId; Parent = [int]$p.ParentProcessId; CommandLine = $p.CommandLine; Created = $p.CreationDate }
+        $created = [datetime]::SpecifyKind([System.Management.ManagementDateTimeConverter]::ToDateTime([string]$p.CreationDate), [System.DateTimeKind]::Local)
+        return [pscustomobject]@{ Pid = [int]$p.ProcessId; Parent = [int]$p.ParentProcessId; CommandLine = [string]$p.CommandLine; Created = $created }
     } catch { return $null }
 }
 
@@ -165,7 +168,7 @@ function Get-ProcInfo {
 function Get-TreePids {
     param([int]$RootPid)
     $all = @{}
-    try { foreach ($p in (Get-CimInstance Win32_Process)) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId } } catch { }
+    try { foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId FROM Win32_Process').Get()) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId } } catch { }
     $tree = New-Object System.Collections.ArrayList
     [void]$tree.Add($RootPid)
     $i = 0

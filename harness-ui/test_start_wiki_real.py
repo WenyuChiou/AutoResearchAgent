@@ -54,7 +54,7 @@ class StartWikiRealTests(unittest.TestCase):
 
     def run_script(self, args, stdin=subprocess.DEVNULL, timeout=180):
         cmd = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT), *args]
-        done = subprocess.run(cmd, stdin=stdin, capture_output=True, timeout=timeout, cwd=str(REPO))
+        done = subprocess.run(cmd, stdin=stdin, capture_output=True, timeout=timeout, cwd=str(REPO), env=getattr(self, "ENV", None))
         return done.returncode, done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
 
     def real_args(self, skip=(), extra=()):
@@ -296,6 +296,69 @@ class StartWikiRunningInstanceTests(unittest.TestCase):
         code, out = self.run_script(["-Python", sys.executable, "-DataDir", str(self.data)])
         self.assertEqual(code, 0, out)
         self.assertNotIn("[mode-mismatch]", out)
+
+
+def ps7_shadowed_env():
+    """The GitHub windows runner starts test steps in pwsh 7, so powershell.exe 5.1 inherits a PSModulePath whose first
+    entries are PowerShell 7 modules of the same names (Core edition, PowerShellVersion 7.0). 5.1 cannot load them and
+    does not fall back: Get-FileHash and Get-CimInstance are then 'not recognized' (run 46258287386). These manifests
+    reproduce that locally without PowerShell 7."""
+    root = Path(tempfile.mkdtemp(prefix="ps7shadow"))
+    for name, functions, cmdlets in (("Microsoft.PowerShell.Utility", "'Get-FileHash'", "'ConvertFrom-Json'"),
+                                     ("CimCmdlets", "", "'Get-CimInstance'"),
+                                     ("Microsoft.PowerShell.Management", "", "'Get-Process'")):
+        d = root / name / "7.0.0.0"
+        d.mkdir(parents=True)
+        (d / (name + ".psd1")).write_text(
+            "@{ GUID='1da87e53-152b-403e-98dc-74d7b4d63d59'; ModuleVersion='7.0.0.0'; CompatiblePSEditions=@('Core');"
+            " PowerShellVersion='7.0'; FunctionsToExport=@(" + functions + "); CmdletsToExport=@(" + cmdlets + ") }\n",
+            encoding="utf-8")
+    env = dict(os.environ)
+    env["PSModulePath"] = str(root) + os.pathsep + env.get("PSModulePath", "")
+    return root, env
+
+
+@unittest.skipUnless(POWERSHELL and os.name == "nt", "needs Windows PowerShell")
+class StartWikiUnderPs7ModulePathTests(unittest.TestCase):
+    """The same launcher paths with the runner's inherited PowerShell 7 module path."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shadow, cls.ENV = ps7_shadowed_env()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.shadow, True)
+
+    setUp = StartWikiRealTests.setUp
+    values = StartWikiRealTests.values
+    run_script = StartWikiRealTests.run_script
+    real_args = StartWikiRealTests.real_args
+    assert_nothing_created = StartWikiRealTests.assert_nothing_created
+    command_of = StartWikiRealTests.command_of
+    expected_zero = StartWikiRealTests.expected_zero
+
+    def test_the_shadow_really_hides_get_filehash(self):
+        done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "Get-FileHash -LiteralPath $PSHOME\\powershell.exe"],
+                              capture_output=True, env=self.ENV)
+        self.assertIn(b"Get-FileHash", done.stdout + done.stderr, "the reproduction no longer reproduces")
+
+    test_zero_quota_command_line_is_unchanged = StartWikiRealTests.test_zero_quota_command_line_is_unchanged
+    test_correct_word_builds_the_real_command_line = StartWikiRealTests.test_correct_word_builds_the_real_command_line
+    test_wrong_sha256_is_refused = StartWikiRealTests.test_wrong_sha256_is_refused
+
+
+@unittest.skipUnless(POWERSHELL and os.name == "nt", "needs Windows PowerShell")
+class StartWikiRunningInstanceUnderPs7ModulePathTests(StartWikiRunningInstanceTests):
+    """Running-instance proof reads process facts; it must work with the runner's module path too."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shadow, cls.ENV = ps7_shadowed_env()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.shadow, True)
 
 
 if __name__ == "__main__":
