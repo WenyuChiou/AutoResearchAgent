@@ -150,6 +150,40 @@ def _blocked(history):
     }
 
 
+def _recent_status(coverage):
+    """Never show a sweep that passed through accepted truncation as complete."""
+    value = coverage.get("recent_complete")
+    accepted = coverage.get("acknowledged_truncations") or []
+    if value is True and any(row.get("purpose") == "recent" for row in accepted):
+        return "否：靠研究者确认的截断通过，不完整"
+    return value
+
+
+def _accepted_limits(coverage):
+    """One plain line per accepted truncation: totals, rows read, reason, person."""
+    accepted = coverage.get("acknowledged_truncations") or []
+    if not accepted:
+        return {}
+    lines = []
+    for row in accepted:
+        numbers = "；".join(
+            f"{item['backend']} 共 {item['provider_total']} 条，只读了前 "
+            f"{item['retrieved_count']} 条"
+            for item in row.get("truncated_backends") or []
+        )
+        round_number = (row.get("coverage") or {}).get("round_number")
+        lines.append(
+            f"第 {round_number} 轮检索「{row.get('query')}」：{numbers}；"
+            f"理由：{row.get('rationale')}；确认者：{row.get('acknowledged_by')}"
+        )
+    return {
+        "rounds_with_accepted_truncation": len(
+            {(row.get("coverage") or {}).get("round_number") for row in accepted}
+        ),
+        "accepted_truncations": lines,
+    }
+
+
 def _stage1(view):
     if view is None:
         return _not_run("stage1-unconnected")
@@ -234,7 +268,8 @@ def _stage1(view):
             "覆盖和停止",
             {
                 "rounds": len(coverage.get("rounds") or []),
-                "recent_complete": coverage.get("recent_complete"),
+                "recent_complete": _recent_status(coverage),
+                **_accepted_limits(coverage),
                 "consecutive_zero_yield_rounds": coverage.get(
                     "consecutive_complete_zero_yield_rounds"
                 ),

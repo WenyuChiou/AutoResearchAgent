@@ -4,12 +4,14 @@ import json
 import unittest
 
 import test_coverage_truncation as core_cases
+from research_workspace_native.project_harness_record import _stage1
 from research_workspace_native.project_stage1 import ProjectStage1Service
 from research_workspace_native.project_stage1_coverage import offers, prepare
 from research_workspace_native.project_stage1_records import coverage_needs
 from research_workspace_native.session_api import SessionApiError
 from stage1_coverage.policy import evaluate
 from stage1_coverage.rounds import LEGACY_RULE, PROVIDER_TOTAL_RULE
+from stage1_ledger.coverage_view import round_complete_cell
 from stage1_ledger.journal import LedgerError
 from stage2_workflow.import_stage1 import _unresolved
 
@@ -105,7 +107,8 @@ class HostTruncationTests(unittest.TestCase):
                 self.body(offer, truncated_backends=wrong),
                 "alice",
             )
-        with self.assertRaisesRegex(LedgerError, "acknowledgment-rationale-invalid"):
+        # Padding is refused by the Host before Core sees it.
+        with self.assertRaises(SessionApiError):
             prepare(
                 ledger, BINDING, RUN, report, self.body(offer, rationale="TBD"), "a"
             )
@@ -157,6 +160,71 @@ class HostTruncationTests(unittest.TestCase):
         self.assertIn("Read the first 1 of 7 results reported by openalex", handoff)
         self.assertIn(core_cases.REASON, handoff)
         self.assertIn("alice", handoff)
+
+    def acknowledge_recent(self):
+        ledger = self.core.make()
+        state = ledger.coverage_state()
+        recent = next(q for q, r in state.queries.items() if r["purpose"] == "recent")
+        cut = self.core.observe(ledger, recent, "total-truncated", truncated=True)
+        for planned in state.queries:
+            if planned != recent:
+                self.core.observe(ledger, planned, "total-complete")
+        offer, report = self.receipt_offer(ledger, cut)
+        method, args, _ = prepare(
+            ledger, BINDING, RUN, report, self.body(offer), "alice"
+        )
+        getattr(ledger, method)(**args)
+        ledger.close_round()
+        return ledger
+
+    def test_wiki_record_and_checkpoint_view_never_call_it_complete(self):
+        ledger = self.acknowledge_recent()
+        coverage = evaluate(ledger.coverage_state())
+        self.assertTrue(coverage["recent_complete"])
+        stage = _stage1(
+            dict(ledger=dict(coverage=coverage, counts={}, state_sha256="0" * 64))
+        )
+        [row] = [r for r in stage["rows"] if r["key"] == "coverage-stop"]
+        value = row["value"]
+        self.assertEqual(value["recent_complete"], "否：靠研究者确认的截断通过，不完整")
+        self.assertEqual(value["rounds_with_accepted_truncation"], 1)
+        [line] = value["accepted_truncations"]
+        for part in ("openalex 共 7 条，只读了前 1 条", core_cases.REASON, "alice"):
+            self.assertIn(part, line)
+        ledger.checkpoint()
+        view = (ledger.root / "coverage_and_stop.md").read_text(encoding="utf-8")
+        self.assertIn("Recent sweep: not exhaustive", view)
+        self.assertNotIn("Recent sweep complete: true", view)
+        self.assertEqual(
+            round_complete_cell(dict(round_number=1, complete=True), {1}),
+            "passed only with accepted truncation; not complete",
+        )
+        self.assertIs(
+            round_complete_cell(dict(round_number=2, complete=True), {1}), True
+        )
+
+    def test_padded_reasons_are_rejected_by_the_host(self):
+        ledger, _, cut = self.accepted_ledger()
+        offer, report = self.receipt_offer(ledger, cut)
+        for reason in (
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "ok ok ok ok ok ok ok ok",
+            "理由理由理由理由理由理由理由理由理由理由",
+        ):
+            with self.subTest(reason=reason), self.assertRaises(SessionApiError):
+                prepare(
+                    ledger,
+                    BINDING,
+                    RUN,
+                    report,
+                    self.body(offer, rationale=reason),
+                    "a",
+                )
+        chinese = "按相关性排序的前四十条已覆盖核心文献，较窄的计划检索补上了其余部分。"
+        method, args, payload = prepare(
+            ledger, BINDING, RUN, report, self.body(offer, rationale=chinese), "a"
+        )
+        self.assertEqual(payload["truncation_acknowledgment"]["rationale"], chinese)
 
     def test_legacy_binding_offer_and_records_are_unchanged(self):
         ledger = self.core.make(LEGACY_RULE)

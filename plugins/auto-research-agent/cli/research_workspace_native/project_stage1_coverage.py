@@ -16,6 +16,19 @@ MAX_OFFERS = 256
 MAX_OFFER_BYTES = 512 * 1024
 
 
+def meaningful_reason(text):
+    """Minimal quality floor for an acceptance reason, not a judgement of it.
+
+    Rejects padding such as "aaaa..." or "ok ok ok ...": the reason needs at
+    least three different words, or at least six CJK characters, and at
+    least four different non-space characters.
+    """
+    words = {word.strip(".,;:!?()[]\"'").casefold() for word in text.split()} - {""}
+    cjk = sum("㐀" <= ch <= "鿿" for ch in text)
+    distinct = {ch for ch in text if not ch.isspace()}
+    return len(distinct) >= 4 and (len(words) >= 3 or cjk >= 6)
+
+
 def _review_fields(review, expected):
     _check(
         type(review) is dict and set(review) == set(expected),
@@ -292,6 +305,11 @@ def prepare(ledger, binding, run, report, body, actor):
                 and type(value["truncated_backends"]) is list
                 and type(value["rationale"]) is str,
                 "stage1-coverage-acknowledgment-invalid",
+                400,
+            )
+            _check(
+                meaningful_reason(value["rationale"]),
+                "stage1-coverage-acknowledgment-reason-invalid",
                 400,
             )
             # The person and the reviewed state come from the session, never
