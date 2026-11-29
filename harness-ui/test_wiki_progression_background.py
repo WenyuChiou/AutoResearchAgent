@@ -757,7 +757,9 @@ class DerivedHistoryAndHelpersTests(Fixture, unittest.TestCase):
             ),  # grant
         ):
             self.assertNotEqual(changed, base)
-        # Another paper's change does not unblock this one.
+        # Another paper's job or receipt status alone does not change this digest.
+        # (Project-wide reservations are in the digest, so another paper actually
+        # spending does change it and allows one more, non-spending attempt.)
         other = json.loads(json.dumps(state))
         other["model_operations"]["jobs"]["j2"] = {
             "status": "running",

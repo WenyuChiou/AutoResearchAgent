@@ -285,7 +285,9 @@ class BackgroundAttempts:
 
         Called before the Host closes intake. A thread still inside a step after
         the wait gets a truthful end record now (its current step's outcome is
-        not observed), and its own later end record is suppressed. It starts no
+        not observed here: that step may still complete, since the Host goes on
+        closing other services without waiting further; resume checks it first),
+        and its own later end record is suppressed. It starts no
         further step (stop flag); every native write it may still attempt is a
         single SQLite transaction, so nothing is half-written, and a step cut
         short is left to the existing unknown-outcome rules (never resent).

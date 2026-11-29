@@ -192,6 +192,9 @@ def stop_fingerprint(state, work_ref, receipts, summary):
     follow-up) and its intake receipts (status), the project's saved budgets
     and current reservations, and the grant (ref, digest, status, bound). A
     resume that would meet the same stop with the same digest changes nothing.
+    Reservations are project-wide, so another paper spending also changes the
+    digest and lets one more attempt through; that attempt spends nothing
+    when it meets the same stop, and the 32-attempt cap still bounds them.
     """
     jobs = []
     for lane, store in (
