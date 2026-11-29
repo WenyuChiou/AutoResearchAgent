@@ -45,6 +45,7 @@ test('g: the save goes out on the press inside the step, once, and the step clos
  form.search = true; form.source = false;
  await h.click({'data-ws-confirm': 'advance'});
  assert.equal(form.confirming, 'advance');
+ form.confirmingAt = Date.now() - 1000; // the saving press is ignored for a moment after the step opens (double click)
  await h.click({'data-ws-confirm': 'advance', 'data-ws-final': ''});
  assert.equal(form.confirming, null);
  assert.equal(h.posts[0]?.tail, 'confirm');

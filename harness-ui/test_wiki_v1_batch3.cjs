@@ -207,3 +207,79 @@ test('gap 1: the query card shows the end time when the service gives it, and no
  assert.match(model.run('wsModelExpiry("plan-search")'), /data-ws-expiry="low"/);
  assert.equal(model.run('wsModelExpiry("read-paper")'), '');
 });
+
+// ---------------------------------------------------------------- review of 17f82b9c
+// g: what the saved consent is. The scope version cannot be changed after saving, so the body that goes out is pinned here.
+test('g: the consent fields of the save request follow the ticks, in every combination, and a not-ticked one is sent as false', async () => {
+ const grant = read('wiki-stage1-grant.js');
+ for (const [search, source, limits] of [[true, true, null], [true, false, null], [false, true, null], [false, false, null], [true, true, {seconds: 0, search_calls: 0, source_reads: 0}]]) {
+  const h = build();
+  await h.run('liveRefresh')('p');
+  h.rt.meta.run_limits = limits || {model_calls: 5, seconds: 600, search_calls: 5, source_reads: 5, rounds: 3};
+  h.run(require('./v1_feedback_harness.cjs').slice(grant, 'const wsgForms', 'function wsgZero('));
+  h.run(require('./v1_feedback_harness.cjs').slice(grant, 'function wsgScopeConsent()', 'function wsgFmtTime'));
+  const form = h.run('wsgFormFor("p")');
+  form.search = search; form.source = source;
+  h.fetchLog.length = 0;
+  await h.context.livePost('confirm', {x: 1});
+  await h.settle();
+  const post = h.fetchLog.find(call => call.url.endsWith('/confirm'));
+  assert.ok(post, 'a confirm request was sent');
+  const allowed = !limits;
+  assert.deepEqual(JSON.parse(JSON.stringify(post.body.consent)), {external_search: search && allowed, public_source_read: source && allowed, browser_fallback: false}, `ticks ${search}/${source}${limits ? ' with zero limits' : ''}`);
+  assert.equal(typeof post.body.consent.external_search, 'boolean', 'a real false, not a missing key');
+  assert.equal(typeof post.body.consent.public_source_read, 'boolean');
+ }
+});
+test('g: ticks changed between the two steps: the second press sends the new values, and the step shows them too', async () => {
+ const h = page({project: project(undefined, false)});
+ const form = h.run('wsgFormFor("p")');
+ form.search = true; form.source = false;
+ await h.click({'data-ws-confirm': 'save'});
+ assert.deepEqual({...h.run('wsgScopeConsent()')}, {external_search: true, public_source_read: false, browser_fallback: false});
+ form.source = true; form.search = false;   // changed after the step was opened
+ assert.match(h.run('wsgConsentCard()'), /data-wsg-consent-line="external_search" data-on="false"/);
+ assert.match(h.run('wsgConsentCard()'), /data-wsg-consent-line="public_source_read" data-on="true"/);
+ form.confirmingAt = Date.now() - 5000;
+ await h.click({'data-ws-confirm': 'save', 'data-ws-final': ''});
+ assert.equal(h.posts.filter(p => p.tail === 'confirm').length, 1);
+ assert.deepEqual({...h.run('wsgScopeConsent()')}, {external_search: false, public_source_read: true, browser_fallback: false}, 'what the real wrapper reads at that moment');
+});
+test('g: double click: the second press cannot be the saving press; it works once the step has been on screen for a moment', async () => {
+ const h = page({project: project(undefined, false)});
+ const form = h.run('wsgFormFor("p")');
+ await h.click({'data-ws-confirm': 'save'});          // first click opens the step
+ assert.equal(form.confirming, 'save');
+ assert.match(strip(h.run('wsgConsentCard()')), /请先看清上面的两项，半秒后可点/);
+ const early = h.run('wsgConsentCard()');
+ assert.match(early.slice(early.indexOf('data-ws-final') - 120, early.indexOf('data-ws-final') + 40), /disabled/, 'the saving button is disabled at first');
+ await h.click({'data-ws-confirm': 'save', 'data-ws-final': ''});   // the second click of a double click
+ assert.equal(h.posts.length, 0, 'nothing was saved');
+ assert.equal(form.confirming, 'save', 'the step stays open');
+ form.confirmingAt = Date.now() - 700;
+ const late = h.run('wsgConsentCard()');
+ assert.doesNotMatch(late.slice(late.indexOf('data-ws-final') - 120, late.indexOf('data-ws-final') + 40), /disabled/);
+ await h.click({'data-ws-confirm': 'save', 'data-ws-final': ''});
+ assert.equal(h.posts.length, 1);
+});
+
+// P3 of the review of 17f82b9c
+test('P3: a planning job is called search planning, not source fetching or reading', () => {
+ const h = page({models: {calls_reserved: 0, jobs: [], active_jobs: [{status: 'running', operation: 'plan-search'}]}, stage1: {progress: {phases: []}, queries: []}});
+ const found = h.run('wsInflight()');
+ assert.equal(found.step, 'planning');
+ assert.match(strip(h.run('wsInflightNote()')), /有一条动作还没有结果：检索规划（状态：running）/);
+ const reading = page({models: {calls_reserved: 0, jobs: [], active_jobs: [{status: 'running', operation: 'read-paper'}]}, stage1: {progress: {phases: []}, queries: []}});
+ assert.equal(reading.run('wsInflight()').step, 'reading');
+ const next = page({stage1: {progress: {phases: [], next_action: {phase_id: 'planning', reason: 'active-action'}}, queries: []}});
+ assert.equal(next.run('wsInflight()').step, 'planning');
+});
+test('P3: jobs in intent-recorded are part of the 10 second automatic refresh', () => {
+ const runtime = read('renderer/src/runtime.js');
+ const list = runtime.match(/const running=jobs\.some\(j=>\[([^\]]*)\]\.includes\(j\.status\)/)[1];
+ for (const name of ['intent-recorded', 'queued', 'running', 'dispatching']) assert.ok(list.includes(`'${name}'`), name);
+});
+test('P3: no text says the page has no button for restoring ownership, now that it has one', () => {
+ for (const file of ['wiki-stage1-ops.js', 'wiki-v1-text.js']) assert.doesNotMatch(read(file), /页面还没有这个按钮|the page has no button for/i, file);
+ assert.match(read('wiki-stage1-ops.js'), /data-real-action="query-restore-owner"/);
+});

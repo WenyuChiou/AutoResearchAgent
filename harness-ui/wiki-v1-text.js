@@ -2073,7 +2073,12 @@ const v1Text = {
  "来源不存在（404 或 410）": {en:"The source does not exist (404 or 410)", tw:"來源不存在（404 或 410）"},
  "来源网站返回了错误": {en:"The source site returned an error", tw:"來源網站回傳了錯誤"},
  "网络没连上，没取到": {en:"No network connection; nothing fetched", tw:"網路沒連上，沒取得"},
- "取到了，但解析失败": {en:"Fetched, but parsing failed", tw:"取得了，但解析失敗"}
+ "取到了，但解析失败": {en:"Fetched, but parsing failed", tw:"取得了，但解析失敗"},
+ "已排队": {en:"Queued", tw:"已排隊"},
+ "已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。": {en:"Queued: the service put this submission in a queue and has not started it. Click Refresh progress to follow it; do not click again.", tw:"已排隊：服務把這次送出排進了佇列，還沒有開始執行。按「重新整理進度」看進展，不要重複按。"},
+ "已派发": {en:"Dispatched", tw:"已派發"},
+ "已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。": {en:"Dispatched, waiting for the result: the service handed this query to its worker and the result is recorded only when it arrives. Progress is in the note above about an action without a result; do not click again.", tw:"已派發，正在等結果：服務已把這次查詢派出去，結果出來後才會記入。進度見上面「有一個動作還沒有結果」，不要重複按。"},
+ "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"}
 };
 
 const V1_MARK = '⁠'; // word joiner: zero width, appended to every text that fell back to Simplified

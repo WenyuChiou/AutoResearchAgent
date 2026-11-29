@@ -29,7 +29,7 @@ function page(overview = {}, {lang = 'zh', extra = {}} = {}) {
   realReadingOffer: () => null, realReadingExecutable: () => false, realActionEnvelope: () => true,
   realCoverage: () => '', wikiS1Active: () => true, wikiS1Tabs: {}, wikiS1Results: () => '', wikiS1State: () => ({}), wikiS1Index: () => null,
   wikiS1Relations: {}, wikiS1Checks: {}, wikiS1Check: () => 'unchecked', wikiS1Evidence: () => '', wikiS1Selected: () => '', wikiS1VisibleSources: () => [],
-  livePaint() {}, liveRefresh: async () => {}, liveBound: () => ({}), window: {RESEARCH_PROJECTS: {credential: 'x'}}, v7AfterRender: () => {},
+  livePaint() {}, setTimeout: () => 0, liveRefresh: async () => {}, liveBound: () => ({}), window: {RESEARCH_PROJECTS: {credential: 'x'}}, v7AfterRender: () => {},
   livePost: async (tail, body) => { posts.push({tail, body}); }, ...extra});
  const ops = read('wiki-stage1-ops.js'), grant = read('wiki-stage1-grant.js');
  vm.runInContext(ops.slice(0, ops.indexOf('// ---------- hooks into')), ctx);
@@ -38,7 +38,7 @@ function page(overview = {}, {lang = 'zh', extra = {}} = {}) {
  vm.runInContext('const wsOpsActive = () => true;', ctx);
  vm.runInContext(slice(ops, 'const wsScreenNames = v1Lazy(', '// The evidence-review fold'), ctx);
  vm.runInContext(slice(ops, 'const wsRetiredNames', 'function wsRetireOldForms(root) {'), ctx);
- vm.runInContext(slice(ops, 'async function wsConfirmScope(', "document.addEventListener('change', event => {\n const app = apps[0];\n if (!wsOpsActive"), ctx);
+ vm.runInContext(slice(ops, 'const WS_STEP_DELAY_MS', "document.addEventListener('change', event => {\n const app = apps[0];\n if (!wsOpsActive"), ctx);
  vm.runInContext("document.addEventListener('click', event => {\n const cancel = event.target.closest?.('[data-wsg-confirm-cancel]');" + slice(grant, "const cancel = event.target.closest?.('[data-wsg-confirm-cancel]');", "if (button && !button.disabled) wsgSubmit();").replace(/^[^\n]*\n/, '\n') + " if (false) {}\n});", ctx);
  const control = attrs => ({dataset: Object.fromEntries(Object.entries(attrs).filter(([n]) => n.startsWith('data-')).map(([n, v]) => [n.slice(5).replace(/-([a-z])/g, (all, c) => c.toUpperCase()), v])),
   disabled: false, hasAttribute: n => Object.hasOwn(attrs, n), closest(selector) { return selector.split(',').some(part => { const m = part.trim().match(/^\[([\w-]+)\]$/); return m && Object.hasOwn(attrs, m[1]); }) ? this : null; }});

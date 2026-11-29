@@ -316,7 +316,7 @@ const answers = [
  ['pending flag', {status: 'saved', pending: true}, 'accepted'],
  ['no status field at all', {}, 'accepted'],
  ['execution-unknown job', {status: 'execution-unknown'}, 'unknown'],
- ['dispatch-unobserved query', {status: 'saved', query_status: 'dispatch-unobserved'}, 'unknown'],
+ ['dispatch-unobserved without commit', {status: 'execution-unknown', query_status: 'dispatch-unobserved'}, 'unknown'],
  ['result_unknown flag', {status: 'saved', result_unknown: true}, 'unknown']
 ];
 for (const [name, answer, outcome] of answers) {
@@ -372,3 +372,40 @@ test('P3: reason-code texts: decision-invalid no longer carries the length rule;
  assert.match(text('query-unreconciled-action'), /意图还没有完成落账.*仍不行就到操作历史核对/);
  assert.match(strip(h.context.wsActText({state: 'fail', kind: 'submit', code: 'Failed to fetch'})), /结果未知：这次提交没有得到服务确定的回应/);
 });
+
+// ---------------------------------------------------------------- the response shapes of the backend, one by one (review of 17f82b9c)
+// Each row is a real 2xx body and the class realOutcome must give it. "saved" appears only where the service has committed.
+//  1 confirm / compile / screen / claim / ...   intake _intent: receipt.update(status="saved", **result) after commit   project_intake.py:276
+//  2 query-authorize                            saved + query_status "permission-saved-not-executed"                  project_stage1_queries.py:301
+//  3 query-bootstrap                            saved + query_status "bootstrap-queued" (worker started, not done)    project_stage1_queries.py:430
+//  4 sources/authorize                          saved (the grant is stored)                                           project_stage1_source_service.py:448 (authorize)
+//  5 models/actions                             {status: "running"} while the job runs                                project_model.py:1980
+//  6 query-execute                              saved + query_status observed["status"], "dispatch-unobserved" right after the worker starts
+//                                               project_stage1_queries.py:910, planned_queries.py:689  -> handed over, result still to come
+//  7 sources/execute                            saved + job_status "queued" (only queued, nothing started)            project_stage1_source_service.py:779
+const SHAPES = [
+ ['intake receipt', {status: 'saved', revision: 3}, 'confirmed', /已保存：执行当前查询已登记/],
+ ['query-authorize', {status: 'saved', query_status: 'permission-saved-not-executed', model_execution: false}, 'confirmed', /已保存：执行当前查询已登记/],
+ ['query-bootstrap', {status: 'saved', query_status: 'bootstrap-queued', stage1_complete: false}, 'accepted', /已受理，结果待确认/],
+ ['sources/authorize', {status: 'saved'}, 'confirmed', /已保存：执行当前查询已登记/],
+ ['models/actions running', {key: 'k', status: 'running'}, 'accepted', /已受理，结果待确认/],
+ ['query-execute dispatched', {status: 'saved', query_status: 'dispatch-unobserved', query_action_key: 'project-x', stage1_complete: false}, 'dispatched', /已派发，正在等结果/],
+ ['sources/execute queued', {status: 'saved', job_status: 'queued', source_acquisition: false, automatic_dispatch: false}, 'queued', /已排队：服务把这次提交排进了队列，还没有开始执行/],
+ // a receipt whose own status says it cannot tell is still unknown, and dispatch-unobserved without a committed receipt is too
+ ['execution-unknown receipt', {status: 'execution-unknown', query_status: 'dispatch-unobserved'}, 'unknown', /结果未知：服务回应了，但没有确认结果/]
+];
+for (const [name, answer, outcome, say] of SHAPES) {
+ test(`backend shape: ${name} is ${outcome}`, async () => {
+  const h = await loaded();
+  h.rt.overview.stage1.query_execution = {query_offer: {offer_ref: 'o', offer_sha256: sha('9')}};
+  h.server.override = (url, init) => url.endsWith('/stage1/query-execute') && init.method === 'POST' ? {status: 200, body: answer} : undefined;
+  await h.click(button(h, {'data-real-action': 'query-execute'}));
+  await h.settle();
+  assert.equal(h.rt.act.outcome, outcome);
+  const text = strip(card(h, 'data-real-action="query-execute"'));
+  assert.match(text, say);
+  if (outcome !== 'confirmed') assert.doesNotMatch(text, /已保存/, 'only a committed result is called saved');
+  if (outcome === 'dispatched' || outcome === 'queued') assert.doesNotMatch(text, /结果未知/, 'the normal moment is not an alarm');
+  for (const lang of ['en', 'tw']) { h.app.lang = lang; assert.ok(!card(h, 'data-real-action="query-execute"').includes('⁠'), `${name} ${lang}`); }
+ });
+}

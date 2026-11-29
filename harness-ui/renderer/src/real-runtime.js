@@ -322,17 +322,21 @@ async function realActRun(id,tail,run){
  try{const value=await run();realActEnd(act,value===false?{state:'fail',kind:'read',code:'read-discarded'}:{state:'done',outcome:'confirmed'});livePaint();return value;}
  catch(error){realActEnd(act,{state:'fail',code:error?.message,kind:error?.status>=400&&error?.status<500?'refused':'read'});livePaint();throw error;}
 }
-// What a 2xx answer really says. Sources: intake receipts (project_intake.py _intent) answer 2xx only with status "saved"; model jobs
-// (project_model.py) answer with the job status; query and source routes add query_status / source status.
-// confirmed = saved or completed; accepted = taken in, not finished; unknown = the service itself says it cannot tell.
-const REAL_UNKNOWN=new Set(['execution-unknown','failed-or-unknown','dispatch-unobserved','refused-known-unsent-unconfirmed']);
-const REAL_ACCEPTED=new Set(['running','queued','intent-recorded','dispatching','bootstrap-queued','submitted','in_progress','content-review-pending']);
+// What a 2xx answer really says. "saved" is only claimed when the service has committed (intake receipts carry status "saved" only
+// after the commit, project_intake.py _intent). Classes: confirmed = committed result; accepted = taken in, not finished;
+// queued = put in a queue, not started (sources/execute job_status "queued"); dispatched = handed to the worker, result still to come
+// (query-execute query_status "dispatch-unobserved" inside a saved receipt: the normal moment right after the worker starts);
+// unknown = the service itself says it cannot tell. The table of response shapes is pinned in test_wiki_v1_write_feedback.cjs.
+const REAL_UNKNOWN=new Set(['execution-unknown','failed-or-unknown','dispatch-unobserved']);
+const REAL_ACCEPTED=new Set(['running','intent-recorded','dispatching','bootstrap-queued','submitted','in_progress','content-review-pending']);
 const REAL_CONFIRMED=new Set(['saved','completed','authorized','plan-validated-not-executed','permission-saved-not-executed','owner-restored-history-only','known-unsent','refused-known-unsent','result-observed']);
 function realOutcome(value){
  if(!value||typeof value!=='object')return 'accepted';
  if(value.result_unknown===true||value.outcome==='unknown'||value.outcome==='result-unknown')return 'unknown';
- const names=[value.status,value.query_status,value.source_status,value.outcome].filter(x=>typeof x==='string');
+ const names=[value.status,value.query_status,value.source_status,value.job_status,value.outcome].filter(x=>typeof x==='string');
+ if(value.status==='saved'&&names.includes('dispatch-unobserved'))return 'dispatched';
  if(names.some(x=>REAL_UNKNOWN.has(x)))return 'unknown';
+ if(names.includes('queued'))return 'queued';
  if(value.pending===true||names.some(x=>REAL_ACCEPTED.has(x)))return 'accepted';
  return names.some(x=>REAL_CONFIRMED.has(x))?'confirmed':'accepted';
 }

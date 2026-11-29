@@ -70,7 +70,7 @@ test('the Stage 1 after-render hook retires the old form copies on every paint',
  const seen = [];
  const el = {querySelector: sel => sel === '[data-wiki-s1]' ? {} : null, querySelectorAll: () => []};
  const ctx = {v7AfterRender: () => {}, wsOpsActive: () => true, wsProgLoad: () => {}, wsHasConsent: () => false,
-  wsRetireOldForms: root => seen.push(root)};
+  wsRetireOldForms: root => seen.push(root), wsRetireOldControls: () => {}, wsNameCheckboxes: () => {}};
  vm.createContext(ctx);
  vm.runInContext(source.slice(start, end) + ';this.after = v7AfterRender;', ctx);
  ctx.after({el});

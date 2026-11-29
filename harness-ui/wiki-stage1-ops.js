@@ -120,6 +120,8 @@ function wsActDone(a) {
 }
 function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
+ if (a.state === 'done' && a.outcome === 'queued') return `${wsTag('part', v1t('已排队'))} ${esc(v1t('已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。'))}`;
+ if (a.state === 'done' && a.outcome === 'dispatched') return `${wsTag('run', v1t('已派发'))} ${esc(v1t('已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'unknown') return `${wsTag('block', v1t('结果未知'))} ${esc(v1t('结果未知：服务回应了，但没有确认结果。不会自动重发，先点「刷新进度」或到操作历史核对。'))}`;
  if (a.state === 'done' && a.outcome === 'accepted') return `${wsTag('part', v1t('已受理'))} ${esc(v1t('已受理，结果待确认：服务收下了这次提交，还没给出最终结果。先点「刷新进度」确认，不要重复点。'))}`;
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
@@ -417,9 +419,9 @@ function wsInflight() {
   else if (WS_ACTIVE.includes(job?.status)) add('active', 'query', job.status, 'query job status=' + job.status, wsSince(job));
  }
  for (const job of wsRowsOf(s.source_execution?.jobs)) if (WS_SOURCE_UNSETTLED.includes(job?.status)) add(job.status === 'execution-unknown' ? 'uncertain' : 'active', 'reading', job.status, 'source job status=' + job.status, wsSince(job));
- for (const job of wsRowsOf(rt.overview?.models?.active_jobs)) if (job && typeof job === 'object') add('active', 'reading', String(job.status ?? 'running'), 'models.active_jobs', wsSince(job));
+ for (const job of wsRowsOf(rt.overview?.models?.active_jobs)) if (job && typeof job === 'object') add('active', job.operation === 'plan-search' ? 'planning' : 'reading', String(job.status ?? 'running'), 'models.active_jobs', wsSince(job));
  const next = s.progress?.next_action;
- if (next?.reason === 'active-action' || next?.reason === 'uncertain-action') add(next.reason === 'active-action' ? 'active' : 'uncertain', next.phase_id === 'reading' ? 'reading' : 'query', next.reason, 'progress.next_action.reason=' + next.reason);
+ if (next?.reason === 'active-action' || next?.reason === 'uncertain-action') add(next.reason === 'active-action' ? 'active' : 'uncertain', ['reading', 'planning'].includes(next.phase_id) ? next.phase_id : 'query', next.reason, 'progress.next_action.reason=' + next.reason);
  if (!found.length) return null;
  const rank = ['bootstrap-expired', 'uncertain', 'owner', 'active'];
  found.sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind));
@@ -432,7 +434,7 @@ function wsInflight() {
 function wsInflightNote() {
  const f = wsInflight();
  if (!f) return '';
- const step = f.step === 'reading' ? v1t('来源获取或阅读') : v1t('检索查询');
+ const step = f.step === 'reading' ? v1t('来源获取或阅读') : f.step === 'planning' ? v1t('检索规划') : v1t('检索查询');
  const when = f.since ? v1t('从 {time} 开始', {time: typeof wsgFmtTime === 'function' ? wsgFmtTime(f.since) : String(f.since)}) : v1t('服务没有给出开始时间');
  const can = {
   active: v1t('现在可以做：等着，页面在有动作进行时每 10 秒自动刷新；也可以点「刷新进度」。'),
@@ -733,6 +735,8 @@ v7AfterRender = function (app) {
 };
 
 // ---------- scope confirmation: the existing "confirm" body, then initialization, then optional advance ----------
+// The saving button of the consent step cannot be pressed in the first moments after the step opens (double click).
+const WS_STEP_DELAY_MS = 600;
 async function wsConfirmScope(advance) {
  const p = rt.overview?.project;
  if (!p || wsLock() || wsReadonly()) return;
@@ -768,11 +772,15 @@ document.addEventListener('click', event => {
   const mode = target.dataset.wsConfirm;
   // gaps 3 and 14: the first press only opens the consent step; the save goes out on the press inside it
   if (!target.hasAttribute('data-ws-final') && typeof wsgFormFor === 'function') {
-   wsgFormFor(rt.ref).confirming = mode;
+   const form = wsgFormFor(rt.ref);
+   form.confirming = mode; form.confirmingAt = Date.now();
    livePaint();
+   setTimeout(() => livePaint(), WS_STEP_DELAY_MS + 50); // the saving button is enabled by the repaint
    app.el.querySelector('[data-wsg-confirm-step]')?.scrollIntoView?.({behavior: 'smooth', block: 'center'});
    return;
   }
+  // a second press of a double click lands on the new button within a moment of the step opening: it is not a decision
+  if (typeof wsgFormFor === 'function' && Date.now() - (wsgFormFor(rt.ref).confirmingAt || 0) < WS_STEP_DELAY_MS) return;
   if (typeof wsgFormFor === 'function') wsgFormFor(rt.ref).confirming = null;
   wsConfirmScope(mode === 'advance');
   return;

@@ -120,7 +120,8 @@ function wsgConfirmStep() {
  const form = wsgFormFor(rt.ref);
  if (!form.confirming || wsReadonly()) return '';
  const lines = wsgConsentLines(), off = lines.filter(row => !row.on);
- const gate = (typeof wsScopeGate === 'function' ? wsScopeGate(apps[0]) : '') || '';
+ const early = Date.now() - (form.confirmingAt || 0) < (typeof WS_STEP_DELAY_MS === 'number' ? WS_STEP_DELAY_MS : 600) ? v1t('请先看清上面的两项，半秒后可点') : '';
+ const gate = (typeof wsScopeGate === 'function' ? wsScopeGate(apps[0]) : '') || early;
  return `<div class="ws-consent-step" data-wsg-confirm-step role="group" aria-label="${v1t('保存之前，请逐项确认两个同意项')}">
  <h3>${v1t('保存之前，请逐项确认两个同意项')}</h3>
  ${off.length ? `<p class="ws-blocked" role="alert">${wsTag('block', v1t('有 {n} 项没勾', {n: off.length}))} ${v1t('请确认你是故意不勾的。保存之后范围目前不能修改（需要后台）。')}</p>` : `<p class="wiki-s1-muted">${v1t('两项都勾了。保存之后范围目前不能修改（需要后台）。')}</p>`}
