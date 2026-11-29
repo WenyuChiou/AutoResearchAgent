@@ -54,6 +54,8 @@ function wsActIdFromAttrs(attrs) {
 // The 48-code table of the history page (wikiRecBlockedReasons) is the fallback for codes not listed here.
 const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
+ 'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:307
+ 'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:312
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
  'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],
@@ -116,6 +118,7 @@ function wsActNotSent(a, reason) {
  return [a.why === 'invalid' || a.why === 'guard' ? why : v1t('这次点击没有发出：{why}', {why}), next];
 }
 function wsActDone(a) {
+ if (a.id === 'v7-workflow=coverage-ack') return v1t('已保存：这条查询靠确认通过、不完整（只读了前面的结果）。');
  if (a.tail === 'stage1/screen') {
   const want = a.decision, label = wsScreenNames[want] || want, row = a.work ? wsLibraryRowFor(a.work) : null, now = row?.screening_status;
   if (!now) return v1t('已保存：{what}', {what: label});
@@ -636,6 +639,95 @@ function wsReadingDetail() {
  <div class="ws-actions">${wsBtn(v1t('准备已审阅文献交付'), 'data-v7-workflow="prepare"', common || (ready ? '' : v1t('请先完成当前文献的阅读审阅登记')))}</div>
  <p class="wiki-s1-muted">${v1t('单篇的来源获取和 Codex 阅读在「来源与图谱」里每篇论文的「这篇的处理」中做。')}</p>`;
 }
+// ---------- coverage result limits: a query read only in part, confirmed by the researcher with a recorded reason ----------
+// The facts (provider total, rows read) and the floor for the reason come from the backend: offers() builds document.truncation
+// (project_stage1_coverage.py:132-142) and meaningful_reason / MIN_RATIONALE_CHARS set the floor (project_stage1_coverage.py:19,
+// stage1_coverage/rounds.py:17). The page shows them as given (a missing one is 未知, never 0), checks the reason the same way before
+// it sends, and the service decides. After the confirmation the round counts as passed by acknowledgment, incomplete: never "complete".
+const wsTruncationStatus = v1Lazy({
+ 'not-truncated': '已读全：provider 报告的总数证明这条查询读完了',
+ 'truncated': '只读了前面的结果，还没有确认',
+ 'acknowledged': '靠确认通过、不完整'
+});
+// The Host page default when the backend sends no minimum (web/projects-coverage.js: rationale_min_chars || 20).
+function wsAckMinimum(truncation) {
+ const n = truncation && truncation.rationale_min_chars;
+ return Number.isSafeInteger(n) && n > 0 ? n : 20;
+}
+// Mirrors project_stage1_coverage.meaningful_reason and the Host page's meaningfulReason: at least four different non-space characters
+// and (three different words or six CJK characters). The backend decides; this only saves a round trip.
+function wsAckMeaningful(text) {
+ const words = new Set(text.split(/\s+/).map(word => word.replace(/^[.,;:!?()\[\]"']+|[.,;:!?()\[\]"']+$/g, '').toLowerCase()).filter(Boolean));
+ const cjk = Array.from(text).filter(ch => ch >= '\u3400' && ch <= '\u9fff').length;
+ const distinct = new Set(Array.from(text).filter(ch => !/\s/.test(ch)));
+ return distinct.size >= 4 && (words.size >= 3 || cjk >= 6);
+}
+// '' when the reason may be sent, else the refusal in words. Order: empty, too short, padding, too many bytes (Core allows 1024 UTF-8
+// bytes after trimming, stage1_coverage/rounds.py:299-306), a character that cannot be saved.
+function wsAckProblem(reason, minimum) {
+ const text = typeof reason === 'string' ? reason : '', trimmed = text.trim();
+ if (!trimmed) return v1t('请先写理由：为什么只看前面的结果就够了。');
+ if (Array.from(trimmed).length < minimum) return v1t('请用至少 {n} 个字符说明为什么前面的结果就够了。', {n: minimum});
+ if (!wsAckMeaningful(text)) return v1t('请用几个词或几句话写清理由，不要重复同一个字符。');
+ if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) return v1t('理由里有不能保存的字符，请改一下。');
+ const bytes = new TextEncoder().encode(trimmed).length;
+ if (bytes > 1024) return v1t('理由最多 {max} 字节（一个汉字占 3 字节），现在是 {bytes} 字节。', {max: 1024, bytes});
+ return '';
+}
+// The truncated backends the backend listed, when this query can be confirmed; else null. Only a query the provider total proves was
+// cut off can be confirmed, and not one where a source with no total filled the cap (rounds.py:234-266, 297).
+function wsAckKnown(truncation) {
+ if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated') return null;
+ const known = truncation.known_truncated_backends;
+ if (!Array.isArray(known) || !known.length) return null;
+ if (Number.isSafeInteger(truncation.limit) && Number.isSafeInteger(truncation.unknown_total_result_count) && truncation.unknown_total_result_count >= truncation.limit) return null;
+ return known;
+}
+// The review the Host page sends for this acknowledgment (web/projects-coverage.js:196-197): the backend's list as given, the reason
+// as typed. Throws the refusal in words when nothing should be sent. `text` is the page's own text check (realText).
+function wsReceiptAckReview(offer, input, text) {
+ const truncation = offer && offer.truncation, known = wsAckKnown(truncation);
+ if (!known) throw new Error(v1t('这条查询不能靠确认通过：确认只适用于 provider 总数证明被截断的查询。'));
+ const problem = wsAckProblem(input.reason, wsAckMinimum(truncation));
+ if (problem) throw new Error(problem);
+ if (typeof input.note !== 'string' || !input.note.trim()) throw new Error(v1t('确认时请先填写上面的观察说明。'));
+ return {truncated: true, note: text(input.note), truncation_acknowledgment: {truncated_backends: known, rationale: input.reason}};
+}
+// What the offer list says about a query next to its name, so the state is visible while no offer is open (a write closes the open one).
+function wsReceiptStatusNote(offer) {
+ const status = offer && offer.operation === 'receipt' && offer.document && offer.document.truncation && offer.document.truncation.status;
+ return typeof status === 'string' && Object.hasOwn(wsTruncationStatus, status) ? ' · ' + esc(wsTruncationStatus[status]) : '';
+}
+function wsReceiptLimits(offer) {
+ const t = offer && offer.truncation, colon = v1Colon();
+ if (!t || typeof t !== 'object') return `<p class="wiki-s1-muted">${v1t('后台没有给出这条查询的结果上限统计，这里不能确认接受截断。')}</p>`;
+ const status = Object.hasOwn(wsTruncationStatus, t.status) ? wsTruncationStatus[t.status] : v1t('未知');
+ const count = n => Number.isSafeInteger(n) ? String(n) : v1t('未知');
+ const facts = (Array.isArray(t.provider_facts) ? t.provider_facts : []).map(fact => {
+  const total = fact && typeof fact.provider_total === 'object' && fact.provider_total ? fact.provider_total : {};
+  const shown = total.status === 'reported' && Number.isSafeInteger(total.count) ? v1t('{n} 条命中', {n: total.count}) : total.reason ? v1t('未知（原因：{reason}）', {reason: total.reason}) : v1t('未知');
+  return `<li>${esc(v1t('{backend}：实际读取 {retrieved} 条，provider 总数 {total}', {backend: fact?.backend ?? v1t('未知'), retrieved: count(fact?.retrieved_count), total: shown}))}</li>`;
+ });
+ let html = `<div class="ws-limits" data-ws-limits><p><strong>${esc(v1t('结果上限状态'))}</strong>${esc(colon)}${esc(status)}</p>`;
+ html += facts.length ? `<ul>${facts.join('')}</ul>` : `<p>${esc(v1t('各检索来源的读取条数和总数'))}${esc(colon)}${esc(v1t('未知'))}</p>`;
+ if (Number.isSafeInteger(t.unknown_total_result_count) && t.unknown_total_result_count > 0) html += `<p class="wiki-s1-muted">${esc(v1t('没有 provider 总数的来源共读到 {n} 条（结果上限 {limit}）', {n: t.unknown_total_result_count, limit: count(t.limit)}))}</p>`;
+ const accepted = offer.current_receipt && offer.current_receipt.truncation_acknowledgment;
+ if (t.status === 'acknowledged' && accepted && typeof accepted === 'object') {
+  const lines = (Array.isArray(accepted.truncated_backends) ? accepted.truncated_backends : []).map(row => esc(v1t('{backend} 共 {total} 条，只读了前 {read} 条', {backend: row?.backend ?? v1t('未知'), total: count(row?.provider_total), read: count(row?.retrieved_count)})));
+  html += `<p>${lines.join('<br>')}</p><p>${esc(v1t('确认理由'))}${esc(colon)}${esc(accepted.rationale ?? v1t('未知'))}</p><p>${esc(v1t('确认者'))}${esc(colon)}${esc(accepted.acknowledged_by ?? v1t('未知'))}${typeof offer.current_receipt.created_at === 'string' ? ` · ${esc(v1t('确认时间'))}${esc(colon)}${esc(offer.current_receipt.created_at)}` : ''}</p>`;
+ } else if (wsAckKnown(t)) {
+  const held = rt.overview?.stage1?.coverage_actions?.held === true;
+  const lock = wsLock() || (held ? v1t('上一次覆盖写入的结果还不确定，先到操作历史里核对') : '');
+  html += `<p class="wiki-s1-muted">${esc(v1t('确认会记录你的身份、上面的总数和读取条数、你的理由；交付和 Stage 2 会写明这一轮靠确认通过、不完整。'))}</p>
+  <label><span>${esc(v1t('为什么只看前面的结果就够了？（保留原文）'))}</span><textarea data-v7-ack-reason rows="3" maxlength="1024" required></textarea></label>
+  <p class="wiki-s1-muted">${esc(v1t('确认时「观察说明」也要填。'))}</p>
+  ${wsBtn(v1t('确认接受只读前面的结果'), 'data-v7-workflow="coverage-ack"', lock, 'hs-button-primary')}`;
+ } else if (t.status === 'truncated') {
+  html += `<p class="wiki-s1-muted">${esc(v1t('这条查询不能靠确认通过：确认只适用于 provider 总数证明被截断的查询。'))}</p>`;
+ }
+ return html + '</div>';
+}
+// ---------- end coverage result limits ----------
 function wsCoverageDetail() {
  const s = rt.overview.stage1, a = s.coverage_actions, lock = wsLock(), ro = wsReadonly();
  const blockers = (a?.blockers || []).map(x => typeof x === 'string' ? x : x.code);
@@ -646,7 +738,11 @@ function wsCoverageDetail() {
 }
 function wsCoverageForm() {
  const html = realCoverage();
- return html ? html.replace('<details class="real-workflow">', '<details class="real-workflow ws-cov" open data-v1-card>').replace('data-v7-workflow="coverage-save"', 'data-v1-write data-v7-workflow="coverage-save"') : `<p class="wiki-s1-muted">${v1t('现在没有服务给出的覆盖审阅操作。')}</p>`;
+ if (!html) return `<p class="wiki-s1-muted">${v1t('现在没有服务给出的覆盖审阅操作。')}</p>`;
+ // A write closes the offer that was open (real-runtime.js realSyncBasis), and its button with it: what happened to the click is shown here.
+ const open = rt.coverageIndex != null && rt.overview?.stage1?.coverage_actions?.offers?.[rt.coverageIndex];
+ const result = open ? '' : ['coverage-ack', 'coverage-save'].map(name => wsActSlot(`data-v7-workflow="${name}"`, '').html).join('');
+ return html.replace('<details class="real-workflow">', '<details class="real-workflow ws-cov" open data-v1-card>').replace('data-v7-workflow="coverage-save"', 'data-v1-write data-v7-workflow="coverage-save"').replace(/<\/details>\s*$/, result + '</details>');
 }
 // ---------- delivery (8.11) ----------
 function wsDeliveryDetail(app) {
