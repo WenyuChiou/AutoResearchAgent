@@ -219,6 +219,7 @@ function wikiS3DecFind(view, key) {
 }
 
 async function wikiS3DecSave(app) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const state = wikiS3DecState(), m = wikiS3DecModel(app), ref = rt.ref;
  // Same gate as the page, checked again at the moment of sending; a busy topic sends nothing (double click).
  if (!m.hd || wikiS3Dec.busy.has(ref) || !state.confirming || wikiS3DecGate(m, state)) return;
@@ -231,7 +232,7 @@ async function wikiS3DecSave(app) {
  wikiS3Dec.busy.set(ref, key); state.error = null; state.confirming = false; state.summarySaved = null; livePaint();
  let outcome = 'unknown', code = '';
  try {
-  const answer = await liveRequest(projectPath(ref, 'stage3/planning/decide'), body);
+  const answer = await liveRequest(projectPath(ref, 'stage3/planning/decide'), body, trigger);
   const record = answer?.record;
   if (record?.request?.key !== key || record?.decision !== pick || typeof answer.receipt_sha256 !== 'string') throw Error('stage3-decision-receipt-differs');
   outcome = 'saved';

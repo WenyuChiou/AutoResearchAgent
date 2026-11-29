@@ -69,12 +69,13 @@ async function wsProgLoad(force=false) {
 }
 // The only write on this page that bypasses livePost: the route accepts exactly three body fields.
 async function wsAdvance() {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const p = rt.overview?.project, ref = rt.ref;
  if (!p || wsLock() || wsReadonly()) return;
  rt.busy = true; rt.error = ''; livePaint();
  let outcome;
  try {
-  const value = await liveRequest(projectPath(ref,'progression'), {input_version:p.input_version, brief_sha256:p.brief_sha256, confirmed:true});
+  const value = await liveRequest(projectPath(ref,'progression'), {input_version:p.input_version, brief_sha256:p.brief_sha256, confirmed:true}, trigger);
   outcome = {key:wsProgKey(), state:'read', value};
  } catch (error) {
   outcome = {key:wsProgKey(), state:'error', code:error.message};

@@ -278,8 +278,8 @@ async function wikiChatLoad(app, force) {
  }
 }
 
-async function wikiChatPost(route, body) {
- if (typeof v1WriteGuard === 'function') v1WriteGuard('chat/' + route);
+async function wikiChatPost(route, body, trigger) {
+ if (typeof v1WriteGuard === 'function') v1WriteGuard('chat/' + route, trigger);
  const response = await fetch('/api/v9/chat/' + route, {method:'POST', headers:wikiChatHeaders(true), cache:'no-store', credentials:'same-origin', body:JSON.stringify(body)});
  const value = await response.json().catch(() => ({}));
  if (response.ok) return value;
@@ -301,6 +301,7 @@ function wikiChatFail(app, exception, unknownText) {
 }
 
 async function wikiChatSend(app) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app), here = wikiChatCurrent(app), project = rt.overview?.project;
  const draft = ctl.drafts[ctl.key] || '';
  if (ctl.sending || wikiChatDraftReason(draft) || !project || project.project_ref !== rt.ref || !Number.isInteger(project.input_version) || !project.brief_sha256) return;
@@ -310,7 +311,7 @@ async function wikiChatSend(app) {
  const key = ctl.key;
  ctl.sending = true; ctl.notice = null; wikiChatPaint(app);
  try {
-  const turn = await wikiChatPost('send', {project_ref:here.ref, stage:here.stage, text:draft, key:ctl.pendingSend.key, session_id:session, input_version:project.input_version, brief_sha256:project.brief_sha256});
+  const turn = await wikiChatPost('send', {project_ref:here.ref, stage:here.stage, text:draft, key:ctl.pendingSend.key, session_id:session, input_version:project.input_version, brief_sha256:project.brief_sha256}, trigger);
   // The person may have moved to another project or stage while this was in flight: touch nothing there.
   if (key !== ctl.key) return;
   ctl.pendingSend = null; ctl.drafts[key] = ''; ctl.forceNew = false;
@@ -329,6 +330,7 @@ async function wikiChatSend(app) {
 }
 
 async function wikiChatAnswer(app, turnId) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app), turn = wikiChatTurns(ctl.state).find(t => t.id === turnId), pending = turn?.pending;
  if (!pending || ctl.sending) return;
  const value = {};
@@ -340,7 +342,7 @@ async function wikiChatAnswer(app, turnId) {
  const key = ctl.key;
  ctl.sending = true; ctl.notice = null; wikiChatPaint(app);
  try {
-  await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value});
+  await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value}, trigger);
   // Until the re-read comes back the card must not accept a second click.
   if (key === ctl.key) pending.answer = value;
  } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('答复 Codex 的结果还没确认，不会自动重发。')); }
@@ -354,7 +356,7 @@ async function wikiChatDecline(app, turnId) {
  const key = ctl.key;
  ctl.sending = true; wikiChatPaint(app);
  try {
-  await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value:false});
+  await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value:false}, trigger);
   if (key === ctl.key) pending.answer = false;
  } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('拒绝请求的结果还没确认，不会自动重发。')); }
  if (key !== ctl.key) return;
@@ -362,12 +364,13 @@ async function wikiChatDecline(app, turnId) {
 }
 
 async function wikiChatSimple(app, route, turnId, done) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app);
  if (ctl.sending || !turnId) return;
  const key = ctl.key;
  ctl.sending = true; ctl.notice = null; wikiChatPaint(app);
  try {
-  const value = await wikiChatPost(route, {turn_id:turnId});
+  const value = await wikiChatPost(route, {turn_id:turnId}, trigger);
   if (key !== ctl.key) return;
   // Show the saved result at once; the re-read below confirms it.
   const turns = wikiChatTurns(ctl.state), at = turns.findIndex(t => t.id === turnId);

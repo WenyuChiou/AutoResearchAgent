@@ -215,6 +215,7 @@ async function wsgLoad(force = false) {
  livePaint();
 }
 async function wsgSubmit() {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const project = rt.overview?.project, cache = rt.wsg, form = wsgFormFor(rt.ref);
  if (!project || cache?.state !== 'read' || wsgSubmitGate(cache.value, project)) return;
  const max = cache.value.grant_creation.max_seconds, ref = rt.ref;
@@ -224,7 +225,7 @@ async function wsgSubmit() {
   plan_manifest_sha256: project.plan?.manifest_sha256, user_input: form.words, confirmed: true, operations: wsgSelectedOps(project),
   max_seconds: Number(form.seconds || max), max_actions: Number(form.actions)};
  try {
-  if (typeof v1WriteGuard === 'function') v1WriteGuard('stage1-run-grant');
+  if (typeof v1WriteGuard === 'function') v1WriteGuard('stage1-run-grant', trigger);
   const response = await fetch(projectPath(ref, 'stage1-run-grant'), {method: 'POST', cache: 'no-store', credentials: 'same-origin',
    headers: {Authorization: 'Bearer ' + window.RESEARCH_PROJECTS.credential, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const value = await response.json().catch(() => ({}));

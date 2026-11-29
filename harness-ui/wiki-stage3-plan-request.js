@@ -93,6 +93,7 @@ function wikiS3RequestMarkup(view) {
  return `<hr><div class="wiki-s2-conn-row" data-tone="${row.tone}" data-s3-plan-row><span class="wiki-s2-st" data-tone="${row.tone}">${wikiS3Escape(row.tag)}</span><p>${wikiS3Escape(row.text)}</p><div class="wiki-s2-actions">${buttons}</div></div>${recoverConfirm}${grant}${failure}${detail}`;
 }
 async function wikiS3PlanAction(app, act) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const basis = v93Identity(), view = basis && v93Matches(v93.basis, basis) ? v93.view : null;
  if (!view || wikiS3Req.busy.has(basis.project_ref)) return;
  if (act === 'read') { wikiS3Req.error = null; wikiS3Req.inspected = null; return v93ReadSaved(app, basis); } // the re-read shows the saved state
@@ -107,7 +108,7 @@ async function wikiS3PlanAction(app, act) {
  if (act !== 'prepare' && !body.request_sha256) return;
  wikiS3Req.busy.set(ref, act); wikiS3Req.error = null; livePaint();
  try {
-  const answer = await liveRequest(projectPath(ref, 'stage3/planning/' + act), body);
+  const answer = await liveRequest(projectPath(ref, 'stage3/planning/' + act), body, trigger);
   if (epoch !== rt.epoch || ref !== rt.ref) return;
   const returned = answer?.kind === 'ProjectStage3PlanningSubmission' ? answer.job : answer;
   if (!returned || returned.project_ref !== ref || returned.key !== request.key) throw Error('stage3-planning-receipt-differs');

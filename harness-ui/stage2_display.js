@@ -85,6 +85,7 @@ function wikiStage2OwnsView() {
 }
 
 async function wikiStage2Load(state, submit) {
+ const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
   if (state !== wikiStage2State || state.busy) return;
   const [ref, inputVersion, brief] = state.basis;
   if (JSON.stringify(wikiStage2Basis()) !== JSON.stringify(state.basis)) return;
@@ -94,7 +95,7 @@ async function wikiStage2Load(state, submit) {
     if (submit && !state.key) state.key = crypto.randomUUID();
     const result = await liveRequest(projectPath(ref, "stage2/continuation"), submit ? {
       key: state.key, input_version: inputVersion, brief_sha256: brief, confirmed: true,
-    } : undefined);
+    } : undefined, trigger);
     if (result.project_ref !== ref || (state.basis[3] !== undefined && result.project_id !== state.basis[3]) || result.input_version !== inputVersion
         || result.brief_sha256 !== brief) throw Error("project-binding-mismatch");
     state.result = result;

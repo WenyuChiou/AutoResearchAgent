@@ -30,6 +30,7 @@ function v95MaterialLinks(row,question){
  return refs.map(x=>`<section class="n9f-details"><h4>${rl('本版本的完整材料','Complete material for this revision','本版本完整材料')}</h4><p>${rx(x.name)} · ${x.bytes} bytes · v${row.record.revision_number}</p><p class="n9f-text">SHA-256 ${rx(x.sha256)}</p><button type="button" class="hs-button" data-v95-material-download="${rx(x.file_id)}" data-v95-receipt="${rx(row.receipt_sha256)}">${rl('核对并下载完整文件','Verify and download complete file','核對並下載完整檔案')}</button><p>${rl('文件关联不等于已阅读、获准使用或科学接受。','Association does not establish reading, usage permission or scientific acceptance.','檔案關聯不代表已閱讀、獲准使用或科學接受。')}</p></section>`).join('');
 }
 async function v95MaterialUpload(app){
+ const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  const context=v94fContext(app),state=context&&v94fState(context),upload=state?.materialUpload;
  if(!upload||state.busy||state.pending||upload.target!==v95MaterialTarget(state))return;
  const epoch=rt.epoch,current=()=>v94fCurrent(context,epoch,app)&&upload.target===v95MaterialTarget(state);
@@ -38,7 +39,7 @@ async function v95MaterialUpload(app){
   const bytes=new Uint8Array(await upload.file.arrayBuffer());
   if(bytes.length!==upload.file.size||bytes.length>v95MaterialLimit||!bytes.length)throw Error('stage3-material-capacity-exceeded');
   const pin=await v95MaterialHash(bytes);if(!current())throw Error('stage3-material-display-changed');
-  let entry=await liveRequest('/api/v9/upload/start',{project_ref:context.binding.project_ref,stage:3,purpose:'stage3-planning-material',name:upload.file.name,bytes:bytes.length,sha256:pin,restart_aborted:true});
+  let entry=await liveRequest('/api/v9/upload/start',{project_ref:context.binding.project_ref,stage:3,purpose:'stage3-planning-material',name:upload.file.name,bytes:bytes.length,sha256:pin,restart_aborted:true},trigger);
   v95MaterialEntry(entry,context,bytes.length,pin);upload.entry=entry;
   const identity=entry.id;
   if(!['uploading','registered'].includes(entry.status)||!Number.isSafeInteger(entry.received)||entry.received<0||entry.received>bytes.length)throw Error('stage3-material-upload-not-active');
@@ -84,7 +85,7 @@ document.addEventListener('click',async event=>{
  if(control.hasAttribute('data-v95-material-resume')){v95MaterialUpload(app);return;}
  const epoch=rt.epoch;state.busy=true;state.error='';livePaint();
  try{
-  if(control.hasAttribute('data-v95-material-abort')){const item=state.materialUpload?.entry;if(item?.status!=='uploading')throw Error('upload-not-active');await liveRequest('/api/v9/upload/abort',{id:item.id,expected_generation:item.upload_attempt||1});state.materialUpload=null;}
+  if(control.hasAttribute('data-v95-material-abort')){const item=state.materialUpload?.entry;if(item?.status!=='uploading')throw Error('upload-not-active');await liveRequest('/api/v9/upload/abort',{id:item.id,expected_generation:item.upload_attempt||1},control);state.materialUpload=null;}
   else{const row=v94fRevision(state),ref=row?.receipt_sha256===control.dataset.v95Receipt&&(row.record.material_refs||[]).find(x=>x.file_id===control.dataset.v95MaterialDownload);if(!ref)throw Error('stage3-material-revision-differs');const bytes=await v95MaterialRead(ref);if(v94fCurrent(context,epoch,app)&&v94fRevision(state)?.receipt_sha256===row.receipt_sha256)m9Download(ref.name,bytes,'application/octet-stream');}
  }catch(error){state.error=String(error?.message||error);}
  finally{state.busy=false;if(v94fCurrent(context,epoch,app))livePaint();}

@@ -86,10 +86,11 @@ function v94fEditRefused(app){
  state.focus={control:operation.action==='comment'?'commentText':'value'};livePaint();
 }
 async function v94fSend(app,retry=false){
+ const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  const context=v94fContext(app),state=context&&v94fState(context);if(!state||state.busy||!state.pending)return;
  const operation=state.pending,epoch=rt.epoch;state.busy=true;operation.refused=false;state.error='';state.status='';livePaint();
  try{
-  const row=await liveRequest(projectPath(context.binding.project_ref,'stage3/planning/'+operation.action),JSON.parse(JSON.stringify(operation.body)));
+  const row=await liveRequest(projectPath(context.binding.project_ref,'stage3/planning/'+operation.action),JSON.parse(JSON.stringify(operation.body)),trigger);
   if(!v94fRow(row,context.binding)||row.record.kind!==(operation.action==='comment'?'comment':'revision')||v94fCanonical(row.record.request)!==v94fCanonical(operation.body))throw Error('stage3-feedback-receipt-differs');
   v94fAccepted(state,row,retry||row.replayed===true);
    }catch(error){state.error=String(error?.message||error);operation.refused=error?.receipt===undefined&&((error?.status===413&&['stage3-feedback-response-bound','stage3-feedback-plan-bound','stage3-feedback-request-bound','stage3-planning-body-bound-exceeded'].includes(state.error))||(error?.status===409&&state.error==='stage3-feedback-record-bound')||(typeof v95MaterialRefusal==='function'&&v95MaterialRefusal(error)));}

@@ -313,13 +313,14 @@ function v9ReconnectKey(){
   return key;
 }
 async function v9ReconnectStage(view) {
+  const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
   const {basis,stage,row}=view, ref=basis.project_ref;
   const body={revision:basis.revision,input_version:basis.input_version,brief_sha256:basis.brief_sha256,
     stage,profile_sha256:row.profile_sha256,confirmed:true,key:v9ReconnectKey()};
   rt.busy=true;livePaint();
   let answered=false;
   try {
-    const response=await liveRequest(projectPath(ref,'connections'),body);
+    const response=await liveRequest(projectPath(ref,'connections'),body,trigger);
     answered=true;
     if (!v9ConnectionCurrent(view)) return;
     const result=v9ConnectionRow(response,basis,stage);
@@ -344,6 +345,7 @@ async function v9ReconnectStage(view) {
   } finally {rt.busy=false;}
 }
 async function v9RegisterStage(view, action) {
+  const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
   const {basis,stage,row}=view, ref=basis.project_ref, activate=action==='activate';
   const fields=activate?{offer_ref:row.proof.offer.offer_ref,offer_sha256:row.proof.offer.offer_sha256}
     :{stage,profile_sha256:row.profile_sha256};
@@ -357,7 +359,7 @@ async function v9RegisterStage(view, action) {
   rt.pending=pending;rt.busy=true;livePaint();
   try {
     let response;
-    try { response=await liveRequest(pending.path,body); }
+    try { response=await liveRequest(pending.path,body,trigger); }
     catch (error) {
       if (owns() && [400,401,403,404,413,415].includes(error.status)) clear();
       throw error;

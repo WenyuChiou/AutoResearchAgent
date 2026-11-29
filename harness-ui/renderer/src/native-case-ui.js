@@ -2,8 +2,8 @@
 const nc={cases:[],pending:null,job:null,result:null,error:'',busy:false,epoch:0,restoreProject:true,timer:null};
 const ncSlot='v7-native-case-intent-v1';
 try{nc.pending=JSON.parse(sessionStorage.getItem(ncSlot)||'null');}catch(_){nc.error='native-intent-storage-invalid';}
-async function ncRequest(path,body){
- if(body&&typeof v1WriteGuard==='function')v1WriteGuard('native/'+path);
+async function ncRequest(path,body,trigger){
+ if(body&&typeof v1WriteGuard==='function')v1WriteGuard('native/'+path,trigger);
  const response=await fetch('/api/v7/stage1/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});
  const value=await response.json();if(!response.ok)throw Error(value.error||'native-request-rejected');return value;
 }
@@ -79,6 +79,7 @@ document.addEventListener('click',async event=>{
  const start=event.target.closest('[data-native-case-start]'),refresh=event.target.closest('[data-native-case-refresh]');
  if(!start&&!refresh)return;event.preventDefault();event.stopImmediatePropagation();
  if(refresh){await ncRefresh();return;}
+ const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  const c=ncCase();
  if(!c||apps[0].stage!==1||nc.pending||nc.busy||c.last_job_ref||!apps[0].el.querySelector('[data-native-case-confirm]')?.checked)return;
  nc.busy=true;
@@ -88,7 +89,7 @@ document.addEventListener('click',async event=>{
   sessionStorage.setItem(ncSlot,JSON.stringify(pending));
   if(sessionStorage.getItem(ncSlot)!==JSON.stringify(pending))throw Error('native-intent-save-failed');
   nc.pending=pending;livePaint();
-  nc.job=await ncRequest('runs',{case_ref:c.ref,key,spec_sha256:c.spec_sha256,confirmed:true});
+  nc.job=await ncRequest('runs',{case_ref:c.ref,key,spec_sha256:c.spec_sha256,confirmed:true},trigger);
  }catch(error){nc.error=error.message;}finally{nc.busy=false;livePaint();if(nc.pending)await ncRefresh();}
 },true);
 Promise.resolve().then(()=>ncRefresh());
