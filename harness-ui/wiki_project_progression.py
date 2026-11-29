@@ -10,6 +10,8 @@ from research_workspace_native.session_api import SessionApiError, _check, _hash
 from stage1_deliverable.common import canonical, sha
 from stage1_ledger.journal import LedgerError, decode
 
+import wiki_progression_attempts as attempts_store
+
 
 STAGES = ("stage1", "stage2", "stage3")
 MAX_CONSENT_BYTES = 8192
@@ -30,6 +32,12 @@ class StageStep:
     spending_grant: Callable
     # Validate the grant again at execution and use the supplied idempotency key.
     submit: Callable
+    # Optional background mode. ``attempt(credential, binding, upstream, key,
+    # grant, *, run_id, should_stop)`` runs one attempt off-request and returns
+    # its outcome; ``inspect(credential, binding, key, *, live)`` is read-only and
+    # returns {"run": progress, "blocker": refusal dict or None}. Both or neither.
+    attempt: Callable | None = None
+    inspect: Callable | None = None
 
 
 class WikiProjectProgression:
@@ -43,7 +51,9 @@ class WikiProjectProgression:
             not steps
             or set(steps) != set(self._stages)
             or any(
-                type(step) is not StageStep or not _hash(step.profile_sha256)
+                type(step) is not StageStep
+                or not _hash(step.profile_sha256)
+                or (step.attempt is None) != (step.inspect is None)
                 for step in steps.values()
             )
         ):
@@ -56,6 +66,7 @@ class WikiProjectProgression:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._active = set()
         self._lock = Lock()
+        self._runs = attempts_store.BackgroundAttempts(self.intake)
 
     @staticmethod
     def _binding(project):
@@ -201,6 +212,17 @@ class WikiProjectProgression:
                 _check(_hash(result), "stage-progression-result-invalid")
                 output["stages"][stage] = {"status": "saved", "result_sha256": result}
                 continue
+            if step.attempt is not None:
+                return self._background(
+                    credential,
+                    dict(output, stage=stage, key=key),
+                    binding,
+                    stage,
+                    step,
+                    upstream,
+                    advance=advance,
+                    check_deadline=check_deadline,
+                )
             if self._receipt(credential, ref, key) is not None:
                 return dict(output, status="execution-unknown", stage=stage, key=key)
             if not advance:
@@ -267,6 +289,140 @@ class WikiProjectProgression:
                 stage=STAGES[len(self._stages)],
             )
         return dict(output, status="saved")
+
+    def _view(self, credential, output, binding, stage, step, *, live):
+        """Read-only status of a background slot; never starts or writes."""
+        ref, key = binding["project_ref"], output["key"]
+        claimed = self._receipt(credential, ref, key) is not None
+        rows = attempts_store.load(self.intake, ref, key)
+        last = attempts_store.public(rows[-1], live=live) if rows else None
+        if live:
+            status = "running"
+        elif last is not None:
+            status = "saved" if last["status"] == "saved" else "stopped"
+        else:
+            status = "stopped" if claimed else "not-started"
+        stop = None
+        if status == "stopped":
+            stop = (
+                {k: last[k] for k in ("reason", "work_ref", "operation", "error_code")}
+                if last is not None
+                # A slot claimed before attempts were recorded (synchronous route).
+                else dict(
+                    reason="attempt-record-missing",
+                    work_ref=None,
+                    operation=None,
+                    error_code=None,
+                )
+            )
+        inspected = step.inspect(credential, binding.copy(), key, live=live)
+        if live:
+            blocker = dict(code="stage-progression-attempt-running")
+        else:
+            blocker = attempts_store.rule_blocker(rows) or inspected["blocker"]
+            if blocker is None:
+                try:
+                    self._consent(credential, binding, stage, step.profile_sha256)
+                except SessionApiError as error:
+                    blocker = dict(code=error.code)
+        run = dict(
+            attempt=last,
+            attempts_used=len(rows),
+            attempts_max=attempts_store.MAX_ATTEMPTS,
+            stop=stop,
+            resumable=blocker is None,
+            resume_blocked=blocker,
+            **inspected["run"],
+        )
+        return dict(output, status=status, run=run)
+
+    def _background(
+        self,
+        credential,
+        output,
+        binding,
+        stage,
+        step,
+        upstream,
+        *,
+        advance,
+        check_deadline,
+    ):
+        ref, key = binding["project_ref"], output["key"]
+        live = self._runs.alive(ref)
+        if live or not advance:
+            view = self._view(credential, output, binding, stage, step, live=live)
+            return dict(view, started=False)
+        # An explicit POST with nothing running: the first attempt and every
+        # resume pass the same consent, grant and launch-limit checks.
+        if check_deadline is not None:
+            check_deadline()
+        consent_pin = self._consent(credential, binding, stage, step.profile_sha256)
+        step.connect(credential, binding.copy(), upstream, consent_pin)
+        grant = step.spending_grant(credential, binding.copy(), upstream, key)
+        if grant is None or grant is False:
+            return dict(output, status="waiting-for-spending-grant")
+        _check(
+            self._consent(credential, binding, stage, step.profile_sha256)
+            == consent_pin,
+            "stage-progression-consent-differs",
+        )
+        rows = attempts_store.load(self.intake, ref, key)
+        blocked = (
+            attempts_store.rule_blocker(rows)
+            or step.inspect(credential, binding.copy(), key, live=False)["blocker"]
+        )
+        if blocked is not None:
+            raise attempts_store.refusal(**blocked)
+        if self._receipt(credential, ref, key) is None:
+            self._claim(
+                credential,
+                key,
+                binding,
+                stage,
+                upstream,
+                consent_pin,
+                step.profile_sha256,
+                check_deadline,
+            )
+        current = self.intake.read(credential, ref)
+        _check(self._binding(current) == binding, "stage-progression-project-differs")
+        _check(
+            step.predecessor(credential, binding.copy()) == upstream,
+            "stage-progression-predecessor-differs",
+        )
+        if check_deadline is not None:
+            check_deadline()
+
+        def run(run_id, should_stop):
+            outcome = dict(
+                step.attempt(
+                    credential,
+                    binding.copy(),
+                    upstream,
+                    key,
+                    grant,
+                    run_id=run_id,
+                    should_stop=should_stop,
+                )
+            )
+            saved = step.read_result(credential, binding.copy(), upstream, key)
+            outcome["status"] = "saved" if saved is not None else "stopped"
+            return outcome
+
+        number = self._runs.start(ref, key, rows, run, stage=stage)
+        view = self._view(credential, output, binding, stage, step, live=True)
+        return dict(
+            view,
+            status="running",
+            started=True,
+            attempt_number=number,
+            message="started-running-in-background",
+        )
+
+    def close(self, timeout=attempts_store.JOIN_SECONDS):
+        """Host shutdown: attempts stop at their next step boundary."""
+        return self._runs.close(timeout)
 
     def consent_summary(self, credential, ref):
         """Pure readback of the launch consent; never advances and never writes."""

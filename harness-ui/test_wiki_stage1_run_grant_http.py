@@ -39,7 +39,15 @@ OPERATIONS = ["query", "source", "analyze-full-paper", "records", "delivery"]
 
 
 class Fixture:
-    def build(self, *, limits=LIMITS, budgets=BUDGETS, trusted=True, consent=True):
+    def build(
+        self,
+        *,
+        limits=LIMITS,
+        budgets=BUDGETS,
+        trusted=True,
+        consent=True,
+        dispatch=None,
+    ):
         path = self.enterContext(tempfile.TemporaryDirectory(prefix="rg-"))
         self.root = Path(path).resolve()
         self.now = [1000.0]
@@ -67,7 +75,7 @@ class Fixture:
             read_consent=lambda _, ref: self.consent.get(ref),
             limits=limits,
             runtime_sha256=RUNTIME,
-            dispatch=lambda *args, **kwargs: self.dispatched.append((args, kwargs)),
+            dispatch=dispatch or self.stub_dispatch,
         )
         install_stage1_run_grant(self.host, limits=limits, runtime_sha256=RUNTIME)
         if consent:
@@ -81,6 +89,13 @@ class Fixture:
             self.host.server_close()
 
         self.addCleanup(stop)
+
+    def stub_dispatch(self, *args, **kwargs):
+        # One continuation slice that finds nothing to do and saves nothing.
+        self.dispatched.append((args, kwargs))
+        return dict(
+            status="partial", reason="no-next-action", action_count=0, actions=[]
+        )
 
     def prepare(self, key, topic, budgets):
         ref = self.intake.create(TOKEN, {"key": key, "topic": topic})["project_ref"]
@@ -446,15 +461,21 @@ class RunGrantHttpTests(Fixture, unittest.TestCase):
         self.assertEqual(status, 201)
         status, body = self.call("POST", self.url(tail="progression"), advance)
         self.assertEqual(status, 200, body)
+        self.assertEqual((body["status"], body["started"]), ("running", True))
+        self.assertTrue(self.host.wiki_project_progression.close(10)["threads_joined"])
         ((args, kwargs),) = self.dispatched
         self.assertEqual(args[1], self.ref)
         self.assertEqual(kwargs["grant_ref"], grant["grant_ref"])
         self.assertEqual(kwargs["grant_sha256"], grant["grant_sha256"])
-        self.assertEqual(kwargs["max_actions"], 4)
+        # One-action slices; the grant's own bound (4) still counts every derive.
+        self.assertEqual(kwargs["max_actions"], 1)
+        self.assertEqual(kwargs["run_id"], body["key"] + "-a1")
         self.assertIs(kwargs["run_grants"], self.issuer)
         self.assertLessEqual(kwargs["deadline"] - __import__("time").monotonic(), 100)
-        # The stub saved nothing, so the route honestly reports an unknown outcome.
-        self.assertEqual(body["status"], "execution-unknown")
+        # The stub saved nothing: the attempt is honestly stopped, not saved.
+        status, body = self.call("GET", self.url(tail="progression"))
+        self.assertEqual(body["status"], "stopped")
+        self.assertEqual(body["run"]["stop"]["reason"], "no-next-action")
 
     def test_an_expired_grant_cannot_be_used(self):
         self.build()
