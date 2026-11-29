@@ -39,7 +39,15 @@ if (process.env.V1_SNAPSHOT_BUILD) {
  process.exit(0);
 }
 
+// Reads added on purpose after 990116b6 (file -> argument text). They are GETs: the page re-reads the overview when the
+// service answers 409 stage1-library-ledger-state-stale (real-runtime.js realRestate), see test_wiki_v1_stale_state.cjs.
+const ADDED_READS = {'renderer/src/real-runtime.js': ["projectPath(ref,'overview')"]};
+
 // The differences between a baseline call list and the current one, as readable strings.
+// Writes (calls with a body: two or more arguments) are compared call by call, in order, as before. Reads (one argument)
+// are compared as a set per file: every read of the baseline must still be there with the same text, and a read that is
+// not in the baseline must be listed in ADDED_READS. A read cannot write, so moving it inside the file is not a change of
+// what the page asks for; a read that gained an argument is no longer a read and is reported as missing.
 function compare(baseline, current) {
  const problems = [];
  for (const [file, old] of Object.entries(baseline)) {
@@ -47,9 +55,15 @@ function compare(baseline, current) {
   const now = current[file];
   for (const callee of new Set(old.map(c => c.callee))) {
    const before = old.filter(c => c.callee === callee), after = now.filter(c => c.callee === callee);
+   const readsBefore = before.filter(c => c.args.length === 1).map(c => c.args[0]), readsAfter = after.filter(c => c.args.length === 1).map(c => c.args[0]);
+   const left = [...readsAfter];
+   for (const text of readsBefore) { const at = left.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read is gone: ${callee}(${text})`); else left.splice(at, 1); }
+   const allowed = [...(ADDED_READS[file] || [])];
+   for (const text of left) { const at = allowed.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read added without being listed: ${callee}(${text})`); else allowed.splice(at, 1); }
+   const writesBefore = before.filter(c => c.args.length >= 2), writesAfter = after.filter(c => c.args.length >= 2);
    // Calls are matched by order within the file and callee; added calls at the end are new code and not compared.
-   for (let i = 0; i < before.length; i++) {
-    const a = before[i].args, b = after[i]?.args;
+   for (let i = 0; i < writesBefore.length; i++) {
+    const a = writesBefore[i].args, b = writesAfter[i]?.args;
     if (!b) { problems.push(`${file}: ${callee} call #${i + 1} (${a[0]}) is gone`); continue; }
     if (JSON.stringify(a) === JSON.stringify(b)) continue;
     const handsOver = b.length === a.length + 1 && a.length >= 2 && EXTRA.has(b[b.length - 1]) && JSON.stringify(a) === JSON.stringify(b.slice(0, -1));
@@ -76,8 +90,8 @@ test('the comparison catches the regression of da9e9ef6 (a read given the contro
  const mutate = (from, to) => { const copy = JSON.parse(JSON.stringify(now)); const call = copy[file].find(c => c.args[0].includes(from)); assert.ok(call, from); to(call); return compare(base, copy); };
  assert.deepEqual(compare(base, now), []);
  const read = mutate("'/api/v9/workflows/'", call => { call.args.push('b'); });
- assert.equal(read.length, 1, 'the GET with an extra argument is found');
- assert.match(read[0], /workflows/);
+ assert.ok(read.length >= 1, 'the GET with an extra argument is found (it also shifts the writes after it, so more than one line is fine)');
+ assert.ok(read.some(line => /workflows/.test(line)) && read.some(line => /read is gone/.test(line)), 'the read is reported as gone');
  assert.equal(mutate("'/api/v9/draft'", call => { call.args[1] = '{id:m.id}'; }).length, 1, 'a changed body is found');
  assert.equal(mutate("'/api/v9/register'", call => { call.args[0] = "'/api/v9/other'"; }).length, 1, 'a changed path is found');
  assert.equal(mutate("'/api/v9/register'", call => { call.args[call.args.length - 1] = 'ref'; }).length, 1, 'an extra argument that is not the control is found');
