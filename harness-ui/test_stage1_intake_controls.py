@@ -43,6 +43,9 @@ function renderer(mutate = () => {}) {
     livePost: (tail, body, ref) => writes.push({tail, body, ref}),
     rl: (zh, en) => en, rx: String,
   });
+  // the bundle's first module (build_v7.py): the hold records and the fetch gate real-runtime.js uses
+  const gate = source.replace(/real-runtime\.js$/, 'real-gate.js');
+  if (fs.existsSync(gate)) vm.runInContext(fs.readFileSync(gate, 'utf8'), context, {filename: gate});
   vm.runInContext(fs.readFileSync(source, 'utf8'), context, {filename: source});
   return {rt, project, stage1, writes, render: () => context.liveControls(app),
     tap: async () => {

@@ -1,6 +1,6 @@
-// Gap 19 (real project p18): the V1 candidate table kept saying "no candidates" while the service had 113 of them
+// Gap 19 (a real project): the V1 candidate table kept saying "no candidates" while the service had 113 of them
 // (overview stage1.screening_library.available = true, direct GET of the library = 200). These tests feed the page an overview
-// of the p18 shape (backend: project_stage1.py read(), project_stage1_library_http.py descriptor()) and check that the page
+// of that shape (backend: project_stage1.py read(), project_stage1_library_http.py descriptor()) and check that the page
 // asks for the library, loads it, and never answers "no candidates" silently when the read fails.
 'use strict';
 const assert = require('node:assert/strict');
@@ -8,9 +8,9 @@ const test = require('node:test');
 const {build, sha} = require('./v1_feedback_harness.cjs');
 
 const REQUEST = /\/stage1\/screening\/1\//;
-// What p18's overview looked like after four completed queries, one saved include, one source job of unknown result and one
-// refused source job (p16-takeover-1129.md, "p18").
-function p18Overview(h) {
+// What that project's overview looked like after four completed queries, one saved include, one source job of unknown result and one
+// refused source job.
+function realRunOverview(h) {
  const o = h.server.overviewBody(), s = o.stage1;
  s.stage1_status = 'query-ledger-active';
  s.screening_library = {available: true, project_ref: 'p', input_version: 1, ledger_state_sha256: s.ledger.state_sha256, status: 'query-ledger-active', page_size: 20};
@@ -20,10 +20,10 @@ function p18Overview(h) {
  s.source_execution = {jobs: {x: {status: 'execution-unknown', error: {code: 'TimeoutError'}}, y: {status: 'refused-known-unsent', error: {code: 'source-worker-configuration-unverified'}}}};
  return o;
 }
-const withP18 = h => { h.server.papers = Array.from({length: 113}, (_, i) => ({work_id: 'w' + i, title: 'Paper ' + i, status: i === 0 ? 'include' : 'not-screened'})); const body = p18Overview(h); h.server.override = url => url.endsWith('/overview') ? {status: 200, body} : undefined; return h; };
+const withRealRunShape = h => { h.server.papers = Array.from({length: 113}, (_, i) => ({work_id: 'w' + i, title: 'Paper ' + i, status: i === 0 ? 'include' : 'not-screened'})); const body = realRunOverview(h); h.server.override = url => url.endsWith('/overview') ? {status: 200, body} : undefined; return h; };
 
-test('an overview of the p18 shape makes the page request the screening library and load the candidates', async () => {
- const h = withP18(build());
+test('an overview of that shape makes the page request the screening library and load the candidates', async () => {
+ const h = withRealRunShape(build());
  await h.run('liveRefresh')('p'); await h.settle();
  assert.equal(h.fetchLog.filter(call => REQUEST.test(call.url)).length, 1, 'the library is requested');
  assert.equal(h.rt.library?.rows.length, 113);
@@ -33,15 +33,15 @@ test('an overview of the p18 shape makes the page request the screening library 
 });
 
 test('every refresh asks again: a second, third and fourth refresh each load the library (the page must not stop asking)', async () => {
- const h = withP18(build());
+ const h = withRealRunShape(build());
  for (let i = 0; i < 4; i++) { await h.run('liveRefresh')('p'); await h.settle(); }
  assert.equal(h.fetchLog.filter(call => REQUEST.test(call.url)).length, 4);
  assert.equal(h.rt.library?.rows.length, 113);
 });
 
 test('a refresh overtaken by another one still ends with the library loaded', async () => {
- const h = withP18(build());
- const body = p18Overview(h), release = [];
+ const h = withRealRunShape(build());
+ const body = realRunOverview(h), release = [];
  let calls = 0;
  h.server.override = url => {
   if (!url.endsWith('/overview')) return undefined;
@@ -58,7 +58,7 @@ test('a refresh overtaken by another one still ends with the library loaded', as
 });
 
 test('a library read that fails for any other reason is shown as a failed read, never as "no candidates"', async () => {
- const h = withP18(build());
+ const h = withRealRunShape(build());
  const base = h.server.override;
  h.server.override = (url, init) => REQUEST.test(url) ? {status: 500, body: {error: 'HTTP 500'}} : base(url, init);
  await h.run('liveRefresh')('p'); await h.settle();
@@ -68,7 +68,7 @@ test('a library read that fails for any other reason is shown as a failed read, 
 });
 
 test('after a failed library read the next refresh asks again and loads the candidates (never stuck on an empty table)', async () => {
- const h = withP18(build());
+ const h = withRealRunShape(build());
  const base = h.server.override;
  let fail = true;
  h.server.override = (url, init) => REQUEST.test(url) && fail ? {status: 500, body: {error: 'HTTP 500'}} : base(url, init);
