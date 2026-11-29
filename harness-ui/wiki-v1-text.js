@@ -2156,6 +2156,10 @@ const v1Text = {
  "确认记录的格式不对，服务没有接受。": {en:"The confirmation record has the wrong format, so the service did not accept it.", tw:"確認紀錄的格式不對，服務沒有接受。"},
  "服务认为理由太敷衍（重复字符或词太少），没有保存。": {en:"The service judged the reason too thin (repeated characters or too few words) and did not save it.", tw:"服務認為理由太敷衍（重複字元或詞太少），沒有儲存。"},
  "用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。": {en:"Write several different words or sentences on why the first results are enough, then click again.", tw:"用幾個不同的詞或幾句話寫清為什麼前面的結果就夠了，再點一次。"},
+ "靠确认通过的轮数（不完整）": {en:"Rounds passed by acknowledgment (incomplete)", tw:"靠確認通過的輪數（不完整）"},
+ "已确认接受的截断": {en:"Accepted result limits", tw:"已確認接受的截斷"},
+ "最近一轮的结果": {en:"Latest round result", tw:"最近一輪的結果"},
+ "否：靠研究者确认的截断通过，不完整": {en:"No: passed only by a researcher-confirmed result limit, incomplete", tw:"否：靠研究者確認的截斷通過，不完整"}
 };
 
 const V1_MARK = '⁠'; // word joiner: zero width, appended to every text that fell back to Simplified
