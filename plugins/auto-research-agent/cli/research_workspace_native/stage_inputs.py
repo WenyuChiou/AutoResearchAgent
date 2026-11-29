@@ -5,6 +5,7 @@ saved delivery/evaluation evidence. Nothing authorizes native/model execution.
 """
 
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -136,6 +137,52 @@ def source_digest(files):
             }
         )
     )
+
+
+# Streaming ledger fingerprints keep no file bytes, so memory stays flat; these
+# proposed bounds only cap walk and hash time for a growing query ledger.
+TREE_MAX_BYTES, TREE_MAX_FILES = 2 * 1024 * 1024 * 1024, 4096
+TREE_CHUNK_BYTES = 1024 * 1024
+
+
+def tree_digest(root):
+    """Equal to source_digest(snapshot_inputs(ledger_root=root)), streamed."""
+    source = Path(root)
+    _check(source.is_absolute(), "absolute-input-root-required", 400)
+    source = private_output(source).resolve()
+    _check(source.is_dir(), "input-directory-required", 400)
+    digests, total, entries = {}, 0, 0
+    for base, directories, names in os.walk(
+        source, followlinks=False, onerror=_walk_error
+    ):
+        entries += len(directories) + len(names)
+        _check(entries <= TREE_MAX_FILES * 4, "input-entry-bound")
+        directories.sort()
+        for directory in directories:
+            reject_links(Path(base) / directory)  # Before os.walk descends.
+        for filename in sorted(names):
+            path = Path(base) / filename
+            reject_links(path)
+            info = os.lstat(path)
+            _check(
+                stat.S_ISREG(info.st_mode) and info.st_size <= TREE_MAX_BYTES - total,
+                "input-file-bound",
+            )
+            _check(len(digests) < TREE_MAX_FILES, "input-snapshot-bound")
+            digest, size = hashlib.sha256(), 0
+            with path.open("rb") as stream:
+                # Read at most one byte past the stat size to detect growth.
+                while size <= info.st_size:
+                    chunk = stream.read(min(TREE_CHUNK_BYTES, info.st_size - size + 1))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    size += len(chunk)
+            _check(size == info.st_size, "input-file-changed")
+            total += size
+            key = f"stage1/ledger_root/{path.relative_to(source).as_posix()}"
+            digests[key] = {"sha256": digest.hexdigest(), "size": size}
+    return sha(canonical(digests))
 
 
 def preflight_storage(prepared, store_path):
