@@ -26,7 +26,7 @@ function serve(h, state) {
   if (url !== OVERVIEW || init.method !== 'GET') return undefined;
   const body = h.server.overviewBody();
   const q = state.query;
-  if (q) { body.stage1.query_execution = {status: q.status, jobs: q.jobs || {}}; body.stage1.stage1_status = q.stageStatus; if (q.reason) body.stage1.progress = {next_action: {phase_id: 'query', reason: q.reason}}; }
+  if (q) { body.stage1.query_execution = {status: q.status, jobs: q.jobs || []}; body.stage1.stage1_status = q.stageStatus; if (q.reason) body.stage1.progress = {next_action: {phase_id: 'query', reason: q.reason}}; }
   if (state.revision) body.project.revision = state.revision;
   return {status: 200, body};
  };

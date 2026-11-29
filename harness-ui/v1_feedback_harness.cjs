@@ -27,7 +27,7 @@ function build({lang = 'zh'} = {}) {
   override: null, hold: false, held: []};
  const project = () => ({project_ref: 'p', input_version: 1, revision: 1, brief_sha256: sha('b'), brief: {original_description: 'topic'}});
  const overview = () => ({project: project(), models: {calls_reserved: 0, jobs: []}, stage1: {ledger: {state_sha256: server.ledger, counts: {works: server.papers.length}},
-  progress: {next_action: {phase_id: 'screening'}}, query_execution: {jobs: {}}, source_execution: {jobs: {}}, delivery: {canonical_package: null}}});
+  progress: {next_action: {phase_id: 'screening'}}, query_execution: {jobs: []}, source_execution: {jobs: {}}, delivery: {canonical_package: null}}});
  server.overviewBody = overview;
  const respond = (status, body) => ({ok: status < 400, status, json: async () => body});
  const fetchImpl = async (url, init = {}) => {
@@ -68,7 +68,7 @@ function build({lang = 'zh'} = {}) {
   crypto: {randomUUID: () => 'k-' + Math.random().toString(16).slice(2), subtle: require('node:crypto').webcrypto.subtle},
   sessionStorage: {getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)},
   window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}, scrollY: 0, scrollTo(x, y) { this.scrollY = y; }}, fetch: fetchImpl, Date: FakeDate,
-  setTimeout: (fn, ms) => { const t = {fn, ms, done: false}; timers.push(t); return t; }, clearTimeout: t => { if (t) t.done = true; },
+  queueMicrotask, setInterval: () => 0, setTimeout: (fn, ms) => { const t = {fn, ms, done: false}; timers.push(t); return t; }, clearTimeout: t => { if (t) t.done = true; },
   esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
   rt: {busy: false, loading: false, pending: null, controlHeld: false, ref: 'p', error: '', epoch: 0, list: [], overview: null, atlas: null, history: null, native: null, modelHistory: null, meta: {kind: 'V7RuntimeConfiguration'}, selected: null, mode: 3},
   translated: (appArg, triple) => ({zh: triple[0], en: triple[1], tw: triple[2]})[appArg.lang] ?? triple[0],

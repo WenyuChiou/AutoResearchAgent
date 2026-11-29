@@ -289,7 +289,7 @@ document.addEventListener('click', event => {
   app.v1LeaveGo = null; app.v1Alert = null;
   if (button.dataset.v1Leave === 'go' && go) go(); else livePaint();
  } else if (button.hasAttribute('data-v1-alert-close')) { app.v1Alert = null; app.v1LeaveGo = null; livePaint(); }
- else if (button.hasAttribute('data-v1-reload')) liveRefresh(rt.ref, {list:true});
+ else if (button.hasAttribute('data-v1-reload')) { if (typeof realRefreshByHand === 'function') realRefreshByHand(); else liveRefresh(rt.ref, {list:true}); }
  else liveRecover();
 }, true);
 // Narrow screens (<= 900px, see wiki-v1.css): the sidebar is a top bar and this button opens its menu. The state lives on

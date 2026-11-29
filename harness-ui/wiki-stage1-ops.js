@@ -30,6 +30,7 @@ function wsReadonly() {
 }
 // The four fixed reasons from DESIGN 8.0; checked in the order the design lists them.
 function wsLock() {
+ if (typeof realHoldActive === 'function' && realHoldActive()) return v1t('取源/阅读进行中，完成后再操作');
  if (rt.loading) return v1t('正在读取保存记录');
  if (rt.busy) return v1t('正在提交，请稍等');
  if (rt.pending) return v1t('上次提交的结果还没确认，先核对');
@@ -135,11 +136,27 @@ function wsRefreshBtn() {
  const ask = rt.refreshConfirm ? `<span class="ws-refresh-confirm" role="alertdialog" data-ws-refresh-confirm-box>${esc(v1t('现在读取可能打断正在进行的取源/阅读并使其失败，确定吗？'))} <button type="button" class="hs-button" data-ws-refresh-confirm="yes">${esc(v1t('确定读取'))}</button> <button type="button" class="hs-button" data-ws-refresh-confirm="no">${esc(v1t('取消'))}</button></span>` : '';
  return wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '') + ask;
 }
+// One bar at the top while a hold is on: what is paused, for how long (it counts down), the look-now button with its confirm, and, when the
+// hold was found by a read the page made itself (page opened or refreshed while a job ran), what that read may have done.
+function realHoldBar(){
+ const note=realLongPauseNote();
+ if(!note)return '';
+ const n='\u0001',text=esc(v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。',{n,est:note.estimated?v1t('（页面估计，服务没有给出作业上限）'):''})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
+ const after=note.afterRead?`<p class="wiki-s1-muted" data-ws-hold-after>${esc(v1t('刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试：取源在这篇论文的来源步骤里用「恢复所有权」（页面给出提议时才有），阅读到模型任务记录里核对；没有提议就交给后台，再重新取源或阅读。'))}</p>`:'';
+ return `<section class="ws-hold-bar" role="status" data-ws-hold-bar>${wsTag('run',v1t('正在等结果'))} ${text} ${wsRefreshBtn()}${after}</section>`;
+}
+function realHoldMount(app){
+ try{
+  const old=app.el.querySelector('[data-ws-hold-bar]');if(old&&old.remove)old.remove();
+  const html=realHoldBar();
+  if(html){const host=app.el.querySelector('.hs-content')||app.el;if(typeof host.insertAdjacentHTML==='function')host.insertAdjacentHTML('afterbegin',html);}
+ }catch(_){}
+}
 function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
  if (a.state === 'done' && ['dispatched', 'queued', 'accepted'].includes(a.outcome) && wsLongPause()) return `${wsTag('run', v1t('正在等结果'))} ${esc(wsLongPauseText())} ${wsRefreshBtn()}`;
  if (a.state === 'done' && a.waiting) return `${wsTag('run', v1t('正在等结果'))} ${esc(v1t('正在等结果：服务已收下这次提交，页面会定期读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。', {n: a.reads || 1}))}`;
- if (a.state === 'done' && a.waitTimedOut) return `${wsTag('block', v1t('还没有结果'))} ${esc(v1t('等了 {n} 分钟，结果仍然没有出现：服务还没有给出这次提交的结果，页面不再自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。', {n: a.waitMinutes || 5}))} ${wsRefreshBtn()}`;
+ if (a.state === 'done' && a.waitTimedOut) return `${wsTag('block', v1t('还没有结果'))} ${esc(v1t('等了 {n} 分钟（作业暂停读取的时间不算），结果仍然没有出现：服务还没有给出这次提交的结果，页面不再为这次提交自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。', {n: a.waitMinutes || 5}))} ${wsRefreshBtn()}`;
  if (a.state === 'done' && a.outcome === 'queued') return `${wsTag('part', v1t('已排队'))} ${esc(v1t('已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'dispatched') return `${wsTag('run', v1t('已派发'))} ${esc(v1t('已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。'))}`;
  if (a.state === 'done' && a.outcome === 'unsent') { const [reason, next] = wsActReasonFor(String(a.code ?? '')) || [v1t('这次检索没有发出：服务在发出之前就拒绝了，没有向检索来源发出请求。'), v1t('看技术细节里的原因码，处理后再点一次。')]; return `${wsTag('block', v1t('没有发出'))} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(String(a.code ?? ''))}</code></details>`; }
@@ -445,7 +462,9 @@ function wsInflightRows() {
   else if (WS_ACTIVE.includes(job?.status)) add('active', 'query', job.status, 'query job status=' + job.status, wsSince(job));
  }
  for (const job of wsRowsOf(s.source_execution?.jobs)) if (WS_SOURCE_UNSETTLED.includes(job?.status)) add(job.status === 'execution-unknown' ? 'uncertain' : 'active', 'reading', job.status, 'source job status=' + job.status, wsSince(job));
- for (const job of wsRowsOf(rt.overview?.models?.active_jobs)) if (job && typeof job === 'object') add('active', job.operation === 'plan-search' ? 'planning' : 'reading', String(job.status ?? 'running'), 'models.active_jobs', wsSince(job));
+ // active_jobs rows carry only key, status, input_version, brief_sha256 (project_model.py:1149-1156); the operation is in the models.jobs row of the same key
+ const modelRows = new Map(wsRowsOf(rt.overview?.models?.jobs).filter(row => row && typeof row === 'object').map(row => [row.key, row]));
+ for (const job of wsRowsOf(rt.overview?.models?.active_jobs)) if (job && typeof job === 'object') { const operation = job.operation ?? modelRows.get(job.key)?.operation; add('active', operation === 'plan-search' ? 'planning' : 'reading', String(job.status ?? 'running'), 'models.active_jobs', wsSince(modelRows.get(job.key) ?? job)); }
  const next = s.progress?.next_action;
  if (next?.reason === 'active-action' || next?.reason === 'uncertain-action') add(next.reason === 'active-action' ? 'active' : 'uncertain', ['reading', 'planning'].includes(next.phase_id) ? next.phase_id : 'query', next.reason, 'progress.next_action.reason=' + next.reason);
  return found;
@@ -975,7 +994,7 @@ function wsCandidatePanel() {
  <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>${rt.libraryError?.reloaded ? `<p class="wiki-s1-muted" role="status">${v1t('候选列表依据的记录变了，已重新读取第一页。想看更多，请再点「读取更多候选」。')}</p>` : ''}
  <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
  ${library.next_offset !== null && library.next_offset !== undefined ? wsBtn(v1t('读取更多候选'), 'data-v7-workflow="library-next"', wsLock()) : ''}</section>
- <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
+ <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${typeof realHoldActive === 'function' && realHoldActive() ? `<p class="wiki-s1-muted" role="status" data-ws-hold-stale>${v1t('以下是暂停前的记录，作业结束后会重新读取。')}</p>` : ''}${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
 }
 // The evidence-review fold (DESIGN 8.9). Saving goes through the reading view's evidence offers.
 function wsEvidenceReview(claim, workId) {

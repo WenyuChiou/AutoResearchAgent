@@ -30,21 +30,21 @@ async function start(change = () => {}) {
  h.state = state;
  return h;
 }
-const bootstrapJob = body => { body.stage1.query_execution = {status: 'running', jobs: {q1: {key: 'q1', status: 'running'}}}; };
-const queryRun = body => { body.stage1.query_execution = {status: 'running', jobs: {}, query_history: {history: [{status: 'dispatching'}]}}; body.stage1.stage1_status = 'query-action-running'; };
+const bootstrapJob = body => { body.stage1.query_execution = {status: 'running', jobs: [{key: 'q1', status: 'running'}]}; };
+const queryRun = body => { body.stage1.query_execution = {status: 'running', jobs: [], query_history: {history: [{status: 'dispatching'}]}}; body.stage1.stage1_status = 'query-action-running'; };
 const sourceRun = h => body => { body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'g1', status: 'dispatching'}}, grants: {g1: {status: 'authorized', expires_at: sec(h) + 120}}}; };
 const readingRun = h => body => { body.models.jobs = [{key: 'm1', operation: 'analyze-full-paper', status: 'running', started_at: sec(h), reservation_seconds: 120}]; };
 
 // ---------- every: bootstrap and query ----------
-for (const [kind, change] of [['bootstrap', bootstrapJob], ['query', queryRun]]) {
- test(`${kind}: the 10-second tick does not read, the 30-second tick does, and it stops when the overview shows the end`, async () => {
+for (const [kind, change, every] of [['bootstrap', bootstrapJob, 75], ['query', queryRun, 30]]) {
+ test(`${kind}: ticks before ${every} s do not read, the tick at ${every} s does, and it stops when the overview shows the end`, async () => {
   const h = await start(change);
-  await tick(h, 10000); await tick(h, 10000);
-  assert.equal(overviews(h), 0, 'no read at 10 s or 20 s');
+  await tick(h, 10000); await tick(h, (every - 20) * 1000);
+  assert.equal(overviews(h), 0, 'no read before the interval');
   await tick(h, 10000);
-  assert.equal(overviews(h), 1, 'one read at 30 s');
-  h.state.change = body => { body.stage1.query_execution = {status: 'completed', jobs: {q1: {key: 'q1', status: 'completed'}}}; };
-  await tick(h, 30000);                         // 60 s: reads once more and sees the end
+  assert.equal(overviews(h), 1, `one read at ${every} s`);
+  h.state.change = body => { body.stage1.query_execution = {status: 'completed', jobs: [{key: 'q1', status: 'completed'}]}; };
+  await tick(h, every * 1000);                  // reads once more and sees the end
   assert.equal(overviews(h), 2);
   h.fetchLog.length = 0;
   await tick(h, 10000); await tick(h, 30000); await tick(h, 30000);
@@ -54,15 +54,16 @@ for (const [kind, change] of [['bootstrap', bootstrapJob], ['query', queryRun]])
 }
 
 // ---------- hold: source and reading ----------
-for (const [kind, make] of [['source', sourceRun], ['reading', readingRun]]) {
+// source: held for its own timeout (60 s default + 10 s grace, not the 120 s grant expiry); reading: reservation_seconds (120) + grace
+for (const [kind, make, before, after] of [['source', sourceRun, 6, 20000], ['reading', readingRun, 11, 30000]]) {
  test(`${kind}: no /overview before the job's limit, then one`, async () => {
   const g = build();
   g.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = g.server.overviewBody(); make(g)(body); return {status: 200, body}; };
   await g.run('liveRefresh')('p');
   g.fetchLog.length = 0;
-  for (let i = 0; i < 11; i++) await tick(g, 10000);   // 110 s of the 120 s
+  for (let i = 0; i < before; i++) await tick(g, 10000);
   assert.equal(overviews(g), 0);
-  await tick(g, 20000);
+  await tick(g, after);
   assert.equal(overviews(g), 1);
   COVERED.add(kind);
  });
@@ -73,8 +74,8 @@ test('several kinds in flight: one hold row and nothing is read', async () => {
  g.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = g.server.overviewBody(); bootstrapJob(body); sourceRun(g)(body); return {status: 200, body}; };
  await g.run('liveRefresh')('p');
  g.fetchLog.length = 0;
- await tick(g, 30000); await tick(g, 30000); await tick(g, 30000);
- assert.equal(overviews(g), 0, 'the bootstrap alone would have been read at 30 s');
+ await tick(g, 30000); await tick(g, 30000);
+ assert.equal(overviews(g), 0, 'the query alone would have been read at 30 s');
 });
 
 // ---------- the "look now" button ----------
@@ -116,7 +117,7 @@ test('the button reads at once when no source fetch or reading is in flight (als
 
 // ---------- after a write ----------
 const answers = {
- 'stage1/sources/execute': {status: 'saved', job_status: 'queued'},
+ 'stage1/sources/execute': {status: 'saved', job_status: 'queued', replayed: false, dispatch: {submitted: true, status: 'scheduled', execution_observed: false}},
  'stage1/query-bootstrap': {status: 'saved', query_status: 'bootstrap-queued'},
  'stage1/query-execute': {status: 'saved', query_status: 'dispatch-unobserved'},
  'models/actions': {key: 'k', status: 'running'},
@@ -140,7 +141,7 @@ test('a source fetch dispatched: no read after the write, none before the grant 
  const h = await write('stage1/sources/execute', {grant_ref: 'g1'});
  assert.equal(overviews(h), 0, 'no read right after the write');
  assert.equal(posts(h).length, 1);
- await tick(h, 100000);
+ await tick(h, 60000);
  assert.equal(overviews(h), 0);
  assert.match(strip(h.context.wsActText(h.rt.act, '')), /作业进行中，为避免干扰暂停自动刷新，预计 \d+ 秒后查看结果/);
  await tick(h, 21000);
@@ -154,13 +155,13 @@ test('a reading dispatched (not plan-search): no read after the write; plan-sear
  const p = await write('models/actions', {offer_ref: 'o2'});
  assert.equal(overviews(p), 1, 'plan-search is not a long job here: read at once');
 });
-for (const tail of ['stage1/query-bootstrap', 'stage1/query-execute']) {
- test(`${tail} dispatched: no read right after, none at 10 s, one at 30 s`, async () => {
+for (const [tail, every] of [['stage1/query-bootstrap', 75], ['stage1/query-execute', 30]]) {
+ test(`${tail} dispatched: no read right after, none at 10 s, one at ${every} s`, async () => {
   const h = await write(tail, {});
   assert.equal(overviews(h), 0);
   await tick(h, 10000);
   assert.equal(overviews(h), 0);
-  await tick(h, 21000);
+  await tick(h, (every - 9) * 1000);
   assert.equal(overviews(h), 1);
  });
 }

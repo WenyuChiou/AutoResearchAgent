@@ -3,14 +3,23 @@
 // Capabilities, limits and available action offers still come from the current project.
 const liveReal = () => rt.meta?.kind === 'V7RuntimeConfiguration' || rt.meta?.evidence === 'own-account-live';
 const savedRuntimeRender=render;
-render=function(app){const keep=realScrollKeep(app);savedRuntimeRender(app);if(liveReal()){liveRestorePanels(app);realRuntimeChrome(app);}realScrollBack(app,keep);};
+render=function(app){const keep=realScrollKeep(app);savedRuntimeRender(app);if(liveReal()){liveRestorePanels(app);realRuntimeChrome(app);if(typeof realHoldMount==='function')realHoldMount(app);realGrayWrites(app);}realScrollBack(app,keep);};
 // A repaint replaces the page's DOM, which resets the scroll of the page and of the tables. The positions go back after it.
 const REAL_SCROLL_BOXES='.ws-scroll,.live-table-scroll,.wiki-s1-list';
-function realScrollKeep(app){try{return{y:window.scrollY||0,boxes:Array.from(app.el.querySelectorAll(REAL_SCROLL_BOXES)||[],box=>box.scrollTop||0)};}catch(_){return null;}}
+// Boxes are matched by what they are, not by position: the heading of their card and their class, with a count for twins.
+function realScrollKeys(app){
+ const seen=new Map();
+ return Array.from(app.el.querySelectorAll(REAL_SCROLL_BOXES)||[],box=>{
+  const head=box.closest?.('section,article,details')?.querySelector?.('h2,h3,summary')?.textContent||'';
+  const base=(box.dataset?.scrollKey||'')+'|'+String(box.className)+'|'+head.trim().slice(0,60),n=(seen.get(base)||0)+1;seen.set(base,n);
+  return {box,key:base+'#'+n};
+ });
+}
+function realScrollKeep(app){try{return{y:window.scrollY||0,boxes:Object.fromEntries(realScrollKeys(app).map(({box,key})=>[key,box.scrollTop||0]))};}catch(_){return null;}}
 function realScrollBack(app,keep){
  if(!keep)return;
  try{
-  Array.from(app.el.querySelectorAll(REAL_SCROLL_BOXES)||[]).forEach((box,i)=>{if(keep.boxes[i]>0&&box.scrollTop!==keep.boxes[i])box.scrollTop=keep.boxes[i];});
+  for(const {box,key} of realScrollKeys(app))if(keep.boxes[key]>0&&box.scrollTop!==keep.boxes[key])box.scrollTop=keep.boxes[key];
   if(keep.y>0&&window.scrollY!==keep.y&&typeof window.scrollTo==='function')window.scrollTo(0,keep.y);
  }catch(_){}
 }
@@ -49,7 +58,7 @@ function realRestate(ref=rt.ref){
   const overview=await liveRequest(projectPath(ref,'overview'));
   if(ref!==rt.ref)return false;
   if(overview.project.project_ref!==ref)throw new Error('project-binding-mismatch');
-  rt.overview=overview;realSyncBasis();return true;
+  rt.overview=overview;realSyncBasis();realHoldSync();return true;
  })().finally(()=>{realRestating=null;});
 }
 // A read built from the current state: on a stale-state 409, re-read the state once and run it once more. Writes never come here.
@@ -71,13 +80,20 @@ async function realLoadLibrary(ref){
  });
 }
 liveRefresh=async function(...args){
- await savedRefresh(...args);
- try{await realRefreshDetails();}finally{realWaitAfterRefresh();}
+ const before=rt.overview;
+ // A refresh that was let through reads its whole set (overview, history, models, candidates...): the hold that its own overview may set up
+ // must not cut that set in half. A refresh that was refused at the gate opens nothing.
+ const open=!realGateBlocked();
+ if(open)realReadDepth++;
+ try{
+  await savedRefresh(...args);
+  try{await realRefreshDetails(rt.overview!==before);}finally{realWaitAfterRefresh();}
+ }finally{if(open)realReadDepth--;}
 };
-async function realRefreshDetails(){
+async function realRefreshDetails(fresh=true){ // fresh: this refresh really replaced the overview (a refused or failed read leaves the old one, which settles nothing)
  if(!liveReal())return;
  const ref=rt.ref,epoch=rt.epoch,p=rt.overview?.project,s=rt.overview?.stage1;
- realSyncBasis();
+ realSyncBasis();if(fresh&&p&&p.project_ref===ref)realHoldSync();
  if(!rt.realPhasePinned&&s?.progress?.next_action?.phase_id){rt.phase=s.progress.next_action.phase_id;livePaint();}
  // the candidate pages the researcher had opened are read again (a refresh used to cut the list back to its first page)
  const keepRows=rt.library?.rows?.length||rt.libraryKeepRows||0;rt.libraryKeepRows=keepRows;
@@ -153,7 +169,7 @@ livePost = async function(tail,body,ref=rt.ref){
   }
   const id=realActHintTake()||realActId(typeof v1Trigger==='function'?v1Trigger()?.control:null)||'tail='+tail;
   // livePost returns without a word while the page is busy or reading; the click must still be answered on the page.
-  if(rt.busy||rt.loading||rt.pending||rt.controlHeld){realActNotSent(id,tail,'locked');return;}
+  if(rt.busy||rt.loading||rt.pending||rt.controlHeld||realHoldActive()){realActNotSent(id,tail,'locked');return;}
   const act=realActBegin(id,tail,body),seq=realPostSeq,before=realSig();
   await savedPost(tail,body,ref);
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
@@ -162,7 +178,7 @@ livePost = async function(tail,body,ref=rt.ref){
   // a restored owner needs no second tick: the confirmation belongs to this one restore
   if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
   realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),...(!rt.pending&&realOutcome(post.value)==='unsent'?{code:String(post.value.error?.code??post.value.error??'')}:{}),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
-  if(post.ok&&!rt.pending&&rt.act===act&&(act.outcome==='dispatched'||act.outcome==='queued'||(realWaitingRows().length>0&&realSig()!==before)))realWaitStart(act,before);
+  if(post.ok&&!rt.pending&&rt.act===act&&act.outcome!=='unsent'&&(act.outcome==='dispatched'||act.outcome==='queued'||(realWaitingRows().length>0&&realSig()!==before)))realWaitStart(act,before);
   livePaint();
 };
 liveHeader = app => {
@@ -394,107 +410,161 @@ function realOutcome(value){
  return names.some(x=>REAL_CONFIRMED.has(x))?'confirmed':'accepted';
 }
 // ---- Long jobs and the backend lock. GET /overview (project_host.py overview) holds the project store lock, projects._lock, for the whole
-// read (10-45 s on the real data). Every other project GET takes the same lock: history (project_intake.py:852), models/actions and
-// models read (project_model.py), stage1/stage2/contract views (project_host.py:505, 608, 920), the project list and read
-// (project_intake.py:159, 807), the source and query reads (project_stage1_source_service.py:1130, project_stage1_queries.py:191),
-// and the progression read (wiki_project_progression.py:173 intake.read, wiki_project_progression_http.py:22). No read avoids it.
+// read (10-45 s on the real data). The lock belongs to the whole Host process, not to one project. Every other project GET takes the same
+// lock: history (project_intake.py:852), models/actions and models read (project_model.py:1128), stage1/stage2/contract views
+// (project_host.py:505, 608, 920), harness-record (project_harness_record.py:433/444, through stage1_view), the project list and read
+// (project_intake.py:159, 807), the source and query reads (project_stage1_source_service.py:1130, project_stage1_queries.py:191), the
+// progression read (wiki_project_progression.py:173) and chat state (harness_chat_tools context -> projects.read). No read avoids it.
 // What the page does about it is this table, and only this table: when the backend lock is fixed, change the rows.
 //   mode "every": the timer reads /overview at most once per `seconds`, and stops when the overview shows no such job any more.
-//   mode "hold":  nothing is read until the job's own limit (the service's grant expires_at / model started_at + reservation_seconds;
-//                 none given: REAL_LONG_FALLBACK_S, and the page says it is an estimate), then once, then at most once a minute.
+//   mode "hold":  no project GET is sent from this page until the job's own limit (see realHoldLimit), unless the researcher confirms
+//                 in the page's confirm box; at the limit one read, then at most one a minute while the overview still shows the job.
 // Several kinds in flight: the strictest row wins (one hold row and nothing is read). The same table decides whether a write that has
-// just started such a job is followed by a read (it is not: realLongDispatch). Ordinary writes (scope, screening) read at once.
+// just started such a job is followed by a read (it is not: realLongDispatch). Ordinary writes (scope, screening) read at once, and
+// are greyed out while a hold row is in flight (realGrayWrites, wsLock).
 const REAL_LONG_POLICY={
- // Prepare-query-run. #584 (mainline) counts a bootstrap worker's waits for the intake lock separately, capped at 30 s
- // (project_stage1_queries.py BOOTSTRAP_LOCK_WAIT_CAP_SECONDS); measured on the real run: about 2 minutes to finish. Includes its dispatch-unobserved.
- bootstrap:{mode:'every',seconds:30},
+ // Prepare-query-run. #584 (mainline) counts a bootstrap worker's waits for the intake lock separately, capped at 30 s per job
+ // (project_stage1_queries.py BOOTSTRAP_LOCK_WAIT_CAP_SECONDS); the worker takes the lock at least three times (:773, :808, :874). A read every
+ // 30 s that meets two long overview reads (up to 45 s each) uses the whole 30 s allowance, so 75 s (between 60 and 90). Real run: about 2 minutes.
+ bootstrap:{mode:'every',seconds:75},
  // Executing the planned query. Real run: about 3 minutes per query until the observation is saved; page reads during that time caused no failure.
  query:{mode:'every',seconds:30},
- // Source fetch. The job's guard waits only 2 s for the lock; losing the race poisons source fetching for the whole Host (the backend fix is not merged).
+ // Source fetch. The job's guard waits only 2 s for the lock (portable_source_worker_profile.py guard_timeout_seconds=2); losing the race
+ // poisons source fetching for the whole Host (the backend fix is not merged).
  source:{mode:'hold'},
  // Codex reading (analyze-full-paper and other model runs, not plan-search): same lock, same guard exposure as the source fetch; hold.
  reading:{mode:'hold'}
 };
 const REAL_LONG_ACTIVE=['reserved','intent-recorded','queued','dispatching','running','acquiring','parsing','submitted','in_progress'];
-const REAL_LONG_FALLBACK_S=300,REAL_LONG_RECHECK_S=60;
-let realLongPause=null,realLongLocal=null,realLastOverviewAt=0,realReadDue=false;
+// Limits of a hold job. Source: the job's own timeout, min(offer limits.timeout_seconds, grant expires_at - now) (project_stage1_source_service.py:656);
+// the offer's value is read from the page's source offer when it has one, else the profile default 60 s (portable_source_worker_profile.py:24; the
+// profile allows 1..300 at :53, and the service does not show the value in use, so it is marked as an estimate). Reading: started_at +
+// reservation_seconds of the job (project_model.py _public_job). The service shows neither the source job's start nor its deadline_at, so a
+// source job first seen in an overview is held for the full timeout from that moment. HOLD_GRACE_S covers clock and scheduling slack.
+const REAL_SOURCE_TIMEOUT_S=60,REAL_HOLD_GRACE_S=10,REAL_HOLD_FALLBACK_S=300,REAL_HOLD_RECHECK_S=60;
+let realLastOverviewAt=0,realReadDue=false,realReadWindowUntil=0,realConfirmUntil=0,realLongLocal=null,realDispatchedHere=false;
+const realHolds=new Map(); // key -> {ref, kind, until (ms), estimated, origin: 'dispatch'|'overview', afterRead}
+function realHoldsSave(){try{sessionStorage.setItem('v1-long-holds',JSON.stringify([...realHolds]));}catch(_){}}
+function realHoldsLoad(){try{for(const [key,hold] of JSON.parse(sessionStorage.getItem('v1-long-holds')||'[]'))if(hold&&Number.isFinite(hold.until)&&hold.until>Date.now())realHolds.set(key,{...hold,restored:true});}catch(_){}}
+realHoldsLoad();
 function realUnixSeconds(value){return typeof value==='number'&&Number.isFinite(value)?value:typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value)/1000:null;}
-// The long jobs the overview shows: [{kind, key, limit (unix s | null)}]
+function realSourceTimeout(){const t=rt.sourceOffer?.document?.limits?.timeout_seconds;return Number.isFinite(t)&&t>0?{seconds:t,estimated:false}:{seconds:REAL_SOURCE_TIMEOUT_S,estimated:true};}
+// The long jobs the overview shows: [{kind, key, until (ms | null: first seen now), estimated}]
 function realLongJobs(){
- const s=rt.overview?.stage1,m=rt.overview?.models,out=[],seen=new Set();
- for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status))out.push({kind:'source',key:'source:'+j.key,limit:realUnixSeconds(s.source_execution.grants?.[j.grant_ref]?.expires_at)});
- for(const j of [...Object.values(m?.jobs||{}),...(m?.active_jobs||[])])if(j&&j.operation!=='plan-search'&&REAL_LONG_ACTIVE.includes(j.status)&&!seen.has(j.key)){seen.add(j.key);const start=realUnixSeconds(j.started_at);out.push({kind:'reading',key:'model:'+j.key,limit:start!==null&&Number.isFinite(j.reservation_seconds)?start+j.reservation_seconds:null});}
+ const s=rt.overview?.stage1,m=rt.overview?.models,out=[],now=Date.now();
+ for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status)){
+  const t=realSourceTimeout(),grant=realUnixSeconds(s.source_execution.grants?.[j.grant_ref]?.expires_at),own=now+(t.seconds+REAL_HOLD_GRACE_S)*1000;
+  out.push({kind:'source',key:'source:'+j.key,until:grant!==null&&grant*1000<own?Math.max(now,grant*1000):own,estimated:t.estimated});
+ }
+ // models.jobs (a list) carries operation, started_at and reservation_seconds; active_jobs carries only key, status, input_version, brief_sha256
+ // (project_model.py:1149-1156). The operation of an active job is therefore read from its models.jobs row, and a job without such a row is not guessed.
+ const rows=new Map((Array.isArray(m?.jobs)?m.jobs:Object.values(m?.jobs||{})).filter(Boolean).map(j=>[j.key,j]));
+ const active=new Set([...rows.values()].filter(j=>REAL_LONG_ACTIVE.includes(j.status)).map(j=>j.key).concat((m?.active_jobs||[]).map(j=>j.key)));
+ for(const key of active){
+  const j=rows.get(key);
+  if(!j||j.operation==='plan-search'||!REAL_LONG_ACTIVE.includes(j.status))continue;
+  const start=realUnixSeconds(j.started_at);
+  out.push({kind:'reading',key:'model:'+key,until:start!==null&&Number.isFinite(j.reservation_seconds)?(start+j.reservation_seconds+REAL_HOLD_GRACE_S)*1000:null,estimated:false});
+ }
  const q=s?.query_execution;
  if(q){
   const jobs=Object.values(q.jobs||{}).filter(j=>REAL_LONG_ACTIVE.includes(j.status));
   const last=(q.query_history?.history||[]).at(-1);
-  if(jobs.length)out.push({kind:'bootstrap',key:'bootstrap:'+jobs.map(j=>j.key).join(','),limit:realUnixSeconds(q.expires_at_unix)});
-  else if(REAL_LONG_ACTIVE.includes(q.status)||q.status==='dispatch-unobserved'||last?.status==='dispatching'||String(s.stage1_status??'').startsWith('query-action-'))out.push({kind:'query',key:'query',limit:realUnixSeconds(q.expires_at_unix)});
+  if(jobs.length)out.push({kind:'bootstrap',key:'bootstrap:'+jobs.map(j=>j.key).join(','),until:null,estimated:false});
+  else if(REAL_LONG_ACTIVE.includes(q.status)||q.status==='dispatch-unobserved'||last?.status==='dispatching'||String(s.stage1_status??'').startsWith('query-action-'))out.push({kind:'query',key:'query',until:null,estimated:false});
  }
  return out;
 }
 const realIsHold=kind=>REAL_LONG_POLICY[kind]?.mode==='hold';
-// A source fetch or reading is in flight (shown by the overview, or just dispatched by this page): reading now can break it.
-function realHoldInFlight(){
- if(realLongLocal&&realIsHold(realLongLocal.kind)&&realLongLocal.ref===rt.ref&&Date.now()<realLongLocal.until)return true;
- return realLongJobs().some(j=>realIsHold(j.kind));
+// Hold entries are kept for the whole Host (not per project) and in sessionStorage (they survive F5). After an overview has been read, the
+// overview is the truth for its project: entries of that project that it does not show are dropped (a finished job, or a dispatch it now shows).
+function realHoldSync(){
+ const ref=rt.ref,now=Date.now(),jobs=realLongJobs().filter(j=>realIsHold(j.kind)),keys=new Set(jobs.map(j=>j.key));
+ for(const [key,hold] of realHolds)if(hold.ref===ref&&!keys.has(key))realHolds.delete(key);
+ for(const job of jobs){
+  const old=realHolds.get(job.key);
+  if(old){if(old.until<=now){old.until=now+REAL_HOLD_RECHECK_S*1000;old.estimated=false;}continue;}
+  const until=job.until!==null?Math.max(job.until,now):now+REAL_HOLD_FALLBACK_S*1000;
+  realHolds.set(job.key,{ref,kind:job.kind,until,estimated:job.until===null||job.estimated,origin:'overview',afterRead:!realDispatchedHere});
+ }
+ realHoldsSave();
+}
+const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.until>now);
+function realHoldInFlight(){return realHoldActive();}
+// The sentence shown while a hold is on: seconds left are worked out when it is drawn.
+function realLongPauseNote(){
+ const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.until>now);
+ if(!live.length)return null;
+ const until=Math.max(...live.map(hold=>hold.until));
+ return {until,seconds:Math.max(0,Math.ceil((until-now)/1000)),estimated:live.some(hold=>hold.estimated),afterRead:live.some(hold=>hold.afterRead)};
 }
 // true: do not read /overview on this tick
 function realRefreshPaused(){
  const now=Date.now();
+ if(realHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
+ if(realHolds.size){
+  for(const [key,hold] of realHolds)if(hold.ref!==rt.ref)realHolds.delete(key); // an overview of this project cannot settle another project's entry
+  if(realHolds.size){realReadWindowUntil=now+30000;realReadDue=true;return false;} // the limit has passed: one read; realHoldSync re-arms or drops
+  realHoldsSave();
+ }
  if(realLongLocal){
   if(realLongLocal.ref===rt.ref&&now<realLongLocal.until)return true;
-  realLongLocal=null;realLongPause=null;realReadDue=true;return false; // the limit has passed: this tick reads once, then the overview decides
+  realLongLocal=null;realReadDue=true;return false;
  }
  const jobs=realLongJobs();
- if(!jobs.length){realLongPause=null;return false;}
- const hold=jobs.filter(j=>realIsHold(j.kind));
- if(!hold.length){
-  realLongPause=null;
-  return now-realLastOverviewAt<Math.min(...jobs.map(j=>REAL_LONG_POLICY[j.kind].seconds))*1000;
- }
- const key=hold.map(j=>j.key).join('|'),limits=hold.map(j=>j.limit);
- if(!realLongPause||realLongPause.key!==key){
-  const limit=limits.some(x=>x===null)?null:Math.max(...limits)*1000;
-  realLongPause={key,estimated:limit===null,until:limit===null?now+REAL_LONG_FALLBACK_S*1000:Math.min(limit,now+86400000)};
-  realLongPause.seconds=Math.max(0,Math.ceil((realLongPause.until-now)/1000));
-  livePaint();
- }
- if(now<realLongPause.until)return true;
- // the limit has passed: read now, and after that at most once a minute
- realLongPause.until=now+REAL_LONG_RECHECK_S*1000;realLongPause.estimated=false;
- return false;
+ if(!jobs.length)return false;
+ return now-realLastOverviewAt<Math.min(...jobs.map(j=>REAL_LONG_POLICY[j.kind].seconds))*1000;
 }
-function realLongPauseNote(){return realLongPause&&Date.now()<realLongPause.until?{seconds:realLongPause.seconds,estimated:realLongPause.estimated}:null;}
 // "every" jobs in flight (the in-flight card says the page reads every N seconds)
 function realEverySeconds(){const rows=realLongJobs().filter(j=>!realIsHold(j.kind));return rows.length?Math.min(...rows.map(j=>REAL_LONG_POLICY[j.kind].seconds)):0;}
-// A write that has just started a long job. The overview the page holds does not show the job yet, and reading it now is what must not happen:
-// the job is noted here from the write's answer plus the overview the page already has. Hold rows: limit = the grant's expires_at (source fetch),
-// the offer's max_seconds (model run), none or past: the estimate. Every rows: the row's interval. Outcomes that count: dispatched, queued, and
-// accepted (a bootstrap or a model run answers bootstrap-queued / running, which realOutcome calls accepted).
+// ---- The one gate. Every project GET of this page ends in fetch(): liveRequest, wsProgLoad, harness-record, chat state, the grant and
+// progression reads, the paper and candidate reads. While a hold row is on, such a request is not sent (the call fails with
+// read-held-by-long-job and the page offers the confirm box), unless the researcher confirmed (realConfirmUntil) or the policy has just
+// opened a read (realReadWindowUntil). test_wiki_v1_read_gate.cjs lists every request site found in the code and checks it against this.
+const REAL_LOCKED_READ=/^\/api\/projects(?:[\/?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)/;
+let realReadDepth=0;
+function realGateBlocked(now=Date.now()){return realReadDepth===0&&realHoldActive(now)&&now>=realReadWindowUntil&&now>=realConfirmUntil;}
+const realNativeFetch=typeof fetch==='function'?fetch:null;
+if(realNativeFetch)fetch=function(url,init){
+ const method=String((init&&init.method)||'GET').toUpperCase();
+ if(method==='GET'&&REAL_LOCKED_READ.test(String(url))&&realGateBlocked()){
+  const error=new Error('read-held-by-long-job');error.v1Held=true;
+  queueMicrotask(()=>{if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}});
+  return Promise.reject(error);
+ }
+ return realNativeFetch.apply(this,arguments);
+};
+// A write that has just started a long job. Only an answer that says the job really started counts (realDispatchStarted); the job is noted
+// from the answer plus the overview the page already has, because reading now is what must not happen. Hold rows: until the job's limit.
+// Every rows: the row's interval.
+function realDispatchStarted(tail,answer){
+ if(!answer||typeof answer!=='object'||answer.replayed===true||realOutcome(answer)==='unsent')return false;
+ if(tail==='stage1/sources/execute')return answer.status==='saved'&&answer.job_status==='queued'&&answer.dispatch?.submitted===true; // project_stage1_source_http.py:63-77
+ if(tail==='models/actions')return ['running','intent-recorded','queued'].includes(answer.status);
+ if(tail==='stage1/query-bootstrap')return answer.status==='saved'&&answer.query_status==='bootstrap-queued';
+ if(tail==='stage1/query-execute')return answer.status==='saved'&&['dispatch-unobserved','queued'].includes(answer.query_status);
+ return false;
+}
 function realLongDispatch(tail,body,answer){
- if(!liveReal()||!answer||typeof answer!=='object')return false;
- const s=rt.overview?.stage1,now=Date.now();let kind,limit=null;
- if(tail==='stage1/sources/execute'){kind='source';limit=realUnixSeconds(s?.source_execution?.grants?.[body?.grant_ref]?.expires_at);}
+ if(!liveReal()||!realDispatchStarted(tail,answer))return false;
+ const now=Date.now();let kind,until=null,estimated=false;
+ if(tail==='stage1/sources/execute'){const t=realSourceTimeout();kind='source';until=now+(t.seconds+REAL_HOLD_GRACE_S)*1000;estimated=t.estimated;const grant=realUnixSeconds(rt.overview?.stage1?.source_execution?.grants?.[body?.grant_ref]?.expires_at);if(grant!==null&&grant*1000>now)until=Math.min(until,grant*1000);}
  else if(tail==='models/actions'){
   const o=realModelOffers().find(x=>x.offer_ref===body?.offer_ref);
   if(!o||o.operation==='plan-search')return false;
-  kind='reading';limit=Number.isFinite(o.max_seconds)&&o.max_seconds>0?now/1000+o.max_seconds:null;
+  kind='reading';
+  if(Number.isFinite(o.max_seconds)&&o.max_seconds>0)until=now+(o.max_seconds+REAL_HOLD_GRACE_S)*1000;else{until=now+REAL_HOLD_FALLBACK_S*1000;estimated=true;}
  }
  else if(tail==='stage1/query-bootstrap')kind='bootstrap';
- else if(tail==='stage1/query-execute')kind='query';
- else return false;
- if(!['dispatched','queued','accepted'].includes(realOutcome(answer)))return false;
- if(realIsHold(kind)){
-  const known=limit!==null&&limit*1000>now,until=known?Math.min(limit*1000,now+86400000):now+REAL_LONG_FALLBACK_S*1000;
-  realLongLocal={ref:rt.ref,kind,until};
-  realLongPause={key:'local:'+tail+':'+now,estimated:!known,until,seconds:Math.max(0,Math.ceil((until-now)/1000))};
- }else{realLongLocal={ref:rt.ref,kind,until:now+REAL_LONG_POLICY[kind].seconds*1000};}
+ else kind='query';
+ realDispatchedHere=true;
+ if(realIsHold(kind)){realHolds.set('local:'+tail+':'+now,{ref:rt.ref,kind,until,estimated,origin:'dispatch',afterRead:false});realHoldsSave();}
+ else realLongLocal={ref:rt.ref,kind,until:now+REAL_LONG_POLICY[kind].seconds*1000};
  return true;
 }
-// The manual "look now" button. While a source fetch or reading is in flight it asks first (the page's own confirm, rt.refreshConfirm).
+// The manual "look now" button (and every "read again" button): while a hold is on it asks first, in the page's own confirm (rt.refreshConfirm).
 function realRefreshByHand(){
- if(realHoldInFlight()){rt.refreshConfirm=true;livePaint();return;}
+ if(realHoldActive()){rt.refreshConfirm=true;livePaint();return;}
  return liveRefresh(rt.ref,{list:true});
 }
 document.addEventListener('click',async e=>{
@@ -503,8 +573,20 @@ document.addEventListener('click',async e=>{
  e.preventDefault();e.stopImmediatePropagation();
  const yes=choice.dataset.wsRefreshConfirm==='yes';
  rt.refreshConfirm=false;
- if(yes)await liveRefresh(rt.ref,{list:true});else livePaint();
+ if(!yes){livePaint();return;}
+ realConfirmUntil=Date.now()+120000; // the researcher confirmed: the reads that follow (this refresh and the ones it starts) may go out
+ try{await liveRefresh(rt.ref,{list:true});}finally{realConfirmUntil=0;}
 });
+// Write controls are greyed out while a hold is on, with the reason beside them (the same reason wsLock gives the ws buttons).
+function realGrayWrites(app){
+ if(!realHoldActive()||typeof app?.el?.querySelectorAll!=='function')return;
+ for(const button of app.el.querySelectorAll('[data-v1-write]')){
+  button.disabled=true;
+  if(button.dataset)button.dataset.wsHeld='1';
+ }
+}
+// The seconds count down on the page without any request.
+if(typeof setInterval==='function')setInterval(()=>{try{for(const span of apps[0].el.querySelectorAll('[data-ws-hold-until]'))span.textContent=String(Math.max(0,Math.ceil((Number(span.dataset.wsHoldUntil)-Date.now())/1000)));}catch(_){}},1000);
 // ---- Waiting for the result of a write. A write that the service only dispatched or queued (realOutcome) is read again, on the
 // timer, until the overview shows an end or REAL_WAIT_LIMIT_MS has passed; the page says it is waiting, then says it gave up.
 // "End" = nothing is in flight any more and the overview either was seen busy meanwhile or differs from the one read before the write
@@ -520,7 +602,7 @@ function realSig(){
 }
 function realWaitingRows(){return typeof wsInflightRows==='function'?wsInflightRows().filter(row=>row.kind==='active'||row.status==='dispatch-unobserved'):[];}
 function realWaitStart(act,before){
- realWait={act,ref:rt.ref,before,t0:Date.now(),seenBusy:false};
+ realWait={act,ref:rt.ref,before,t0:Date.now(),last:Date.now(),seenBusy:false};
  act.waiting=true;act.waitTimedOut=false;act.reads=1;
  realWaitCheck();
 }
@@ -530,10 +612,13 @@ function realWaitCheck(){
  if(!w)return false;
  const end=fields=>{Object.assign(w.act,fields,{waiting:false});realWait=null;livePaint();return false;};
  if(w.ref!==rt.ref||rt.act!==w.act)return end({});
+ const now=Date.now();
+ if(realHoldActive(now))w.t0+=now-w.last; // the time a hold keeps the page from reading is not waiting time
+ w.last=now;
  const busy=realWaitingRows().length>0;
  if(busy)w.seenBusy=true;
  if(!busy&&(w.seenBusy||realSig()!==w.before))return end({});
- if(Date.now()-w.t0>REAL_WAIT_LIMIT_MS)return end({waitTimedOut:true,waitMinutes:Math.round(REAL_WAIT_LIMIT_MS/60000)});
+ if(Date.now()-w.t0>REAL_WAIT_LIMIT_MS)return end({waitTimedOut:true,waitMinutes:Math.max(1,Math.round((now-w.t0)/60000))});
  return true;
 }
 function realWaitAfterRefresh(){if(realWait){realWait.act.reads=(realWait.act.reads||1)+1;realWaitCheck();}}
