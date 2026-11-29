@@ -39,9 +39,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -O
 
 打开后在首页“新研究主题”里输入标题，点“创建项目”即可开始。
 
+## 真实运行（会联网、会调用模型、会花额度）
+
+`Start-Wiki.ps1 -Real` 把真实运行需要的东西一次传给 `run_v9.py`。下面每一项都要显式给出，缺任何一项就报错退出、什么都不启动，没有默认值：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Real `
+  -DataDir D:\ara-real `
+  -QueryRuntime <检索运行时配置文件> -QueryRuntimeSha256 <它的 sha256> `
+  -Codex <codex 可执行文件路径> -CodexHome <专用 CODEX_HOME 目录> `
+  -RunLimits <运行上限 json 文件> -Model <模型名>
+```
+
+默认只注册检索运行时、公开来源和模型，页面里逐步授权。想让页面能创建整轮运行许可，再单独加 `-EnableRunGrant`（默认关）；加了以后，启动前的确认里会单独列一行“页面将可以创建整轮运行许可”，因为许可里可以放权（例如自动采纳阅读结果）。
+
+- `-QueryRuntime` 就是后端的 `--stage1-query-runtime` 配置文件（别名 `-ConfigFile`、`-ConfigSha256`）。脚本只算它的 sha256 和你给的值比对，不一致就拒绝。
+- `-CodexHome` 里要已有 `config.toml`；`-MaterialsRoot` 可选，默认 `<数据目录>\materials`，必须已存在，脚本不替你建。
+- 脚本只传路径，不读、不写、不打印这些文件的内容（唯一例外是上面的 sha256，以及从运行上限文件读出 5 个数字显示在确认里）。凭据留在你自己的 `CODEX_HOME`，脚本里没有。
+- 启动前会打印“会联网、会调用模型、各项额度上限”，要求输入确认词 `START-REAL`；非交互时用 `-ConfirmReal START-REAL`。输错或不输，什么都不启动。想先看将要执行的命令行：加 `-PrintCommand`（只打印，不启动、不建任何东西）。
+- 这些参数只是注册，不是授权：每一步仍要在页面里授权。
+- `-Real` 不复用已在运行的 Wiki（它的额度和模型可能和这次确认的不一样）：发现数据目录里已有实例在运行就直接退出，先用 `-Stop` 停掉再启动。
+- **要用整轮运行许可，`-Real` 还不够。** 许可只有在 Wiki 用 `run_v9_progression.py` 加同意书启动时才会真的往下跑（`--stage-progression-consent <同意书路径> --stage-progression-consent-sha256 <它的 sha256>`）。同意书绑定具体课题和版本，所以顺序是：先建课题并确认范围，再写同意书，最后用 `run_v9_progression.py` 重启。这几步目前要手工做，脚本不替你写同意书，也不自动换入口。
+
 ## 现在的限制
 
-- 一键脚本只有零额度模式，`-Real` 会直接报错。要真实运行 Stage 1，直接给 `harness-ui/run_v9.py` 加参数（`python harness-ui/run_v9.py --help` 有完整说明）：查询运行时和材料根、公开来源、内容模型加 Codex。这些参数只是注册，不是授权，每一步仍要在页面里授权；开启后自动检索会花额度。要让整轮自动推进，再加 `--enable-stage1-run`（需要内容模型和公开来源），然后在 Stage 1 页的「运行许可与授权理由」里写下你的理由并确认，创建运行许可；命令行的 `--stage1-run-request` 不再支持，启动时会被拒绝。
+- 一键脚本默认是零额度模式；要真实运行用 `-Real`，见上一节“真实运行”（含整轮运行许可需要的额外步骤）。命令行的 `--stage1-run-request` 不再支持，启动时会被拒绝。
 - 零额度下可以新建课题、写范围、导入已有检索规划，但**拿不到文献**：没有检索，账本里就没有来源，「导入已保存的来源包」的入口还没有。
 - Stage 2、Stage 3 需要的运行配置，这个脚本没有传，默认不启用。
 - 唯一入口是 `run_v9.py`（`Start-Wiki.ps1` 是它的零额度一键启动）。旧启动器 `run-project-workspace.py` 只为兼容保留，不再推荐，不支持的参数 `run_v9.py` 会在启动时拒绝并说明。
