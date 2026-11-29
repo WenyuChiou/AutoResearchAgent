@@ -28,6 +28,7 @@ from research_workspace_native.project_stage1_source_service import (
 from research_workspace_native.source_guard_wait import guard_waited
 from research_workspace_native.source_worker_runner import ContainedSourceJobRunner
 from stage1_deliverable.common import canonical, sha
+from stage1_retrieval import verification_clock
 
 
 def make_runner(guard_timeout=0.3):
@@ -394,6 +395,109 @@ class PoisonRaceAndKindTests(unittest.TestCase):
             self.assertIn(code, KNOWN_UNSENT_CODES)
         self.assertIn("source-grant-expired", KNOWN_UNSENT_CODES)  # unchanged
         self.assertNotIn("source-worker-guard-deadline", KNOWN_UNSENT_CODES)
+
+
+class GuardVerificationMeterTests(unittest.TestCase):
+    """The check's local integrity passes (ledger replay, runtime hash) are not the 2 s.
+
+    Offline timings on p20's saved ledger (8.05 MiB, 71 files) with the code of
+    the failing Host: ledger replay 2.24-2.43 s, runtime identity 2.15 s, both
+    together 4.39-4.44 s -- more than the 2 s guard, every time.
+    """
+
+    def setUp(self):
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", identity
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_slow_local_verification_in_the_check_does_not_trip_the_guard(self):
+        runner = make_runner(guard_timeout=0.3)
+
+        def owner_check():
+            with verification_clock.local_verification(71):
+                time.sleep(0.9)  # a replay that takes longer than the guard's own 2 s
+
+        started = time.monotonic()
+        runner._guard(owner_check, time.monotonic() + 30)
+        self.assertGreaterEqual(time.monotonic() - started, 0.8)
+        self.assertFalse(runner._poisoned)
+
+    def test_a_stall_outside_any_verification_span_still_times_out(self):
+        runner = make_runner(guard_timeout=0.3)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def owner_check():
+            with verification_clock.local_verification(71):
+                time.sleep(0.05)  # a short, honest pass first
+            release.wait(5)  # then it hangs on something that is not verification
+
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            runner._guard(owner_check, time.monotonic() + 30)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertTrue(runner._poisoned)
+
+    def test_the_verification_credit_is_capped_by_the_meters_allowance(self):
+        runner = make_runner(guard_timeout=0.2)
+
+        def owner_check():
+            with verification_clock.local_verification(1):
+                time.sleep(3)
+
+        with mock.patch.multiple(
+            verification_clock,
+            BASE_SECONDS=0.3,
+            PASS_SECONDS=0.0,
+            PER_FILE_SECONDS=0.0,
+        ):
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                runner._guard(owner_check, time.monotonic() + 30)
+            spent = time.monotonic() - started
+        self.assertLess(spent, 1.5)
+        self.assertTrue(runner._poisoned)
+
+    def test_the_verification_credit_never_passes_the_jobs_own_cutoff(self):
+        runner = make_runner(guard_timeout=0.2)
+
+        def owner_check():
+            with verification_clock.local_verification(71):
+                time.sleep(3)
+
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            runner._guard(owner_check, time.monotonic() + 0.4)
+        self.assertLess(time.monotonic() - started, 1.2)
+
+    def test_the_guard_never_reuses_a_replay_between_calls(self):
+        runner = make_runner(guard_timeout=1)
+        seen = []
+
+        def owner_check():
+            store = verification_clock.scope_store("guard-replay")
+            self.assertIsNotNone(store, "the check must run under an active meter")
+            seen.append(dict(store))
+            store["marker"] = True
+
+        runner._guard(owner_check, time.monotonic() + 30)
+        runner._guard(owner_check, time.monotonic() + 30)
+        self.assertEqual(seen, [{}, {}])
+
+    def test_the_meter_never_raises_a_new_error_into_the_guard(self):
+        runner = make_runner(guard_timeout=1)
+
+        def owner_check():
+            # More passes than the meter's pass bound: a measuring-only meter
+            # must not turn that into a new failure of the owner check.
+            for _ in range(verification_clock.MAX_PASSES + 3):
+                with verification_clock.local_verification(1):
+                    pass
+
+        runner._guard(owner_check, time.monotonic() + 30)
+        self.assertFalse(runner._poisoned)
 
 
 class PublicCodeTests(unittest.TestCase):

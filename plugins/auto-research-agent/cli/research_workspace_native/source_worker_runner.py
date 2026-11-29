@@ -18,6 +18,7 @@ import threading
 import time
 
 from stage1_deliverable.common import canonical, private_output, sha
+from stage1_retrieval import verification_clock
 from .acquired_source_parser import _acquisition
 from .atlas_local_source import (
     LauncherError,
@@ -439,6 +440,11 @@ class ContainedSourceJobRunner(SourceJobRunner):
         )
         done = queue.Queue(maxsize=1)
         wait = GuardWait()
+        # Measures (never enforces) the check's own local integrity passes: the
+        # ledger replay and the runtime-tree hash mark themselves as local
+        # verification whenever a meter is active. A fresh meter per guard call
+        # also means nothing is cached between calls: every call replays for real.
+        meter = verification_clock.Meter(enforce=False)
 
         def verify():
             # Only this guard thread meters its waits for the shared project
@@ -446,7 +452,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
             # context, so nothing else inherits the meter.
             bind(wait)
             try:
-                value = callback()
+                with verification_clock.metering(meter):
+                    value = callback()
                 done.put((value, None))
             except BaseException as error:
                 done.put((None, error))
@@ -455,12 +462,17 @@ class ContainedSourceJobRunner(SourceJobRunner):
         started = time.monotonic()
 
         def guard_end():
-            # The check's own 2 s, plus (capped) time it spent queueing for the
-            # project lock, never past the job's own cutoff: the authorization's
+            # The check's own 2 s of non-verification work, plus (each capped)
+            # the time it spent queueing for the project lock and the time its
+            # local integrity passes took (verification_clock allowance, 600 s
+            # hard cap); never past the job's own cutoff, so the authorization's
             # real expiry is not extended.
             return min(
                 cutoff,
-                started + self.config["guard_timeout_seconds"] + wait.seconds(),
+                started
+                + self.config["guard_timeout_seconds"]
+                + wait.seconds()
+                + meter.excluded(),
             )
 
         self._guard_thread.start()
