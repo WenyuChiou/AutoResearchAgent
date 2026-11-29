@@ -107,6 +107,7 @@ async function liveRetirementStart(jobRef,userInput,confirmed){
    rt.epoch!==epoch||rt.loading||rt.controlHeld||rt.controlIntent||
    JSON.stringify(liveRetirementTarget(jobRef))!==JSON.stringify(target))return false;
   const {ref,...body}=target;
+  if(typeof v1Precheck==='function'&&v1Precheck(projectPath(ref,'models/retire'),trigger))return false; // refused before the intent is stored
   record={kind:'V7RetirementControlIntent.v1',state:'pending',intent:{ref,path:projectPath(ref,'models/retire'),
    body:{...body,key:crypto.randomUUID(),confirmed:true,user_input:userInput}},
    original_request:original?{ref:original.ref,key:original.body.key,request_sha256:target.job_request_sha256}:null};

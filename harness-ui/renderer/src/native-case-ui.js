@@ -84,6 +84,7 @@ document.addEventListener('click',async event=>{
  if(!c||apps[0].stage!==1||nc.pending||nc.busy||c.last_job_ref||!apps[0].el.querySelector('[data-native-case-confirm]')?.checked)return;
  nc.busy=true;
  try{
+  if(typeof v1Precheck==='function'&&v1Precheck('native/runs',trigger))return; // refused before the intent is stored
   const key=crypto.randomUUID();const job_ref='native-'+await canonicalHash(key);
   const pending={case_ref:c.ref,spec_sha256:c.spec_sha256,key,job_ref,created_at:Date.now()};
   sessionStorage.setItem(ncSlot,JSON.stringify(pending));

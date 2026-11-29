@@ -1930,6 +1930,8 @@ const v1Text = {
  "读取一份登记材料": {en:"Read one registered material", tw:"讀取一份登記材料"},
  "对话许可没有通过核对，界面只读，发送关闭": {en:"The chat permit did not pass the check; the interface is read only and sending is off", tw:"對話許可沒有通過核對，介面唯讀，傳送關閉"},
  "「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。": {en:"“{step}” was stopped: this action has no explanation in this language that you could confirm, so nothing was sent. Switch to Simplified Chinese to continue.", tw:"「{step}」被攔下了：這個操作沒有可確認的本語言說明，所以沒有送出。請切換到簡體中文再繼續。"},
+ "这个操作": {en:"this action", tw:"這個操作"},
+ "这次没有发送：请切到简体中文再继续": {en:"Not sent. Switch to Simplified Chinese to continue.", tw:"沒有送出。請切換到簡體中文再繼續。"},
  "这段说明还没有本语言版本，请切到简体中文再操作": {en:"This explanation has no version in this language yet. Switch to Simplified Chinese before acting.", tw:"這段說明還沒有本語言版本，請切換到簡體中文再操作"}
 
 };
@@ -2136,13 +2138,16 @@ function v1Describe(control, path = []) {
  // A form is judged by its submit control: the click on the marked button is followed by a submit event on the form.
  const marked = !!(control.hasAttribute?.('data-v1-write') || control.closest?.('[data-v1-write]') || (tag === 'FORM' && control.querySelector?.('[data-v1-write]')));
  const hasCard = !!(control.closest?.('[data-v1-card]') || control.closest?.('section') || path.find(node => node?.dataset?.v1Component));
- const text = String(control.innerText || control.getAttribute?.('aria-label') || control.value || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+ // a form is named by its submit button, not by all of its text
+ const named = tag === 'FORM' ? (control.querySelector?.('button[type=submit], input[type=submit]') || control) : control;
+ const text = String(named.innerText || named.getAttribute?.('aria-label') || named.value || '').replace(/\s+/g, ' ').trim().slice(0, 24);
  return {at: Date.now(), marked, hasCard, control, text, label: String(tag).toLowerCase() + ' ' + (control.getAttributeNames ? control.getAttributeNames().filter(n => n.startsWith('data-')).join(' ') : '')};
 }
 function v1Interaction(event) {
  const path = event?.composedPath ? event.composedPath() : [event?.target];
  const origin = path[0];
  if (!origin?.closest) return;
+ if (event.type === 'click' && typeof apps !== 'undefined' && apps[0]?.v1Alert?.guard && !origin.closest('[data-v1-alert]')) apps[0].v1Alert = null; // a user action ends the note
  if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
  if (event.type === 'change' && origin.type !== 'file') return;
  const control = origin.closest('button, input, form, select, textarea');
@@ -2184,22 +2189,26 @@ function v1WriteGuard(where, control) {
   return;
  }
  if (typeof console !== 'undefined') console.error('v1: write request refused (' + why + '): ' + where + ' <- ' + rec.label);
- v1GuardNotice(rec);
- throw new Error('v1-write-without-card-gate');
+ // An explicit, definite "not sent": status 400 is what the entries already treat as "the service wrote nothing", so no
+ // pending request is kept and nothing is stored; v1Refused lets the entries that need more say so; v1Text is the visible note.
+ const error = new Error('v1-write-without-card-gate');
+ error.status = 400; error.v1Refused = true; error.definite = true; error.code = 'v1-write-without-card-gate';
+ error.v1Text = v1GuardNotice(rec);
+ throw error;
 }
-// The visible side of a refusal: a note in the card of the control (or, when there is none, in the page's alert area),
-// in the current language, saying which step was stopped and how to go on.
+// The visible side of a refusal, driven by render state: the note is kept in app.v1Alert (the alert area under the page
+// title, drawn again after every repaint by v1AlertMount). It is removed by the next click anywhere else, by a change of
+// language and by leaving the page. It says which step was stopped and how to go on, in the current language.
 function v1GuardNotice(rec) {
- const text = v1t('「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。', {step: rec.text || rec.label});
- const card = rec.control?.isConnected !== false && (rec.control?.closest?.('[data-v1-card]') || rec.control?.closest?.('section'));
- if (card && typeof document !== 'undefined' && document.createElement) {
-  let note = card.querySelector?.('[data-v1-guard-notice]');
-  if (!note) { note = document.createElement('p'); note.setAttribute('role', 'alert'); note.setAttribute('data-v1-guard-notice', ''); card.insertBefore(note, card.firstChild); }
-  note.textContent = text;
- } else if (typeof v1Notice === 'function') v1Notice(text, false);
- else if (typeof document !== 'undefined' && document.body) {
-  const note = document.createElement('p'); note.setAttribute('role', 'alert'); note.setAttribute('data-v1-guard-notice', ''); note.textContent = text; document.body.prepend(note);
- }
+ const step = rec.text || v1t('这个操作');
+ const text = v1t('「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。', {step});
+ if (typeof v1Notice === 'function') v1Notice(text, false, true);
+ return text;
+}
+// Before a handler stores a pending request or any state: true when the guard refuses (the note is already shown).
+function v1Precheck(where, trigger) {
+ try { v1WriteGuard(where, trigger); return false; }
+ catch (error) { if (error && error.v1Refused) return true; throw error; }
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
  for (const type of ['click', 'keydown', 'submit', 'change']) window.addEventListener(type, v1Interaction, true);

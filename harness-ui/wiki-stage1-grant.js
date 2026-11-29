@@ -233,7 +233,9 @@ async function wsgSubmit() {
    : {ok: false, reason: value.reason || value.error || 'HTTP ' + response.status, recorded: value.recorded_as_failed === true};
   form.key = null; // an answer arrived; the next attempt is a new request
  } catch (error) {
-  form.result = {ok: false, reason: v1t('没连上服务，结果不确定：先刷新看运行许可状态，不要重复提交'), recorded: false};
+  form.result = error?.v1Refused ? {ok: false, reason: error.v1Text || v1t('这次没有发送：请切到简体中文再继续'), recorded: false, notSent: true, key: null}
+   : {ok: false, reason: v1t('没连上服务，结果不确定：先刷新看运行许可状态，不要重复提交'), recorded: false};
+  if (error?.v1Refused) form.key = null;
  }
  form.busy = false;
  if (ref !== rt.ref) return;
