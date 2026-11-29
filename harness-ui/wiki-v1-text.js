@@ -2021,6 +2021,10 @@ function v1ApplyGate(card, gate, writeSelector) {
 }
 // The card of a write button: the nearest [data-v1-card] or section. Called after every render (outermost hook).
 // The markup a card answers for: its own text, not the text of cards nested inside it (each card judges its own scope).
+// Constraint: the text that explains what a write button does must sit in the same card root as the button. An outer
+// card's button explained only by text inside a nested card would not be greyed when that text is missing. Nothing in the
+// real pages does this; test_wiki_v1_nested_cards.cjs and test_wiki_v1_write_inventory.cjs fail when a card with write
+// buttons has no text of its own.
 function v1CardMarkup(card) {
  if (typeof card.cloneNode !== 'function') return card.outerHTML;
  const copy = card.cloneNode(true);
@@ -2055,6 +2059,7 @@ function v1GateComponent(host, pairs, writeSelector) {
  const missing = lang === 'zh' || !Array.isArray(pairs) ? [] : pairs.filter(([, here, zh]) => typeof here !== 'string' || !here.trim() || (here === zh && v1NeedsText(zh))).map(pair => pair[0]);
  const gate = missing.length ? {ok:false, reason:v1t('这段说明还没有本语言版本，请切到简体中文再操作'), missing} : {ok:true, reason:'', missing};
  const inside = host.shadowRoot || host;
+ if (host.dataset) host.dataset.v1Component = '1';
  v1ApplyGate(host, gate, writeSelector || 'button[type="submit"]');
  if (host.shadowRoot) for (const button of host.shadowRoot.querySelectorAll(writeSelector || 'button[type="submit"]')) { if (!gate.ok) button.disabled = true; }
  const before = host.previousElementSibling;
@@ -2088,6 +2093,67 @@ function v1GateEvent(event) {
  event.preventDefault();
  event.stopImmediatePropagation();
  return true;
+}
+// ---------- Default deny for writes ----------
+// Controls that never write: navigation, tabs, filters, local-only and read-only (GET) actions, by data-* attribute
+// (an entry 'name=value' only matches that value, for attributes that also carry write actions).
+// test_wiki_v1_write_inventory.cjs reads this list: a visible control that is neither marked data-v1-write nor listed here fails.
+const V1_NOT_A_WRITE = [
+ 'data-page', 'data-stage', 'data-v1-menu', 'data-v1-goto', 'data-v1-home', 'data-v1-open',
+ 'data-v1-reload', 'data-v1g-guide', 'data-v1g-open', 'data-v1g-close', 'data-v1g-filter', 'data-v1g-raw',
+ 'data-v1g-download', 'data-v1-leave', 'data-v1-alert-close', 'data-v1-recover', 'data-v1-later', 'data-wiki-home-open',
+ 'data-wiki-home-filter', 'data-wiki-home-focus', 'data-wiki-home-guide-close', 'data-wiki-home-codex', 'data-wiki-home-recover', 'data-wiki-home-retry',
+ 'data-wiki-home-pending-open', 'data-s1-tab', 'data-s1-graph', 'data-s1-group', 'data-s1-mode', 'data-s1-paper',
+ 'data-s1-claim', 'data-s1-check', 'data-s1-relation', 'data-s1-sort', 'data-s2-tab', 'data-s2-card',
+ 'data-s2-card-open', 'data-s2-flag', 'data-s2-lit', 'data-s2-save', 'data-s2-compare', 'data-s2-pick',
+ 'data-s3-tab', 'data-s3-dec-read', 'data-ws-go', 'data-ws-load-paper', 'data-ws-draft', 'data-ws-edit-scope',
+ 'data-wsg-reason-confirm', 'data-node-key', 'data-spatial-navigation', 'data-live-mode', 'data-live-paper', 'data-live-tab',
+ 'data-live-phase', 'data-live-file', 'data-wc-open', 'data-wc-close', 'data-wc-new', 'data-wc-refresh',
+ 'data-wc-recheck', 'data-wc-settings', 'data-wc-chip', 'data-wc-tech', 'data-wc-other', 'data-n9-file',
+ 'data-n9-export', 'data-n9-open-packet', 'data-n9-jump', 'data-n9-focus', 'data-n9-route', 'data-n2-view',
+ 'data-v93-read', 'data-v94-read', 'data-v96-read', 'data-v94f-focus', 'data-v94f-edit-refused', 'data-v95-material-download',
+ 'data-n2-record', 'data-n2-evidence', 'data-n2-save', 'data-n2-clear', 'data-n2-close-evidence', 'data-n2-close-raw', 'data-n2-raw-page', 'data-n2-close-document', 'data-n2-document', 'data-n2-file-page',
+ 'data-n9-original', 'data-n9-choice-restore', 'data-wc-original', 'data-wiki-record-retry', 'data-real-paper', 'data-s1-keep3d', 'data-s2-page', 'data-s2-litpage', 'data-s2-tentative-save', 'data-s2-clear',
+ 'data-s3-unknowns', 'data-s3-jump', 'data-s3-step-pick', 'data-s3-draw', 'data-wiki-stage2-action=read', 'data-s3-dec=check', 'data-s3-dec=feedback', 'data-s3-dec=back'
+];
+// Which control started a write? Interactions are recorded in the capture phase, before any handler of the page runs:
+// the last click, Enter, submit or file choice on a button, file input or form (checkboxes, text fields, selects and the
+// controls listed above are ignored: they never write by themselves and must not hide the real trigger). A write request
+// (liveRequest with a body, a chat POST, the run-permit POST, ...) calls v1WriteGuard(). It is refused, with a console.error,
+// when the last recorded interaction is less than V1_WRITE_WINDOW_MS old and its control is NOT a data-v1-write control inside
+// a card root. No recent interaction means the request continues an earlier write (upload chunks, a read-back) or is
+// background work: it passes. GET requests never reach the guard. Writes started by a marked control pass (the gate in
+// v1GateEvent has already refused them when their card is greyed).
+const V1_WRITE_WINDOW_MS = 5000;
+let v1Last = null;
+function v1IsNotWrite(control) {
+ return V1_NOT_A_WRITE.some(entry => { const at = entry.indexOf('='); return at < 0 ? control.hasAttribute?.(entry) : control.getAttribute?.(entry.slice(0, at)) === entry.slice(at + 1); });
+}
+function v1Interaction(event) {
+ const path = event?.composedPath ? event.composedPath() : [event?.target];
+ const origin = path[0];
+ if (!origin?.closest) return;
+ if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+ if (event.type === 'change' && origin.type !== 'file') return;
+ const control = origin.closest('button, input, form, select, textarea');
+ if (!control) return;
+ const tag = control.tagName;
+ const writer = tag === 'BUTTON' || (tag === 'INPUT' && ['file', 'submit', 'button'].includes(control.type)) || event.type === 'submit';
+ if (!writer) return;
+ if (v1IsNotWrite(control)) return;
+ const marked = control.hasAttribute?.('data-v1-write') || !!control.closest('[data-v1-write]');
+ const hasCard = !!(control.closest('[data-v1-card]') || control.closest('section') || path.find(node => node?.dataset?.v1Component));
+ v1Last = {at: Date.now(), marked, hasCard, label: tag.toLowerCase() + ' ' + (control.getAttributeNames ? control.getAttributeNames().filter(n => n.startsWith('data-')).join(' ') : '')};
+}
+function v1WriteGuard(where) {
+ if (!v1Last || Date.now() - v1Last.at > V1_WRITE_WINDOW_MS) return;
+ if (v1Last.marked && v1Last.hasCard) return;
+ const why = v1Last.marked ? 'its control has no card root' : 'its control is not marked data-v1-write';
+ if (typeof console !== 'undefined') console.error('v1: write request refused (' + why + '): ' + where + ' <- ' + v1Last.label);
+ throw new Error('v1-write-without-card-gate');
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+ for (const type of ['click', 'keydown', 'submit', 'change']) window.addEventListener(type, v1Interaction, true);
 }
 if (typeof window !== 'undefined' && window.addEventListener) {
  for (const type of ['click', 'keydown', 'submit', 'change']) window.addEventListener(type, v1GateEvent, true);

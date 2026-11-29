@@ -3,6 +3,7 @@ const nc={cases:[],pending:null,job:null,result:null,error:'',busy:false,epoch:0
 const ncSlot='v7-native-case-intent-v1';
 try{nc.pending=JSON.parse(sessionStorage.getItem(ncSlot)||'null');}catch(_){nc.error='native-intent-storage-invalid';}
 async function ncRequest(path,body){
+ if(body&&typeof v1WriteGuard==='function')v1WriteGuard('native/'+path);
  const response=await fetch('/api/v7/stage1/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});
  const value=await response.json();if(!response.ok)throw Error(value.error||'native-request-rejected');return value;
 }
