@@ -415,8 +415,10 @@ function wikiChatSync(app) {
  const input = root.querySelector('[data-wc-input]'), send = root.querySelector('[data-wc-send]');
  if (input) { input.disabled = p.key === 'sending' || ctl.sending || !p.body; if (input.value !== draft) input.value = draft; }
  if (send) {
-  const why = !p.canSend ? p.sendReason : ctl.sending ? v1t('本轮进行中') : wikiChatDraftReason(draft);
-  const bad = !p.canSend || ctl.sending || !!wikiChatDraftReason(draft) || !rt.overview?.project || rt.overview.project.project_ref !== rt.ref;
+  // while a source fetch or reading is in flight a send would take the intake lock (harness_chat.py:581); the fetch gate refuses it too (real-gate.js)
+  const held = typeof realHoldActive === 'function' && realHoldActive();
+  const why = held ? v1t('取源/阅读进行中，完成后再操作') : !p.canSend ? p.sendReason : ctl.sending ? v1t('本轮进行中') : wikiChatDraftReason(draft);
+  const bad = held || !p.canSend || ctl.sending || !!wikiChatDraftReason(draft) || !rt.overview?.project || rt.overview.project.project_ref !== rt.ref;
   send.disabled = bad || send.dataset.v1Gated === '1';
   const reason = !bad ? '' : why || v1t('课题还在读取，读完才能发送');
   const line = root.querySelector('[data-wc-reason]');

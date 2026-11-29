@@ -119,9 +119,12 @@ async function livePost(tail,body,ref=rt.ref){
  const citationCurrent=()=>rt.pending===pending&&JSON.stringify(pending)===citationBytes&&sessionStorage.getItem('v7-pending-action')===citationBytes;
  const citationSettle=async receipt=>{if(!citationCurrent())return false;const bound=await liveReceiptBound(pending,receipt);if(!citationCurrent()||!bound||!['saved','failed','known-unsent'].includes(receipt.status))return false;clear();return true;};
  const citationUnknown=()=>rl('引文请求结果仍为 Unknown；保留原请求，请查询保存历史，不会自动重发。','Citation request outcome remains Unknown. The original request is retained; check saved history. No automatic resend.','引文請求結果仍為 Unknown；保留原請求，請查詢儲存歷史，不會自動重發。');
- try{const result=await liveRequest(path,pending.body,trigger);if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
+ let answer=null;
+ try{const result=await liveRequest(path,pending.body,trigger);answer=result;if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
  catch(error){rt.error=error.message;if(error&&error.v1Refused)clear();else if(citation){if(!await citationSettle(error.receipt))rt.error=citationUnknown()+' '+error.message;}else if(native){if(await liveReceiptBound(pending,error.receipt)&&['known-unsent','result-observed'].includes(error.receipt.status))clear();}else if(error.status&&error.status<500)clear();}
- finally{rt.busy=false;const message=rt.error;await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
+ finally{rt.busy=false;const message=rt.error;
+  // a write that started a long job (source fetch, reading, bootstrap, query) is not followed by an immediate /overview read: real-runtime.js REAL_LONG_POLICY
+  if(typeof realReadHeldAfter==='function'&&realReadHeldAfter(tail,pending.body,answer))livePaint();else await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
 }
 async function liveRecover(){
  if(!rt.pending)return;const p=rt.pending;
@@ -315,7 +318,7 @@ document.addEventListener('click',async e=>{
  if(b.hasAttribute('data-live-file')){const epoch=rt.epoch, f=rt.atlas.files[Number(b.dataset.liveFile)];try{const r=await liveRequest(liveAtlasPath()+`/files/${f.file_ref}/${f.sha256}`);if(epoch!==rt.epoch)return;rt.file=r.file;livePaint();apps[0].el.querySelector('.live-files').open=true;}catch(error){rt.error=error.message;livePaint();}return;}
  if(b.hasAttribute('data-live-native')){const v=rt.native.native_view,q=v.requests[Number(b.dataset.liveNative)],form=b.closest('form');const result=q.method==='item/tool/requestUserInput'?{answers:Object.fromEntries(q.payload.questions.map((row,i)=>[row.id,{answers:[form.querySelector(`[data-live-answer="${i}"]`).value]}]))}:{decision:'decline'};await livePost('models/native/answer',{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result});return;}
  const action=b.dataset.liveAction;
- if(action==='model-case'){const offer=(rt.overview.model_offers?.offers||[]).find(o=>o.available===true);if(offer)return livePost('models/actions',{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true});return;}if(action==='refresh')return liveRefresh(rt.ref,{list:true});if(action==='recover')return liveRecover();
+ if(action==='model-case'){const offer=(rt.overview.model_offers?.offers||[]).find(o=>o.available===true);if(offer)return livePost('models/actions',{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true});return;}if(action==='refresh')return typeof realRefreshByHand==='function'?realRefreshByHand():liveRefresh(rt.ref,{list:true});if(action==='recover')return liveRecover();
  if(action==='all'){rt.focus=null;livePaint();return;}
  if(action==='results'){const result=apps[0].el.querySelector('.lp-results');result.open=true;result.scrollIntoView({behavior:'smooth'});return;}
  if(action==='create'){const topic=document.querySelector('[data-live-topic]').value.trim();if(!topic)return;return livePost('',{topic},null);}
@@ -328,8 +331,11 @@ document.addEventListener('click',async e=>{
 // The first roster read counts as loading: until it returns, "create" and other writes stay disabled.
 // Otherwise a create sent meanwhile was overtaken by the startup project selection, whose newer read
 // left the page on the previous project after the create succeeded.
+// While a source fetch or reading is in flight (real-gate.js, installed before this file) the roster read is held: the page then waits
+// (rt.bootHeld) and runs this again when the hold ends or the researcher confirms, instead of showing a read failure.
+function liveBoot(){
 rt.overview=null;rt.atlas=null;rt.loading=true;livePaint();
-Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
+return Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
  // Wiki HOME and archive links need the roster as wrapped by later modules (saved views): read it once more.
  if(typeof wikiHomeProjectOpened==='function'&&((liveWikiLang(apps[0])&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
  rt.meta=meta;rt.list=Array.isArray(list)?list:list.projects||[];const requested=typeof v93RouteTarget==='function'?v93RouteTarget(rt.list):null;
@@ -337,8 +343,22 @@ Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(as
  rt.projectFallback=!!linked&&/^[A-Za-z0-9_-]{1,64}$/.test(linked)&&!rt.list.some(p=>p.project_ref===linked);
  await liveSelectProject(rt.pending?.ref||requested?.ref||(typeof wikiHomeProjectOpened==='function'&&liveWikiHomeActive()?null:liveSavedProject()||liveHomeProject()),rt.pending?null:requested);
  if(rt.pending)await liveRecover();
-}).catch(e=>{rt.error=e.message;rt.loading=false;livePaint();});
-setInterval(()=>{if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['running','queued','parsing'].includes(j.followup?.status));if(running||(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&realQueryPending()))liveRefresh();},10000);
+}).catch(e=>{if(e?.v1Held){rt.bootHeld=true;rt.autoReadHeld=true;}else rt.error=e.message;rt.loading=false;livePaint();});
+}
+liveBoot();
+function liveRefreshWanted(){
+ const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];
+ const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['processing-intent','parser-observation-saved'].includes(j.followup?.status));
+ return running||!!(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&!!realQueryPending())||(typeof realAutoRefreshWanted==='function'&&realAutoRefreshWanted());
+}
+function liveAutoRefreshTick(){
+ if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;
+ // while a source fetch, paper reading or bootstrap is running /overview is not sent: it holds the backend's intake lock for 10-45 s (real-runtime.js realRefreshPaused)
+ if(rt.bootHeld){if(typeof realHoldActive==='function'&&realHoldActive())return;rt.bootHeld=false;liveBoot();return;} // the first read was held: run it now
+ if(typeof realRefreshPaused==='function'&&realRefreshPaused())return;
+ if(liveRefreshWanted())liveRefresh();
+}
+setInterval(liveAutoRefreshTick,10000);
 
 function liveReason(reason){
  const map={'package-saved-review-required':['交付已保存，等待审阅','Package saved; review required'],

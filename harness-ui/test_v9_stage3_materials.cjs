@@ -21,6 +21,8 @@ function fixture(options={}){
      else if(entry.status==='aborted'&&body.restart_aborted===true){entry={...entry,status:'uploading',received:0,upload_attempt:entry.upload_attempt+1};parts.length=0;failOnce=options.loseEachAttempt===true;}
      return clone(entry);
     }
+   // options.holdAt: the fetch gate (real-gate.js) refuses the chunk at this offset once, as it does while a source fetch or reading runs
+   if(url.endsWith('/upload/chunk')&&options.holdAt===body.offset){options.holdAt=undefined;calls.pop();const held=Error('write-held-by-long-job');held.v1Held=true;throw held;}
    if(url.endsWith('/upload/chunk')){const bytes=Buffer.from(body.base64,'base64');assert.equal(body.offset,entry.received);parts.push(bytes);entry.received+=bytes.length;if(failOnce){failOnce=false;throw Error('synthetic-lost-chunk-reply');}return clone(entry);}
    if(url.endsWith('/upload/finish')){entry.status='registered';return options.finishWrongProject?{...clone(entry),project_ref:'other'}:clone(entry);}
     if(url.endsWith('/upload/abort')){assert.equal(body.expected_generation,entry.upload_attempt);if(entry.status!=='aborted')abortHistory.push({upload_id:entry.id,upload_attempt:entry.upload_attempt,received:entry.received});entry.status='aborted';entry.received=0;parts.length=0;return clone(entry);}
@@ -95,4 +97,23 @@ test('network,503,unknown and receipt-bearing material errors retain the exact p
   await f.click('data-v94f-edit-refused');await f.changeFile(f.file(Buffer.from('Premature replacement')));await f.submit();
   assert.deepEqual(clone(f.state.pending),pending);assert.equal(f.state.lastRefused,undefined);assert.equal(f.calls.length,count);assert.equal(f.entry().sha256,hash(data));
  }
+});
+test('R-P3-5: a chunk held by the fetch gate during a source fetch or reading says why, keeps the received part, and the resume button continues from the offset',async()=>{
+ const f=fixture({holdAt:131072}),data=Buffer.alloc(300000,42);f.prepare(data);
+ await f.ctx.v95MaterialUpload(f.app);
+ assert.equal(f.state.error,'','not shown as an error code');
+ assert.equal(f.state.materialUploadHeld,true);
+ assert.equal(f.entry().received,131072,'the first chunk stays with the service');
+ const html=f.ctx.v95MaterialEditor(f.ctx.v94fContext(f.app),f.state);
+ assert.match(html,/data-v95-material-held/);
+ assert.match(html,/Upload paused: a source fetch or reading is running.*Check and resume same upload.*already received is kept.*Cancel incomplete upload discards it/);
+ assert.match(html,/data-v95-material-resume/,'the resume button is there');
+ const source=fs.readFileSync(path.join(__dirname,'v9-stage3-materials.js'),'utf8');
+ assert.match(source,/上传暂停了：取源或阅读正在进行，现在继续上传可能打断它。作业结束后点「核对并继续同一上传」接着传。服务已经收到的部分会保留/);
+ assert.match(source,/上傳暫停了：取得來源或閱讀正在進行，現在繼續上傳可能打斷它。作業結束後按「核對並繼續同一上傳」接著傳。服務已經收到的部分會保留/);
+ await f.click('data-v95-material-resume');
+ assert.equal(f.state.materialUploadHeld,false,'the note goes once the upload runs again');
+ assert.equal(f.entry().status,'registered');assert.deepEqual(Buffer.concat(f.parts),data);
+ assert.deepEqual(f.calls.filter(x=>x.url.endsWith('/chunk')).map(x=>x.body.offset),[0,131072,262144],'nothing sent twice, nothing lost');
+ assert.doesNotMatch(f.ctx.v95MaterialEditor(f.ctx.v94fContext(f.app),f.state),/data-v95-material-held/);
 });
