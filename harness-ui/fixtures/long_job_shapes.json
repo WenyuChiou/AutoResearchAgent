@@ -1,6 +1,7 @@
 {
- "about": "Response shapes of the four long-job kinds as the backend builds them, for the V1 page tests (refresh policy, read gate, dispatch recognition). Every shape names where it comes from: a backend file:line under plugins/auto-research-agent/cli/research_workspace_native/, or a real record under D:/rp/ccreal/ (read only, sqlite opened with immutable=1). The page tests load this file through v1_long_job_fixtures.cjs; test_long_job_shapes.py checks the key sets and status values against the backend code, so a renamed key fails there first.",
+ "about": "Response shapes of the four long-job kinds as the backend builds them, for the V1 page tests (refresh policy, read gate, dispatch recognition). Every shape names where it comes from: a backend file:line under plugins/auto-research-agent/cli/research_workspace_native/, or the intake record of a real run (named by its kind; no value of it is kept). The page tests load this file through v1_long_job_fixtures.cjs; test_long_job_shapes.py checks the key sets and status values against the backend code, so a renamed key fails there first.",
  "conventions": {
+  "field_data": "No value from a real run is kept (no local path, project id, action key, request hash or time): every such value is a placeholder of the same length and character class (UUID 00000000-0000-4000-8000-0000000000NN, 64-hex 0...0NN or one repeated digit where the backend reuses a prefix, paths D:/example/data/...).",
   "placeholders": "Values the backend computes and a test cannot know (hashes, keys, timestamps, project refs) are plausible values of the right type. Each shape lists them under `placeholders` (dotted paths). The harness project is ref 'p', revision 1, input_version 1, brief_sha256 'b'*64, so those values are placeholders everywhere; a real project_ref looks like project-<32 hex>.",
   "times": "`times` lists fields that the test loader rewrites relative to the test clock: [path, format, seconds from now]. unix = seconds since epoch as a number (the backend's clock is time.time); iso = datetime.isoformat() with +00:00, as the backend writes it.",
   "elided": "`elided` lists nested values the long-job logic does not read and that are kept short here (the real value is larger); the key itself is real."
@@ -15,23 +16,23 @@
      "project_model.py:1854-1886 execute: queued() returns {model_status: 'queued', offer_ref, calls_reserved: 1}; the reply is {**receipt, job: _public_job(job)}",
      "project_intake.py:226-234 receipt fields, :276 receipt.update(status='saved', **result), :136-143 _receipt adds replayed and execution_authorized",
      "project_model.py:1216-1274 _public_job; job row project_model.py:1813-1852; the job is read after the worker thread started (:1875-1885), so job.status is queued or already running",
-     "real: D:/rp/ccreal/p16/project-intake.sqlite intake_actions, kind model-operation, key c8525d1f-d40e-4813-9c93-f32eba10f53b (receipt without job/replayed, which are added on the reply)"
+     "取自一次真实运行的 intake 记录，kind=model-operation（保存的 receipt 不含 job 和 replayed，这两项在回包时加上；project_intake.py:136-143, project_model.py:1881-1886）"
     ],
     "placeholders": ["project_ref", "key", "request_sha256", "recorded_at", "offer_ref", "job.*"],
     "times": [["job.started_at", "unix", 0]],
     "answer": {
      "calls_reserved": 1,
-     "key": "c8525d1f-d40e-4813-9c93-f32eba10f53b",
+     "key": "00000000-0000-4000-8000-000000000001",
      "kind": "model-operation",
      "model_status": "queued",
-     "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa",
+     "offer_ref": "model-offer-88888888888888888888888888888888",
      "project_ref": "p",
-     "recorded_at": "2026-11-29T00:32:51.632070+00:00",
-     "request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2",
+     "recorded_at": "2000-01-01T00:00:00.000000+00:00",
+     "request_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
      "status": "saved",
      "replayed": false,
      "execution_authorized": false,
-     "job": {"key": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa", "offer_sha256": "d432fe1905c9dfd7cae6d4bc2d7362aae4140791caf416e4b46803871d1d8b33", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "queued", "calls_reserved": 1, "reservation_seconds": 599.4821670055389, "usage": null, "cost": null, "started_at": 1795912000.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": null}
+     "job": {"key": "00000000-0000-4000-8000-000000000001", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-88888888888888888888888888888888", "offer_sha256": "8888888888888888888888888888888888888888888888888888888888888888", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "queued", "calls_reserved": 1, "reservation_seconds": 599.5, "usage": null, "cost": null, "started_at": 1795912000.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": null}
     },
     "replayed_answer_note": "A repeated key returns the saved receipt with replayed: true (project_intake.py:172) and no worker is started (project_model.py:1875)."
    },
@@ -48,15 +49,15 @@
      "models": {
       "project_ref": "p", "revision": 1, "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "connected": true, "status": "registered-content-provider", "calls_reserved": 1,
-      "jobs": [{"key": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa", "offer_sha256": "d432fe1905c9dfd7cae6d4bc2d7362aae4140791caf416e4b46803871d1d8b33", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "running", "calls_reserved": 1, "reservation_seconds": 599.4821670055389, "usage": null, "cost": null, "started_at": 1795912000.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": null}],
+      "jobs": [{"key": "00000000-0000-4000-8000-000000000001", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-88888888888888888888888888888888", "offer_sha256": "8888888888888888888888888888888888888888888888888888888888888888", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "running", "calls_reserved": 1, "reservation_seconds": 599.5, "usage": null, "cost": null, "started_at": 1795912000.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": null}],
       "job_count": 1, "history_has_more": false,
-      "active_jobs": [{"key": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "status": "running", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+      "active_jobs": [{"key": "00000000-0000-4000-8000-000000000001", "status": "running", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
       "unknown_count": 0, "blocking_unknown_count": 0, "authorization_available": true, "saved_reading_available": true,
       "local_cap_seconds": 600, "native_authenticated": null, "research_execution_connected": false, "automatic_resend": false, "stage_completion": false
      },
      "model_offers": {
       "project_ref": "p", "revision": 1,
-      "offers": [{"operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "max_calls": 1, "max_seconds": 600, "expires_at": "2026-11-29T01:32:51.632070+00:00", "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa", "offer_sha256": "d432fe1905c9dfd7cae6d4bc2d7362aae4140791caf416e4b46803871d1d8b33", "scope": "stage1-full-source-analysis-proposal-only", "confirmation_required": true, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "core_claims_created": false, "available": false, "blocked_reason": "model-permit-call-budget-exhausted"}]
+      "offers": [{"operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "max_calls": 1, "max_seconds": 600, "expires_at": "2000-01-01T00:00:03.000000+00:00", "offer_ref": "model-offer-88888888888888888888888888888888", "offer_sha256": "8888888888888888888888888888888888888888888888888888888888888888", "scope": "stage1-full-source-analysis-proposal-only", "confirmation_required": true, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "core_claims_created": false, "available": false, "blocked_reason": "model-permit-call-budget-exhausted"}]
      }
     }
    },
@@ -65,12 +66,12 @@
      "sources": ["project_model.py:2027-2036 result status content-review-pending, finished_at; :2046 analysis_draft for analyze-full-paper; _public_job :1250-1272 output_* fields; active_jobs drops terminal rows (:1149-1156, TERMINAL :87-93)"],
      "placeholders": ["models.jobs.0.*"],
      "elided": ["models.jobs.0.analysis_draft"],
-     "overview": {"models": {"jobs": [{"key": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa", "offer_sha256": "d432fe1905c9dfd7cae6d4bc2d7362aae4140791caf416e4b46803871d1d8b33", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "content-review-pending", "raw_output": {"sha256": "5555555555555555555555555555555555555555555555555555555555555555", "bytes": 2048}, "verified_receipt": {"sha256": "4444444444444444444444444444444444444444444444444444444444444444", "bytes": 900}, "calls_reserved": 1, "reservation_seconds": 599.4821670055389, "usage": null, "cost": null, "started_at": 1795912000.25, "finished_at": 1795912200.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "analysis_draft": {}, "kind": "model-operation", "project_ref": "p", "output_preview": "{}", "output_truncated": true, "output_sha256": "5555555555555555555555555555555555555555555555555555555555555555", "output_bytes": 2048, "output_ref": "1f32145590074a65d4c6b581a4489e95e2462fc20db41bb375e84949cf301849", "retirement": null, "retirement_offer": null}], "active_jobs": []}}
+     "overview": {"models": {"jobs": [{"key": "00000000-0000-4000-8000-000000000001", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-88888888888888888888888888888888", "offer_sha256": "8888888888888888888888888888888888888888888888888888888888888888", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "content-review-pending", "raw_output": {"sha256": "5555555555555555555555555555555555555555555555555555555555555555", "bytes": 2048}, "verified_receipt": {"sha256": "4444444444444444444444444444444444444444444444444444444444444444", "bytes": 900}, "calls_reserved": 1, "reservation_seconds": 599.5, "usage": null, "cost": null, "started_at": 1795912000.25, "finished_at": 1795912200.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "analysis_draft": {}, "kind": "model-operation", "project_ref": "p", "output_preview": "{}", "output_truncated": true, "output_sha256": "5555555555555555555555555555555555555555555555555555555555555555", "output_bytes": 2048, "output_ref": "0000000000000000000000000000000000000000000000000000000000000008", "retirement": null, "retirement_offer": null}], "active_jobs": []}}
     },
     "failure": {
      "sources": ["project_model.py:2134-2150 failed(): status failed-or-unknown with failure text; project_model_recovery.py:44-58 retirement_offer for UNKNOWN statuses (:12)"],
      "placeholders": ["models.jobs.0.*"],
-     "overview": {"models": {"jobs": [{"key": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-d432fe1905c9dfd7cae6d4bc2d7362aa", "offer_sha256": "d432fe1905c9dfd7cae6d4bc2d7362aae4140791caf416e4b46803871d1d8b33", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "failed-or-unknown", "failure": "TimeoutError: model-run-deadline", "calls_reserved": 1, "reservation_seconds": 599.4821670055389, "usage": null, "cost": null, "started_at": 1795912000.25, "finished_at": 1795912600.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": {"job_ref": "c8525d1f-d40e-4813-9c93-f32eba10f53b", "job_request_sha256": "fff6da6a711ec67b88dcf91deadbeddedfcd04b2ac694ce614b9e45f5bb0cdf2", "job_snapshot_sha256": "c6360152982bb09e94d4a2939fbd13b20487ff2883f76d7dbbe96f25dcc5a19b", "available": false, "blocked_reason": "model-dispatch-cleanup-unproven"}}], "active_jobs": [], "unknown_count": 1, "blocking_unknown_count": 1}}
+     "overview": {"models": {"jobs": [{"key": "00000000-0000-4000-8000-000000000001", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "operation": "analyze-full-paper", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "budget_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "offer_ref": "model-offer-88888888888888888888888888888888", "offer_sha256": "8888888888888888888888888888888888888888888888888888888888888888", "prompt_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "status": "failed-or-unknown", "failure": "TimeoutError: model-run-deadline", "calls_reserved": 1, "reservation_seconds": 599.5, "usage": null, "cost": null, "started_at": 1795912000.25, "finished_at": 1795912600.25, "work_ref": "w1", "snapshot_sha256": "6666666666666666666666666666666666666666666666666666666666666666", "kind": "model-operation", "project_ref": "p", "output_ref": null, "retirement": null, "retirement_offer": {"job_ref": "00000000-0000-4000-8000-000000000001", "job_request_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "job_snapshot_sha256": "0000000000000000000000000000000000000000000000000000000000000007", "available": false, "blocked_reason": "model-dispatch-cleanup-unproven"}}], "active_jobs": [], "unknown_count": 1, "blocking_unknown_count": 1}}
     }
    }
   },
@@ -82,15 +83,15 @@
      "project_stage1_source_http.py:57-77: result = service.execute(...); only status saved + job_status queued + replayed False gets dispatch = dispatcher.submit_saved(...)",
      "project_stage1_source_service.py:774-786 work(): job_status queued, job_binding_sha256, source_acquisition, execution_authorized, automatic_dispatch; project_intake.py:226-234, :276, :136-143",
      "project_source_dispatcher.py:97 submit_saved success: {submitted: True, status: 'scheduled', execution_observed: False}; failures :53, :69, :89, :96 have submitted False",
-     "real: D:/rp/ccreal/p16/project-intake.sqlite intake_actions, kind stage1-source-execute, key 2c9ad0f8-2d8a-4718-834c-3c4886ce6492 (receipt as saved, without dispatch/replayed which are added on the reply)"
+     "取自一次真实运行的 intake 记录，kind=stage1-source-execute（保存的 receipt 不含 dispatch 和 replayed，这两项在回包时加上；project_stage1_source_http.py:63-77）"
     ],
     "placeholders": ["project_ref"],
     "answer": {
      "automatic_dispatch": false, "execution_authorized": false,
-     "job_binding_sha256": "bcdb41dee92ab11ac925cfd8e68f0016a2852b960968c6293b6e25ff29bc64a2",
-     "job_status": "queued", "key": "2c9ad0f8-2d8a-4718-834c-3c4886ce6492", "kind": "stage1-source-execute",
-     "project_ref": "p", "recorded_at": "2026-11-29T05:51:51.521813+00:00",
-     "request_sha256": "656e6cdefa273a9a29860b7c729566c2722f67265a9706680dc839cadd2c4b27",
+     "job_binding_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "job_status": "queued", "key": "00000000-0000-4000-8000-000000000002", "kind": "stage1-source-execute",
+     "project_ref": "p", "recorded_at": "2000-01-01T00:00:04.000000+00:00",
+     "request_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
      "source_acquisition": false, "status": "saved", "replayed": false,
      "dispatch": {"submitted": true, "status": "scheduled", "execution_observed": false}
     },
@@ -106,14 +107,14 @@
      "project_stage1_source_service.py:1128-1183 read: grants (expires_at unix seconds, :502), jobs = _public_job rows (:1105-1126), source_saved_pipeline_registered only when a pipeline is connected (:1174-1178)",
      "project_stage1_source_service.py:961 status dispatching while the runner runs; :1114-1115 status shows execution-unknown for an unsettled job when this process does not own the project (saved_status keeps the saved value)"
     ],
-    "placeholders": ["source_execution.grants.grant-1.*", "source_execution.jobs.2c9ad0f8-2d8a-4718-834c-3c4886ce6492.work_ref", "source_execution.jobs.2c9ad0f8-2d8a-4718-834c-3c4886ce6492.grant_ref"],
+    "placeholders": ["source_execution.grants.grant-1.*", "source_execution.jobs.00000000-0000-4000-8000-000000000002.work_ref", "source_execution.jobs.00000000-0000-4000-8000-000000000002.grant_ref"],
     "times": [["stage1.source_execution.grants.grant-1.expires_at", "unix", 600]],
     "overview": {
      "stage1": {
       "source_execution": {
        "project_ref": "p", "revision": 1,
        "grants": {"grant-1": {"grant_ref": "grant-1", "grant_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "offer_ref": "project-source-11111111111111111111111111111111", "status": "authorized", "work_ref": "w1", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "expires_at": 1795912600.0, "execution_authorized": false}},
-       "jobs": {"2c9ad0f8-2d8a-4718-834c-3c4886ce6492": {"key": "2c9ad0f8-2d8a-4718-834c-3c4886ce6492", "grant_ref": "grant-1", "job_binding_sha256": "bcdb41dee92ab11ac925cfd8e68f0016a2852b960968c6293b6e25ff29bc64a2", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "work_ref": "w1", "saved_status": "dispatching", "status": "dispatching", "runner_invoked": false, "invocation_claimed": false, "invocation_observation": "not-dispatched", "result": null, "result_scope": "historical-saved-observation", "current_physical_bytes_verified": false, "failure": null, "automatic_retry": false, "execution_authorized": false}},
+       "jobs": {"00000000-0000-4000-8000-000000000002": {"key": "00000000-0000-4000-8000-000000000002", "grant_ref": "grant-1", "job_binding_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "input_version": 1, "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "work_ref": "w1", "saved_status": "dispatching", "status": "dispatching", "runner_invoked": false, "invocation_claimed": false, "invocation_observation": "not-dispatched", "result": null, "result_scope": "historical-saved-observation", "current_physical_bytes_verified": false, "failure": null, "automatic_retry": false, "execution_authorized": false}},
        "runner_connected": true, "execution_authorized": false, "automatic_dispatch": false, "source_saved_pipeline_registered": true,
        "parser_connected": false, "core_source_bridge": false, "reading_connected": false, "stage1_complete": false
       }
@@ -144,10 +145,10 @@
     "placeholders": ["followup.pipeline_sha256", "followup.parser_output_dir", "followup.core_action_key"],
     "times": [["followup.original_deadline_utc", "iso", 40]],
     "job_patch": {"saved_status": "source-observation-saved", "status": "source-observation-saved", "runner_invoked": true, "invocation_observation": "returned", "result": {},
-     "followup": {"status": "processing-intent", "pipeline_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "original_deadline_utc": "2026-11-29T05:52:51.521813+00:00", "parser_output_dir": "D:/rp/ccreal/materials/p-bcdb41dee92ab11ac925cfd8", "core_action_key": "source-core-bcdb41dee92ab11ac925cfd8e68f0016", "automatic_retry": false, "reading_complete": false, "stage1_complete": false}},
+     "followup": {"status": "processing-intent", "pipeline_sha256": "2222222222222222222222222222222222222222222222222222222222222222", "original_deadline_utc": "2000-01-01T00:00:05.000000+00:00", "parser_output_dir": "D:/example/data/materials/p-cccccccccccccccccccccccc", "core_action_key": "source-core-cccccccccccccccccccccccccccccccc", "automatic_retry": false, "reading_complete": false, "stage1_complete": false}},
     "parsed": {
      "sources": ["project_source_saved_pipeline.py:185-189 followup.update(status=parser-observation-saved, bundle_path, bundle_sha256)"],
-     "followup_patch": {"status": "parser-observation-saved", "bundle_path": "D:/rp/ccreal/materials/p-bcdb41dee92ab11ac925cfd8/bundle.json", "bundle_sha256": "3333333333333333333333333333333333333333333333333333333333333333"}
+     "followup_patch": {"status": "parser-observation-saved", "bundle_path": "D:/example/data/materials/p-cccccccccccccccccccccccc/bundle.json", "bundle_sha256": "3333333333333333333333333333333333333333333333333333333333333333"}
     },
     "not_started": {
      "sources": ["project_source_saved_pipeline.py:126-131 the pipeline takes a source-observation-saved job; until then the job has no followup (only when source_saved_pipeline_registered, project_stage1_source_service.py:1174-1178)"],
@@ -173,17 +174,17 @@
     "sources": [
      "project_host.py:1015-1033 (query-* -> query_service.<action>)",
      "project_stage1_queries.py:503-524 work(): starts the worker, returns {query_status: bootstrap-queued, stage1_complete, model_execution, source_acquisition}; project_intake.py:226-234, :276, :136-143",
-     "real: D:/rp/ccreal/p16/project-intake.sqlite intake_actions, kind stage1-query-bootstrap, key 4e5cfea4-542c-414a-8de1-ac84942e4301"
+     "取自一次真实运行的 intake 记录，kind=stage1-query-bootstrap（project_stage1_queries.py:503-524）"
     ],
     "placeholders": ["project_ref"],
-    "answer": {"key": "4e5cfea4-542c-414a-8de1-ac84942e4301", "kind": "stage1-query-bootstrap", "model_execution": false, "project_ref": "p", "query_status": "bootstrap-queued", "recorded_at": "2026-11-29T00:37:53.281776+00:00", "request_sha256": "57ec1a5d30d8a9e05f55874199ba4e60a247fdc5d10b5784e3ba71230fc6aec0", "source_acquisition": false, "stage1_complete": false, "status": "saved", "replayed": false, "execution_authorized": false}
+    "answer": {"key": "00000000-0000-4000-8000-000000000003", "kind": "stage1-query-bootstrap", "model_execution": false, "project_ref": "p", "query_status": "bootstrap-queued", "recorded_at": "2000-01-01T00:00:01.000000+00:00", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000003", "source_acquisition": false, "stage1_complete": false, "status": "saved", "replayed": false, "execution_authorized": false}
    },
    "inflight": {
     "sources": [
      "project_host.py:618-620 stage1.query_execution = query_service.read()",
      "project_stage1_queries.py:190-224 read(): jobs rows carry key/status/request_sha256/permit_sha256/receipt/error/automatic_retry; :294-303 status = the bootstrap job status, execution-unknown when its worker is gone",
      "project_stage1_queries.py:478-500 job status dispatch-unobserved at dispatch; :792 dispatching while the worker runs",
-     "real: D:/rp/ccreal/p16 intake_events stage1-query-bootstrap-observation {status: dispatching, key 4e5cfea4-...}"
+     "取自一次真实运行的 intake 事件，kind=stage1-query-bootstrap-observation，status dispatching（project_stage1_queries.py:792）"
     ],
     "placeholders": ["query_execution.budget", "query_execution.lifetime_budget", "query_execution.limits", "query_execution.permit_sha256"],
     "elided": ["query_execution.budget", "query_execution.lifetime_budget", "query_execution.limits"],
@@ -194,8 +195,8 @@
        "connected": true, "execution_authorized": true, "authorization_offer": null, "bootstrap_offer": null, "query_offer": null, "owner_offer": null,
        "status": "dispatching", "model_execution": false, "source_acquisition": false, "automatic_retry": false,
        "budget": {}, "lifetime_budget": {}, "archived_versions": [],
-       "jobs": [{"key": "4e5cfea4-542c-414a-8de1-ac84942e4301", "status": "dispatching", "request_sha256": "57ec1a5d30d8a9e05f55874199ba4e60a247fdc5d10b5784e3ba71230fc6aec0", "permit_sha256": "9734b01e91f01eefbb01faeeb0bc456da2dd10944a71519af385529b6eb442e2", "automatic_retry": false}],
-       "expires_at_unix": 1795915703.28, "permit_sha256": "9734b01e91f01eefbb01faeeb0bc456da2dd10944a71519af385529b6eb442e2", "limits": {}
+       "jobs": [{"key": "00000000-0000-4000-8000-000000000003", "status": "dispatching", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000003", "permit_sha256": "0000000000000000000000000000000000000000000000000000000000000004", "automatic_retry": false}],
+       "expires_at_unix": 1795915703.28, "permit_sha256": "0000000000000000000000000000000000000000000000000000000000000004", "limits": {}
       }
      }
     },
@@ -206,7 +207,7 @@
    },
    "terminal": {
     "success": {
-     "sources": ["project_stage1_queries.py:880 status completed with receipt; read() :305-321 adds query_history and query_offer (or owner-reopen-required without a service)", "real: D:/rp/ccreal/p16 intake_events stage1-query-bootstrap-observation with receipt kind ProjectStage1QueryBootstrapReceipt"],
+     "sources": ["project_stage1_queries.py:880 status completed with receipt; read() :305-321 adds query_history and query_offer (or owner-reopen-required without a service)", "取自一次真实运行的 intake 事件，kind=stage1-query-bootstrap-observation，receipt.kind ProjectStage1QueryBootstrapReceipt（project_stage1_queries.py:880）"],
      "elided": ["jobs.0.receipt"],
      "status": "completed", "job_patch": {"status": "completed", "receipt": {"kind": "ProjectStage1QueryBootstrapReceipt", "actual_model_calls": 0}}
     },
@@ -223,10 +224,10 @@
     "sources": [
      "project_stage1_queries.py:986-1020 work(): {query_status: observed['status'], query_action_key, query_request_sha256, stage1_complete}; observed is the row planned_queries.py:686-697 returns (status dispatch-unobserved, :745)",
      "project_intake.py:226-234, :276, :136-143",
-     "real: D:/rp/ccreal/p16/project-intake.sqlite intake_actions, kind stage1-query-execute (8 receipts, all query_status dispatch-unobserved), key cbb00a3d-706a-483f-8952-dd025330280e"
+     "取自一次真实运行的 intake 记录，kind=stage1-query-execute（所有这类 receipt 的 query_status 都是 dispatch-unobserved；project_stage1_queries.py:1017）"
     ],
     "placeholders": ["project_ref"],
-    "answer": {"key": "cbb00a3d-706a-483f-8952-dd025330280e", "kind": "stage1-query-execute", "project_ref": "p", "query_action_key": "project-d28cd5a7ea7dce059d24ab4392d5e4b9592aeb0240224134347257c325f7d6a3", "query_request_sha256": "3093f2c89ac62607064dd4aff30584ee17fa135bcf7221fa8e91277749c76155", "query_status": "dispatch-unobserved", "recorded_at": "2026-11-29T00:50:29.644327+00:00", "request_sha256": "d28cd5a7ea7dce059d24ab4392d5e4b9592aeb0240224134347257c325f7d6a3", "stage1_complete": false, "status": "saved", "replayed": false, "execution_authorized": false}
+    "answer": {"key": "00000000-0000-4000-8000-000000000004", "kind": "stage1-query-execute", "project_ref": "p", "query_action_key": "project-9999999999999999999999999999999999999999999999999999999999999999", "query_request_sha256": "0000000000000000000000000000000000000000000000000000000000000005", "query_status": "dispatch-unobserved", "recorded_at": "2000-01-01T00:00:02.000000+00:00", "request_sha256": "9999999999999999999999999999999999999999999999999999999999999999", "stage1_complete": false, "status": "saved", "replayed": false, "execution_authorized": false}
    },
    "inflight": {
     "sources": [
@@ -245,12 +246,12 @@
        "connected": true, "execution_authorized": true, "authorization_offer": null, "bootstrap_offer": null, "query_offer": null, "owner_offer": null,
        "status": "completed", "model_execution": false, "source_acquisition": false, "automatic_retry": false,
        "budget": {}, "lifetime_budget": {}, "archived_versions": [],
-       "jobs": [{"key": "4e5cfea4-542c-414a-8de1-ac84942e4301", "status": "completed", "request_sha256": "57ec1a5d30d8a9e05f55874199ba4e60a247fdc5d10b5784e3ba71230fc6aec0", "permit_sha256": "9734b01e91f01eefbb01faeeb0bc456da2dd10944a71519af385529b6eb442e2", "receipt": {"kind": "ProjectStage1QueryBootstrapReceipt", "actual_model_calls": 0}, "automatic_retry": false}],
-       "expires_at_unix": 1795915703.28, "permit_sha256": "9734b01e91f01eefbb01faeeb0bc456da2dd10944a71519af385529b6eb442e2", "limits": {},
+       "jobs": [{"key": "00000000-0000-4000-8000-000000000003", "status": "completed", "request_sha256": "0000000000000000000000000000000000000000000000000000000000000003", "permit_sha256": "0000000000000000000000000000000000000000000000000000000000000004", "receipt": {"kind": "ProjectStage1QueryBootstrapReceipt", "actual_model_calls": 0}, "automatic_retry": false}],
+       "expires_at_unix": 1795915703.28, "permit_sha256": "0000000000000000000000000000000000000000000000000000000000000004", "limits": {},
        "query_history": {
         "project_ref": "p", "project_id": "p", "index_sha256": "4444444444444444444444444444444444444444444444444444444444444444", "input_version": 1, "revision": 3,
         "budget": {},
-        "history": [{"client_key": "project-d28cd5a7ea7dce059d24ab4392d5e4b9592aeb0240224134347257c325f7d6a3", "principal": "local-viewer", "method": "stage1/planned-query", "status": "dispatching", "request": {"key": "project-d28cd5a7ea7dce059d24ab4392d5e4b9592aeb0240224134347257c325f7d6a3", "revision": 2, "index_sha256": "4444444444444444444444444444444444444444444444444444444444444444", "input_version": 1, "offer_ref": "44d287ed1a393030bfb63cdc98c5f35a7d65284c9793b787678de74ce359e6e7", "offer_sha256": "44d287ed1a393030bfb63cdc98c5f35a7d65284c9793b787678de74ce359e6e7", "confirmed": true}, "request_sha256": "3093f2c89ac62607064dd4aff30584ee17fa135bcf7221fa8e91277749c76155", "offer": {}, "model_execution": false, "automatic_retry": false}],
+        "history": [{"client_key": "project-9999999999999999999999999999999999999999999999999999999999999999", "principal": "local-viewer", "method": "stage1/planned-query", "status": "dispatching", "request": {"key": "project-9999999999999999999999999999999999999999999999999999999999999999", "revision": 2, "index_sha256": "4444444444444444444444444444444444444444444444444444444444444444", "input_version": 1, "offer_ref": "0000000000000000000000000000000000000000000000000000000000000006", "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000006", "confirmed": true}, "request_sha256": "0000000000000000000000000000000000000000000000000000000000000005", "offer": {}, "model_execution": false, "automatic_retry": false}],
         "operation_scope": "explicit-planned-query", "model_execution": false, "automatic_retry": false,
         "unproven_resource_limits": ["provider-requests", "network-bytes", "billing", "process-tree-containment"]
        }

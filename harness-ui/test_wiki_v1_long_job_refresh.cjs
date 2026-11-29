@@ -66,7 +66,7 @@ test('after the job has ended the page goes back to reading every tick when some
 
 test('a model reading (analyze-full-paper) waits for started_at + reservation_seconds', async () => {
  const h = build();
- serve(h, body => F.apply(body, F.reading(h.clock.now, 'running'))); // reservation_seconds 599.48 (a real value)
+ serve(h, body => F.apply(body, F.reading(h.clock.now, 'running'))); // reservation_seconds 599.5
  await h.run('liveRefresh')('p');
  h.fetchLog.length = 0;
  h.clock.now += 590000; await tick(h);

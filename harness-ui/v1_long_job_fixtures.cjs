@@ -1,5 +1,5 @@
 // Test helper (not a test): the long-job shapes of the backend (fixtures/long_job_shapes.json), with their time fields set relative to
-// the test clock. Every shape in the JSON names the backend file:line or real record it comes from; test_long_job_shapes.py checks the
+// the test clock. Every shape in the JSON names the backend file:line or the kind of real-run record it comes from; test_long_job_shapes.py checks the
 // key sets and status values against the backend code. Tests take shapes from here instead of writing their own.
 'use strict';
 const SHAPES = require('./fixtures/long_job_shapes.json');

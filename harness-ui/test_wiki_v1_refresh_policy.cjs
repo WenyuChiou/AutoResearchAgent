@@ -33,7 +33,7 @@ async function start(part = () => null) {
  h.state = state;
  return h;
 }
-const RESERVATION = F.SHAPES.kinds.reading.inflight.overview.models.jobs[0].reservation_seconds; // 599.48 s, a real value (p16)
+const RESERVATION = F.SHAPES.kinds.reading.inflight.overview.models.jobs[0].reservation_seconds; // 599.5 s
 
 // ---------- every: bootstrap and query ----------
 for (const [kind, make, end, every] of [['bootstrap', h => F.bootstrap(h.clock.now, 'dispatching'), h => F.bootstrap(h.clock.now, 'success'), 75],
