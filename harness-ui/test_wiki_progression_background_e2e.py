@@ -50,14 +50,14 @@ LIMITS = dict(
 
 
 class BackgroundE2ETests(unittest.TestCase):
-    def setUp(self):
+    def build(self, *, model_calls=4, fail_second=True):
         stack = ExitStack()
         self.addCleanup(stack.close)
         original = delivery_fixture.submit_body
 
         def funded(view):
             body = original(view)
-            body["budgets"].update(model_calls=4, seconds=600)
+            body["budgets"].update(model_calls=model_calls, seconds=600)
             return body
 
         stack.enter_context(
@@ -77,7 +77,7 @@ class BackgroundE2ETests(unittest.TestCase):
 
             class Reader:
                 def run(self, key, prompt, deadline):
-                    if index == 1:
+                    if index == 1 and fail_second:
                         raise RuntimeError("scripted provider failure before reserve")
                     event = dict(
                         unit_key=key,
@@ -192,6 +192,7 @@ class BackgroundE2ETests(unittest.TestCase):
         return next(j for j in jobs if j["status"] == "failed-or-unknown")
 
     def test_unknown_blocks_resume_until_known_unsent_then_same_stop_blocks(self):
+        self.build()
         begin = time.monotonic()
         started = self.advance()
         self.assertEqual((started["status"], started["started"]), ("running", True))
@@ -247,6 +248,110 @@ class BackgroundE2ETests(unittest.TestCase):
         self.assertEqual(same.exception.code, "stage1-run-resume-blocked-same-stop")
         self.assertEqual(same.exception.extra["work_ref"], unknown["work_ref"])
         print("E2E total seconds", round(time.monotonic() - begin, 1))
+
+    def test_model_call_budget_holds_across_resumed_attempts(self):
+        # Project budget: one model call for two papers. Both readers would succeed.
+        self.build(model_calls=1, fail_second=False)
+        begin = time.monotonic()
+        self.assertTrue(self.advance()["started"])
+        first = self.settle()["run"]
+        print("E2E budget attempt-1 seconds", round(time.monotonic() - begin, 1))
+        print("E2E budget attempt-1 stop", first["stop"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(first["budget"]["model_calls"], dict(used=1, max=1))
+        self.assertEqual(first["papers"]["done"], 1)
+        # The second paper's model execution is refused by the model owner's own
+        # call budget (checked before the shared project reservation) and kept as
+        # a failed action; the loop stops at it.
+        budget_code = first["stop"]["error_code"]
+        self.assertEqual(first["stop"]["reason"], "handler-failed")
+        self.assertIn(
+            budget_code, {"model-budget-exhausted", "project-resource-budget-exhausted"}
+        )
+        second_paper = first["stop"]["work_ref"]
+        for number in (2, 3, 4):
+            self.assertEqual(self.advance()["attempt_number"], number)
+            view = self.settle()["run"]
+            print("E2E budget attempt-" + str(number) + " stop", view["stop"])
+            self.assertEqual(
+                (view["stop"]["reason"], view["stop"]["error_code"]),
+                ("durable-action-failed", budget_code),
+            )
+            self.assertEqual(view["stop"]["work_ref"], second_paper)
+            self.assertEqual(view["attempt"]["action_count"], 0)
+            self.assertEqual(len(self.calls), 1)  # the fake model is never called again
+            self.assertEqual(view["budget"]["model_calls"], dict(used=1, max=1))
+        self.assertEqual(
+            view["resume_blocked"]["code"], "stage1-run-resume-blocked-same-stop"
+        )
+        print("E2E budget total seconds", round(time.monotonic() - begin, 1))
+
+    def test_overview_read_time_with_a_real_ledger_and_about_2048_rows(self):
+        """Measurement only: real Stage 1 ledger (2 papers) plus ~2048 action rows."""
+        import json
+
+        self.build()
+        timings = {}
+
+        def measure(tag):
+            rows = self.case.intake.db.execute(
+                "SELECT COUNT(*) FROM intake_actions WHERE project=?", (self.ref,)
+            ).fetchone()[0]
+            for name, read in (
+                ("host.overview", lambda: self.host.overview(TOKEN, self.ref)),
+                ("intake.history", lambda: self.case.intake.history(TOKEN, self.ref)),
+                ("progression read", lambda: self.service.read(TOKEN, self.ref)),
+            ):
+                samples = []
+                for _ in range(3):
+                    began = time.perf_counter()
+                    read()
+                    samples.append(time.perf_counter() - began)
+                timings[tag + " rows=" + str(rows) + " " + name] = (
+                    round(min(samples), 3),
+                    round(max(samples), 3),
+                )
+            return rows
+
+        measure("baseline")
+        derive = self.issuer.derive(
+            TOKEN,
+            self.ref,
+            grant_ref=self.grant["grant_ref"],
+            grant_sha256=self.grant["grant_sha256"],
+            operation="records",
+            identity="d" * 64,
+        )
+        (raw,) = self.case.intake.db.execute(
+            "SELECT receipt FROM intake_actions WHERE key=?", (derive.key,)
+        ).fetchone()
+        template = json.loads(raw)
+        count = self.case.intake.db.execute(
+            "SELECT COUNT(*) FROM intake_actions WHERE project=?", (self.ref,)
+        ).fetchone()[0]
+        db = self.case.intake.db
+        db.execute("BEGIN IMMEDIATE")
+        for index in range(2048 - count):
+            key = "stage1-run-action-timing-" + str(index)
+            row = json.loads(json.dumps(template))
+            row["key"] = row["request"]["key"] = key
+            row["request"]["identity"] = sha(key.encode())
+            row["request_sha256"] = sha(
+                canonical({"kind": row["kind"], "body": row["request"]})
+            )
+            db.execute(
+                "INSERT INTO intake_actions VALUES(?,?,?,?,?)",
+                (
+                    "alice",
+                    self.ref,
+                    key,
+                    row["request_sha256"],
+                    canonical(row).decode(),
+                ),
+            )
+        db.commit()
+        self.assertEqual(measure("filled"), 2048)
+        print("OVERVIEW-LEDGER-TIMING", json.dumps(timings))
 
 
 if __name__ == "__main__":

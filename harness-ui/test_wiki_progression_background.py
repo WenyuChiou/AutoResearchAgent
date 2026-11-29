@@ -13,7 +13,10 @@ import unittest
 from unittest.mock import patch
 
 from test_wiki_stage1_run_grant_http import LIMITS, TOKEN, Fixture
+from research_workspace_native.project_resource_budget import reserve_resource
+from research_workspace_native.session_api import SessionApiError
 from stage1_deliverable.common import canonical, sha
+from test_workspace_project_intake import bound_body
 
 import wiki_progression_attempts as attempts_store
 from wiki_project_progression import WikiProjectProgression
@@ -49,6 +52,22 @@ class Slices:
                 identity=sha(("slice-" + str(len(self.calls))).encode()),
             )
             return dict(ADMIN, action_count=1, actions=[])
+        if step == "source":
+            # One public-source fetch reserved through the real project budget
+            # ledger (reserve_resource), as the source lane does; nothing fetched.
+            # A refused reservation surfaces like the real loop's handler-failed.
+            key = "fake-source-" + str(len(self.calls))
+            try:
+                self.test.reserve_source(credential, ref, key)
+            except SessionApiError as error:
+                return dict(
+                    status="held",
+                    reason="handler-failed",
+                    action_count=1,
+                    actions=[dict(key=key, kind="source", error_code=error.code)],
+                )
+            self.test.fetches += 1
+            return dict(ADMIN, action_count=1, actions=[dict(key=key, kind="source")])
         if step == "partial":
             return dict(status="partial", reason="no-next-action", action_count=0)
         status, reason = step
@@ -229,6 +248,68 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
             (status, refused["error"]), (409, "stage1-run-grant-actions-exhausted")
         )
         self.assertEqual((self.state(), len(self.slices.calls)), before)
+
+    def reserve_source(self, credential, ref, key):
+        def reserve(state, digest, principal):
+            reserve_resource(
+                self.intake,
+                state,
+                principal,
+                lane="source",
+                kind="stage1-source-execute",
+                key=key,
+                request_sha256=digest,
+                seconds=10,
+            )
+
+        self.intake._perform(
+            self.intake._principal(credential),
+            ref,
+            "stage1-source-execute",
+            bound_body(self.intake.read(credential, ref), key),
+            lambda *_: dict(source_status="fixture-reserved", source_executed=False),
+            reserve=reserve,
+        )
+
+    def test_source_read_budget_holds_across_resumed_attempts(self):
+        # Project budget: one source read. Each attempt tries one more fetch.
+        self.fetches = 0
+        budgets = dict(
+            model_calls=3, seconds=120, search_calls=3, source_reads=1, rounds=2
+        )
+        self.start(
+            ["source", ("held", "stale-frontier")] + ["source"] * 3, budgets=budgets
+        )
+        self.create(max_actions=8)
+        for _ in range(3):
+            self.assertTrue(self.post()[1]["started"])
+            self.settle()
+        run = self.get()["run"]
+        self.assertEqual(self.fetches, 1)
+        self.assertEqual(run["budget"]["source_reads"], dict(used=1, max=1))
+        self.assertEqual(run["attempts_used"], 3)
+        self.assertEqual(
+            (run["stop"]["reason"], run["stop"]["error_code"]),
+            ("handler-failed", "project-resource-budget-exhausted"),
+        )
+        self.assertEqual(len(self.rows("stage1-source-execute", "saved")), 1)
+
+    def test_grant_seconds_bound_every_attempt_and_end_at_expiry(self):
+        self.start([("held", "stale-frontier")] * 4)
+        status, grant = self.create(max_actions=8)  # max_seconds=100
+        for elapsed in (0, 40, 40):
+            self.now[0] += elapsed
+            left = grant["expires_at"] - self.now[0]
+            self.assertTrue(self.post()[1]["started"])
+            self.settle()
+            call = self.slices.calls[-1]
+            self.assertLessEqual(call["deadline"] - time.monotonic(), left)
+            self.assertGreater(call["deadline"] - time.monotonic(), left - 5)
+        self.assertEqual(self.get()["run"]["budget"]["grant"]["remaining_seconds"], 20)
+        self.now[0] += 21  # 101 s after issue: the grant has expired
+        status, refused = self.post()
+        self.assertEqual((status, refused["error"]), (409, "stage1-run-grant-expired"))
+        self.assertEqual(len(self.slices.calls), 3)
 
     def test_three_identical_immediate_stops_block_resume(self):
         stop = ("held", "durable-action-validation-failed")

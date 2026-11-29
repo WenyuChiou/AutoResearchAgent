@@ -33,6 +33,7 @@ GRANT_BLOCKERS = {
     "clock-regressed": "stage1-run-clock-regressed",
 }
 AGENT_KINDS = {"stage1-agent-analysis", "stage1-agent-pending"}
+CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 UNTRACKED_STEPS = {
     "stage1-run-derive",
     "stage1-run-authorize",
@@ -143,6 +144,37 @@ def _work_of(intake, principal, state, ref, key):
         work = (json.loads(row[0]).get("request") or {}).get("work_ref")
         if type(work) is str:
             return work
+    return None
+
+
+def _receipt_error(intake, principal, ref, key):
+    """A failed receipt's own saved error code (e.g. a budget refusal), or None."""
+    for candidate in (key, key + "-work"):
+        row = intake.db.execute(
+            "SELECT receipt FROM intake_actions WHERE principal=? AND project=? AND key=?",
+            (principal, ref, candidate),
+        ).fetchone()
+        if row is not None:
+            error = json.loads(row[0]).get("error")
+            if type(error) is str and CODE.fullmatch(error):
+                return error
+    return None
+
+
+def _failed_receipt(intake, principal, ref, binding, status):
+    """The first tracked receipt of this version left in ``status`` (e.g. failed)."""
+    for (raw,) in intake.db.execute(
+        "SELECT receipt FROM intake_actions WHERE principal=? AND project=? ORDER BY rowid",
+        (principal, ref),
+    ).fetchall():
+        row = json.loads(raw)
+        if (
+            row.get("status") == status
+            and row.get("kind") not in UNTRACKED_STEPS
+            and (row.get("request") or {}).get("input_version")
+            == binding["input_version"]
+        ):
+            return row
     return None
 
 
@@ -289,12 +321,33 @@ def _stage1_step(host, issuer, limits, dispatch):
                         if job["lane"] == "model"
                         else "stage1-source-execute",
                     )
+                    return place
+                # No job: an intake action itself stayed failed/unknown (for
+                # example a model execution refused by the project budget).
+                row = _failed_receipt(
+                    intake, principal, ref, binding, reason[len("durable-action-") :]
+                )
+                if row is not None:
+                    error = row.get("error")
+                    place.update(
+                        work_ref=_work_of(intake, principal, state, ref, row["key"]),
+                        job_ref=row["key"],
+                        operation=row.get("kind"),
+                        error_code=error
+                        if type(error) is str and CODE.fullmatch(error)
+                        else None,
+                    )
                 return place
             if last is not None:
+                error = last.get("error_code")
+                if error in (None, "intake-operation-failed"):
+                    # The generic wrapper hides the recorded reason; use the
+                    # failed receipt's own saved code when there is one.
+                    error = _receipt_error(intake, principal, ref, last["key"]) or error
                 place.update(
                     work_ref=_work_of(intake, principal, state, ref, last["key"]),
                     operation=last.get("kind"),
-                    error_code=last.get("error_code"),
+                    error_code=error,
                     job_ref=last["key"],
                 )
         return place
