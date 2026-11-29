@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 
 from stage1_coverage.evidence import IDENTITY_FIELDS
+from stage1_coverage.rounds import PROVIDER_TOTAL_RULE
 from stage1_deliverable.common import canonical, sha
 from stage1_ledger.validation import validate_run
 
@@ -108,16 +109,24 @@ def offers(ledger, binding, run, report):
         add("open-round", dict(round_number=next_round, max_rounds=max_rounds))
     for row in state.completed.values():
         if row["arguments"].get("coverage", {}).get("round_number") == state.active:
-            add(
-                "receipt",
-                dict(
-                    query_event_id=row["event_id"],
-                    query=row["arguments"].get("query", "Unknown"),
-                    result_count=row["result_count"],
-                    outcome=row["outcome"],
-                    current_receipt=state.receipts.get(row["event_id"]),
-                ),
+            receipt_offer = dict(
+                query_event_id=row["event_id"],
+                query=row["arguments"].get("query", "Unknown"),
+                result_count=row["result_count"],
+                outcome=row["outcome"],
+                current_receipt=state.receipts.get(row["event_id"]),
             )
+            if state.rule() == PROVIDER_TOTAL_RULE:
+                known, unknown_count = state.truncated_backends(row)
+                receipt_offer["truncation"] = dict(
+                    rule=PROVIDER_TOTAL_RULE,
+                    limit=state.binding["limit"],
+                    status=state.truncation(row),
+                    provider_facts=state.provider_facts(row),
+                    known_truncated_backends=known,
+                    unknown_total_result_count=unknown_count,
+                )
+            add("receipt", receipt_offer)
     eligible = 0
     for work, candidate in state.evidence.candidates.items():
         decision = state.evidence.decisions.get(work)
@@ -258,7 +267,12 @@ def prepare(ledger, binding, run, report, body, actor):
         )
         method = "review_work"
     elif operation == "receipt":
-        _review_fields(review, {"truncated", "note"})
+        acknowledged = type(review) is dict and "truncation_acknowledgment" in review
+        _review_fields(
+            review,
+            {"truncated", "note"}
+            | ({"truncation_acknowledgment"} if acknowledged else set()),
+        )
         _check(
             review["truncated"] is None or type(review["truncated"]) is bool,
             "stage1-coverage-truncated-invalid",
@@ -269,6 +283,11 @@ def prepare(ledger, binding, run, report, body, actor):
             truncated=review["truncated"],
             note=_text(review["note"]),
         )
+        if acknowledged:
+            # Core checks the stated totals against the recorded facts.
+            args["truncation_acknowledgment"] = deepcopy(
+                review["truncation_acknowledgment"]
+            )
         payload = dict(
             kind="CoverageReceipt",
             **args,
