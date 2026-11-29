@@ -58,8 +58,8 @@
   and asks you to stop the old one first.
 .PARAMETER EnableRunGrant
   Only with -Real, off by default. Adds --enable-stage1-run, which lets the Stage 1 page create a
-  whole-run permit (the permit form can then delegate, for example automatic adoption of reading
-  results). Without it the Wiki starts with query, public sources and model registered but the page
+  whole-run permit (one permit can then cover several steps, for example searching, fetching
+  sources and model reading of full papers). Without it the Wiki starts with query, public sources and model registered but the page
   cannot create a run permit. The confirmation lists it on its own line when it is on.
 .PARAMETER PrintCommand
   Print the command line the script would run (lines starting with ARA-MODE and ARA-COMMAND)
@@ -651,7 +651,7 @@ function Initialize-Real {
     Write-Host ('配置文件：' + $RealQueryRuntime + '（sha256 已核对一致）')
     Write-Host ('Codex：' + $RealCodex + '；CODEX_HOME：' + $RealCodexHome)
     if ($EnableRunGrant) {
-        Write-Host '  - 页面将可以创建整轮运行许可（-EnableRunGrant）：许可里可以放权，例如让后台自动采纳阅读结果。' -ForegroundColor Yellow
+        Write-Host '  - 页面将可以创建整轮运行许可（-EnableRunGrant）：一份许可可以覆盖多个步骤，例如让后台依次检索、取原文和模型阅读全文。' -ForegroundColor Yellow
         Write-Host 'ARA-REAL-RUN-GRANT: yes'
     } else {
         Write-Host '没有开 -EnableRunGrant：页面不能创建整轮运行许可，只能逐步授权。'
