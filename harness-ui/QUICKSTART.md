@@ -45,17 +45,20 @@ Once it is open, type a title under "New research topic" on the home page and cl
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Real `
-  -DataDir D:ra-real `
+  -DataDir D:\ara-real `
   -QueryRuntime <query runtime config file> -QueryRuntimeSha256 <its sha256> `
   -Codex <path of the codex executable> -CodexHome <dedicated CODEX_HOME directory> `
   -RunLimits <run limits json file> -Model <model name>
 ```
+
+By default it only registers the query runtime, public sources and the model, and you authorize step by step in the page. To let the page create a whole-run permit, add `-EnableRunGrant` on its own (off by default). When it is on, the confirmation lists a separate line "the page will be able to create a whole-run permit", because a permit can delegate (for example automatic adoption of reading results).
 
 - `-QueryRuntime` is the backend's `--stage1-query-runtime` config file (aliases `-ConfigFile` and `-ConfigSha256`). The script only computes its sha256 and compares it with your value; a different hash is refused.
 - `-CodexHome` must already hold `config.toml`. `-MaterialsRoot` is optional, defaults to `<data directory>\materials`, and must already exist; the script does not create it.
 - The script only passes paths on. It never reads, writes or prints the content of those files (the exceptions: the sha256 above, and the five numbers it reads from the run limits file to show in the confirmation). Credentials stay in your own `CODEX_HOME`; none are in the script.
 - Before starting it prints that the Wiki will go online, call a model and the quota limits, and asks for the confirmation word `START-REAL`; non-interactive runs use `-ConfirmReal START-REAL`. A wrong or missing word starts nothing. To see the command line first, add `-PrintCommand` (prints only; nothing is started or created).
 - These options only register things; every step is still authorized in the page.
+- `-Real` never reuses a Wiki that is already running (its limits and model may differ from what you just confirmed): if one is running for the data directory it exits and asks you to `-Stop` it first.
 - **`-Real` alone is not enough to use a whole-run grant.** A grant only really runs when the Wiki is started through `run_v9_progression.py` with a consent file (`--stage-progression-consent <consent path> --stage-progression-consent-sha256 <its sha256>`). The consent is bound to the topic and its version, so the order is: create the topic and confirm its scope, write the consent, then restart with `run_v9_progression.py`. These steps are manual for now; the script neither writes the consent nor switches the entry point.
 
 ## Limits

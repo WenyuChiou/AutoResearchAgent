@@ -53,13 +53,21 @@
   Before starting it prints what will happen (network, model calls, the limits) and asks for the
   confirmation word START-REAL. For a non-interactive run pass it as -ConfirmReal START-REAL.
   Anything else, or no answer, starts nothing (exit code 1).
+  -Real never reuses a Wiki that is already running for the data directory (the limits and the
+  model it was started with may differ from what the confirmation shows): it stops with exit code 1
+  and asks you to stop the old one first.
+.PARAMETER EnableRunGrant
+  Only with -Real, off by default. Adds --enable-stage1-run, which lets the Stage 1 page create a
+  whole-run permit (the permit form can then delegate, for example automatic adoption of reading
+  results). Without it the Wiki starts with query, public sources and model registered but the page
+  cannot create a run permit. The confirmation lists it on its own line when it is on.
 .PARAMETER PrintCommand
   Print the command line the script would run (lines starting with ARA-MODE and ARA-COMMAND)
   and exit without starting or creating anything. Works in both modes.
 .NOTES
-  -Real starts run_v9.py with the registrations for query, public sources, model and the run
-  grant. That lets you authorize each step in the page and create a run grant, but a run grant
-  only executes when the Wiki is started through run_v9_progression.py with a stage progression
+  -Real starts run_v9.py with the registrations for query, public sources and model, so each step
+  can be authorized in the page. Add -EnableRunGrant if the page should also be able to create a
+  whole-run permit. A run permit only executes when the Wiki is started through run_v9_progression.py with a stage progression
   consent (--stage-progression-consent and --stage-progression-consent-sha256). The consent is
   bound to the topic and its version, so the order is: create the topic and confirm its scope,
   write the consent, then restart. This script does not write the consent and does not switch
@@ -82,6 +90,7 @@ param(
     [string]$Model = '',
     [string]$MaterialsRoot = '',
     [string]$ConfirmReal = '',
+    [switch]$EnableRunGrant,
     [switch]$PrintCommand
 )
 
@@ -412,6 +421,11 @@ function Start-WikiMain {
         $inst = Get-InstanceState
         switch ($inst.Status) {
             'running' {
+                if ($Real) {
+                    Write-Host '[real-already-running] 这个数据目录已有 Wiki 在运行。-Real 不复用旧实例，先停掉它再启动。' -ForegroundColor Red
+                    Write-Host ('powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Stop -DataDir "' + $DataDir + '"')
+                    return 1
+                }
                 $runningMode = 'zero-quota'
                 if ($inst.State.mode) { $runningMode = [string]$inst.State.mode }
                 if ($runningMode -ne $ModeName) {
@@ -540,7 +554,8 @@ function Get-RunArgs {
         $text += ' --stage1-query-runtime "' + $RealQueryRuntime + '" --stage1-query-runtime-sha256 ' + $RealSha +
             ' --stage1-materials-root "' + $RealMaterials + '"' +
             ' --enable-public-sources --enable-content-model --model ' + $Model +
-            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '" --enable-stage1-run'
+            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '"'
+        if ($EnableRunGrant) { $text += ' --enable-stage1-run' }
     }
     return $text
 }
@@ -612,6 +627,15 @@ function Initialize-Real {
         Write-Host '[real-zero-limits] 运行上限全是 0：这是零额度文件，真实运行用不上。去掉 -Real，或换一个非零的上限文件。' -ForegroundColor Red
         return 2
     }
+    if ($AskConfirmation -or $PrintCommand) {
+        # Never reuse a running Wiki for -Real: it may hold other limits or another model than the ones confirmed here.
+        $running = Get-InstanceState
+        if ($running.Status -eq 'running') {
+            Write-Host ('[real-already-running] 这个数据目录已有 Wiki 在运行（进程号 ' + [int]$running.State.pid + '，端口 ' + [int]$running.State.port + '）。-Real 不复用旧实例，因为它的额度和模型可能和这次确认的不一样。先停掉它再来：') -ForegroundColor Red
+            Write-Host ('powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Stop -DataDir "' + $DataDir + '"')
+            return 1
+        }
+    }
     if (-not $AskConfirmation) { return 0 }
     Write-Host ''
     Write-Host '=== 真实运行确认 ===' -ForegroundColor Yellow
@@ -622,7 +646,14 @@ function Initialize-Real {
     Write-Host ('数据根：' + $DataFull)
     Write-Host ('配置文件：' + $RealQueryRuntime + '（sha256 已核对一致）')
     Write-Host ('Codex：' + $RealCodex + '；CODEX_HOME：' + $RealCodexHome)
-    Write-Host '这些只是注册，不是授权：每一步仍要在页面里授权，或另外创建运行许可。'
+    if ($EnableRunGrant) {
+        Write-Host '  - 页面将可以创建整轮运行许可（-EnableRunGrant）：许可里可以放权，例如让后台自动采纳阅读结果。' -ForegroundColor Yellow
+        Write-Host 'ARA-REAL-RUN-GRANT: yes'
+    } else {
+        Write-Host '没有开 -EnableRunGrant：页面不能创建整轮运行许可，只能逐步授权。'
+        Write-Host 'ARA-REAL-RUN-GRANT: no'
+    }
+    Write-Host '这些只是注册，不是授权：每一步仍要在页面里授权。'
     # Plain-ASCII twin of the confirmation, so a wrapper or a test can check it in any console code page.
     Write-Host 'ARA-REAL-NETWORK: yes'
     Write-Host ('ARA-REAL-MODEL-CALLS: yes model=' + $Model)

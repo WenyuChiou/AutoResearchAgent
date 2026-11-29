@@ -45,17 +45,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -O
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Real `
-  -DataDir D:ra-real `
+  -DataDir D:\ara-real `
   -QueryRuntime <检索运行时配置文件> -QueryRuntimeSha256 <它的 sha256> `
   -Codex <codex 可执行文件路径> -CodexHome <专用 CODEX_HOME 目录> `
   -RunLimits <运行上限 json 文件> -Model <模型名>
 ```
+
+默认只注册检索运行时、公开来源和模型，页面里逐步授权。想让页面能创建整轮运行许可，再单独加 `-EnableRunGrant`（默认关）；加了以后，启动前的确认里会单独列一行“页面将可以创建整轮运行许可”，因为许可里可以放权（例如自动采纳阅读结果）。
 
 - `-QueryRuntime` 就是后端的 `--stage1-query-runtime` 配置文件（别名 `-ConfigFile`、`-ConfigSha256`）。脚本只算它的 sha256 和你给的值比对，不一致就拒绝。
 - `-CodexHome` 里要已有 `config.toml`；`-MaterialsRoot` 可选，默认 `<数据目录>\materials`，必须已存在，脚本不替你建。
 - 脚本只传路径，不读、不写、不打印这些文件的内容（唯一例外是上面的 sha256，以及从运行上限文件读出 5 个数字显示在确认里）。凭据留在你自己的 `CODEX_HOME`，脚本里没有。
 - 启动前会打印“会联网、会调用模型、各项额度上限”，要求输入确认词 `START-REAL`；非交互时用 `-ConfirmReal START-REAL`。输错或不输，什么都不启动。想先看将要执行的命令行：加 `-PrintCommand`（只打印，不启动、不建任何东西）。
 - 这些参数只是注册，不是授权：每一步仍要在页面里授权。
+- `-Real` 不复用已在运行的 Wiki（它的额度和模型可能和这次确认的不一样）：发现数据目录里已有实例在运行就直接退出，先用 `-Stop` 停掉再启动。
 - **要用整轮运行许可，`-Real` 还不够。** 许可只有在 Wiki 用 `run_v9_progression.py` 加同意书启动时才会真的往下跑（`--stage-progression-consent <同意书路径> --stage-progression-consent-sha256 <它的 sha256>`）。同意书绑定具体课题和版本，所以顺序是：先建课题并确认范围，再写同意书，最后用 `run_v9_progression.py` 重启。这几步目前要手工做，脚本不替你写同意书，也不自动换入口。
 
 ## 现在的限制

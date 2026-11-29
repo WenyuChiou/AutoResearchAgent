@@ -6,13 +6,17 @@ Output is checked through the plain-ASCII marker lines ([real-...], ARA-...) bec
 captured PowerShell is not UTF-8.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.request
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -181,9 +185,21 @@ class StartWikiRealTests(unittest.TestCase):
         zero_part = self.expected_zero(8800).replace(str(HERE / "zero-limits.json"), str(self.limits))
         self.assertTrue(line.endswith(zero_part + ' --stage1-query-runtime "' + str(self.query) + '" --stage1-query-runtime-sha256 ' + self.sha +
                                       ' --stage1-materials-root "' + os.path.join(d, "materials") + '" --enable-public-sources --enable-content-model'
-                                      ' --model gpt-x --codex "' + str(self.codex) + '" --codex-home "' + str(self.home) + '" --enable-stage1-run'), line)
+                                      ' --model gpt-x --codex "' + str(self.codex) + '" --codex-home "' + str(self.home) + '"'), line)
+        self.assertNotIn('--enable-stage1-run', line, 'the run grant registration is off unless asked for')
+        self.assertIn('ARA-REAL-RUN-GRANT: no', out)
         self.assertNotIn("zero-limits", line)
         self.assert_nothing_created()
+
+    def test_enable_run_grant_is_an_explicit_switch_with_its_own_confirmation_line(self):
+        code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand", "-EnableRunGrant"]))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.command_of(out).endswith(' --codex-home "' + str(self.home) + '" --enable-stage1-run'), out)
+        self.assertIn("ARA-REAL-RUN-GRANT: yes", out)
+        self.assertIn("-EnableRunGrant", out, "the confirmation names the switch on its own line")
+        code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
+        self.assertNotIn("--enable-stage1-run", out)
+        self.assertNotIn("ARA-REAL-RUN-GRANT: yes", out)
 
     def test_materials_root_option_is_passed(self):
         other = self.tmp / "m2"
@@ -206,6 +222,73 @@ class StartWikiRealTests(unittest.TestCase):
         code, out = self.run_script(args)
         self.assertEqual(code, 0, out)
         self.assertEqual(self.command_of(out), '"' + sys.executable + '" ' + self.expected_zero())
+
+
+@unittest.skipUnless(POWERSHELL and os.name == "nt", "needs Windows PowerShell")
+class StartWikiRunningInstanceTests(unittest.TestCase):
+    """A fake 'Wiki' (a tiny HTTP server whose command line carries run_v9.py and --projects-root) plus a state file."""
+
+    setUp = StartWikiRealTests.setUp
+    values = StartWikiRealTests.values
+    run_script = StartWikiRealTests.run_script
+    real_args = StartWikiRealTests.real_args
+
+    def start_fake(self, data, mode):
+        sock = None
+        for port in range(62482, 62498):
+            probe = socket.socket()
+            try:
+                probe.bind(("127.0.0.1", port))
+                probe.close()
+                break
+            except OSError:
+                probe.close()
+        else:
+            self.skipTest("no free port in 62482-62497")
+        root = os.path.join(os.path.normpath(str(data)), "projects")
+        code = "import http.server;http.server.HTTPServer(('127.0.0.1',%d),http.server.SimpleHTTPRequestHandler).serve_forever()" % port
+        cmdline = '"%s" -c "%s" "%s" --projects-root "%s"' % (sys.executable, code, HERE / "run_v9.py", root)
+        proc = subprocess.Popen(cmdline, cwd=str(data), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def stop():
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+            proc.wait(timeout=15)
+        self.addCleanup(stop)
+        for _ in range(60):
+            try:
+                if urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=2).status == 200:
+                    break
+            except Exception:
+                time.sleep(0.5)
+        else:
+            self.fail("fake wiki did not answer")
+        ft = subprocess.run([POWERSHELL, "-NoProfile", "-Command", "(Get-Process -Id %d).StartTime.ToFileTimeUtc()" % proc.pid],
+                            capture_output=True, text=True).stdout.strip()
+        launcher = Path(data) / "launcher"
+        launcher.mkdir(exist_ok=True)
+        (launcher / "wiki.json").write_text(json.dumps({"pid": proc.pid, "process_started_filetime": int(ft), "port": port,
+                                                        "url": "http://127.0.0.1:%d/" % port, "data_dir": str(data), "mode": mode}))
+        return port
+
+    def test_real_never_reuses_a_running_wiki_whatever_its_mode(self):
+        for mode in ("real", "zero-quota"):
+            with self.subTest(mode=mode):
+                self.start_fake(self.data, mode)
+                code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
+                self.assertEqual(code, 1, out)
+                self.assertIn("[real-already-running]", out)
+                self.assertNotIn("ARA-REAL-CONFIRMED", out, "refused before the confirmation counts")
+                self.assertNotIn("ARA-COMMAND", out)
+
+    def test_zero_quota_start_refuses_a_running_real_wiki_and_reuses_a_zero_one(self):
+        self.start_fake(self.data, "real")
+        code, out = self.run_script(["-Python", sys.executable, "-DataDir", str(self.data)])
+        self.assertEqual(code, 1, out)
+        self.assertIn("[mode-mismatch]", out)
+        (self.data / "launcher" / "wiki.json").unlink()
+        self.start_fake(self.data, "zero-quota")
+        code, out = self.run_script(["-Python", sys.executable, "-DataDir", str(self.data)])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("[mode-mismatch]", out)
 
 
 if __name__ == "__main__":
