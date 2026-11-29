@@ -84,6 +84,30 @@ class TreeDigestTests(unittest.TestCase):
             with self.assertRaisesRegex(SessionApiError, "input-entry-bound"):
                 mod.tree_digest(directories)
 
+    def test_usage_totals_and_one_query_reserve_boundary(self):
+        self.populate()
+        files = [p for p in self.root.rglob("*") if p.is_file()]
+        usage = mod.tree_usage(self.root)
+        self.assertEqual(
+            usage,
+            dict(
+                sha256=self.snapshot_digest(),
+                bytes=sum(p.stat().st_size for p in files),
+                files=len(files),
+                entries=len(list(self.root.rglob("*"))),
+            ),
+        )
+        room = usage["bytes"] + mod.QUERY_LEDGER_RESERVE_BYTES
+        with patch.object(mod, "TREE_MAX_BYTES", room):
+            self.assertTrue(mod.query_ledger_has_room(usage))
+        with patch.object(mod, "TREE_MAX_BYTES", room - 1):
+            self.assertFalse(mod.query_ledger_has_room(usage))
+        room = usage["files"] + mod.QUERY_LEDGER_RESERVE_FILES
+        with patch.object(mod, "TREE_MAX_FILES", room):
+            self.assertTrue(mod.query_ledger_has_room(usage))
+        with patch.object(mod, "TREE_MAX_FILES", room - 1):
+            self.assertFalse(mod.query_ledger_has_room(usage))
+
     def test_size_change_during_hash_is_refused(self):
         self.populate()
         target = self.root / "run_manifest.json"

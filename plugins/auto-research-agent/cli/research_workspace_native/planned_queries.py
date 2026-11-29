@@ -30,6 +30,7 @@ from research_workspace_native.query_storage import (
     check_writer_paths,
 )
 from research_workspace_native.query_execution_source import check_execution_source
+from research_workspace_native.stage_inputs import query_ledger_has_room, tree_usage
 from .project_run_authority import RunActionGuard
 
 
@@ -774,9 +775,15 @@ class PlannedQueryService:
                     current = self.store.snapshot(p["pid"])
                     require(current["owner"]["token"] == p["owner"], "query-owner-lost")
                 if event == "before-runner":
+                    usage = tree_usage(item["ledger_root"])
                     require(
-                        tree_sha(item["ledger_root"]) == current["query_ledger_sha256"],
+                        usage["sha256"] == current["query_ledger_sha256"],
                         "query-ledger-changed",
+                    )
+                    # Refuse while unsent: a ledger pushed past the streamed
+                    # bounds by a sent query could not save its new fingerprint.
+                    require(
+                        query_ledger_has_room(usage), "query-ledger-capacity-exhausted"
                     )
                 else:
                     require(

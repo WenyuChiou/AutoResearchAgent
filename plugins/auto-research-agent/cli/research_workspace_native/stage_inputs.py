@@ -143,10 +143,29 @@ def source_digest(files):
 # proposed bounds only cap walk and hash time for a growing query ledger.
 TREE_MAX_BYTES, TREE_MAX_FILES = 2 * 1024 * 1024 * 1024, 4096
 TREE_CHUNK_BYTES = 1024 * 1024
+# Headroom one more planned query may add before the next fingerprint. A real
+# 13-query ledger grew about 5.4 MB and 17 files per query (raw/ and captures/
+# both included); the reserve keeps about 12x that in bytes and 15x in files so
+# admission refuses while the post-query fingerprint can still be saved.
+QUERY_LEDGER_RESERVE_BYTES, QUERY_LEDGER_RESERVE_FILES = 64 * 1024 * 1024, 256
 
 
 def tree_digest(root):
     """Equal to source_digest(snapshot_inputs(ledger_root=root)), streamed."""
+    return tree_usage(root)["sha256"]
+
+
+def query_ledger_has_room(usage):
+    """True when one more planned query fits under every streamed bound."""
+    return (
+        usage["bytes"] + QUERY_LEDGER_RESERVE_BYTES <= TREE_MAX_BYTES
+        and usage["files"] + QUERY_LEDGER_RESERVE_FILES <= TREE_MAX_FILES
+        and usage["entries"] + QUERY_LEDGER_RESERVE_FILES * 4 <= TREE_MAX_FILES * 4
+    )
+
+
+def tree_usage(root):
+    """Streamed ledger fingerprint plus the byte/file/entry totals it walked."""
     source = Path(root)
     _check(source.is_absolute(), "absolute-input-root-required", 400)
     source = private_output(source).resolve()
@@ -182,7 +201,9 @@ def tree_digest(root):
             total += size
             key = f"stage1/ledger_root/{path.relative_to(source).as_posix()}"
             digests[key] = {"sha256": digest.hexdigest(), "size": size}
-    return sha(canonical(digests))
+    return dict(
+        sha256=sha(canonical(digests)), bytes=total, files=len(digests), entries=entries
+    )
 
 
 def preflight_storage(prepared, store_path):
