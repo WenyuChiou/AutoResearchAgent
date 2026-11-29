@@ -178,11 +178,17 @@ class ReadCacheTests(unittest.TestCase):
             self.skipTest("cannot create a junction or directory link here")
         self.assertIsNone(ri.tree_signature(link))
         with patch.object(ri, "_tree_files", wraps=ri._tree_files) as real:
-            with ri.request_scope():
-                ri.tree_files(link)
-            with ri.request_scope():
-                ri.tree_files(link)
-        self.assertEqual(real.call_count, 2)  # hashed in full every read
+            for _ in range(2):
+                try:
+                    with ri.request_scope():
+                        ri.tree_files(link)
+                except LedgerError as error:
+                    # POSIX: a directory symlink is refused by the hash itself
+                    # (runtime-code-symlink-directory), on every read.
+                    self.assertIn("runtime-code-symlink-directory", str(error))
+        # Windows junction: hashed in full on every read; POSIX: refused on
+        # every read. Either way nothing is cached.
+        self.assertEqual(real.call_count, 2)
         self.assertEqual(ri._read_cache, {})
 
     def test_a_root_that_is_a_junction_binds_its_target(self):
@@ -233,6 +239,51 @@ class ReadCacheTests(unittest.TestCase):
         with ri.request_scope():
             ri.reuse_into_scope(self.root, False)
         self.assertIsNone(getattr(ri._scope, "pending", None))
+
+    def test_subdirectories_do_not_count_as_hard_links(self):
+        # POSIX listings report 2+ links for every directory and the real
+        # count for files; emulate that so the check also runs on Windows.
+        from types import SimpleNamespace
+
+        real_scandir = os.scandir
+        linked = {"linked.py"}
+
+        class Entry:
+            def __init__(self, entry):
+                self._entry = entry
+                self.name, self.path = entry.name, entry.path
+
+            def is_dir(self, **kwargs):
+                return self._entry.is_dir(**kwargs)
+
+            def is_symlink(self):
+                return self._entry.is_symlink()
+
+            def stat(self, **kwargs):
+                st = self._entry.stat(**kwargs)
+                links = 2 if self._entry.is_dir(follow_symlinks=False) else 1
+                if self.name in linked:
+                    links = 2
+                return SimpleNamespace(
+                    st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_nlink=links
+                )
+
+        class Listing:
+            def __init__(self, path):
+                self._inner = real_scandir(path)
+
+            def __enter__(self):
+                return (Entry(e) for e in self._inner.__enter__())
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+        (self.root / "pkg" / "deeper").mkdir()
+        (self.root / "pkg" / "deeper" / "c.py").write_text("c", encoding="utf-8")
+        with patch.object(ri.os, "scandir", Listing):
+            self.assertIsNotNone(ri.tree_signature(self.root))
+            (self.root / "pkg" / "linked.py").write_text("l", encoding="utf-8")
+            self.assertIsNone(ri.tree_signature(self.root))
 
     def test_switch_accepts_common_off_words_and_anything_else_is_on(self):
         for value, enabled in (

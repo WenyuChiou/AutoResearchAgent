@@ -163,16 +163,15 @@ def tree_signature(root):
             with os.scandir(folder) as entries:
                 for entry in entries:
                     entry_stat = entry.stat(follow_symlinks=False)
-                    if (
-                        entry.is_symlink()
-                        or _reparse(entry_stat)
-                        or getattr(entry_stat, "st_nlink", 0) > 1
-                    ):
+                    if entry.is_symlink() or _reparse(entry_stat):
                         return None
                     if entry.is_dir(follow_symlinks=False):
                         if entry.name not in _SKIPPED_DIRS:
                             stack.append(entry.path)
                         continue
+                    # Files only: a POSIX directory always has 2+ links.
+                    if getattr(entry_stat, "st_nlink", 0) > 1:
+                        return None
                     rows.append(
                         (entry.path, entry_stat.st_size, entry_stat.st_mtime_ns)
                     )
