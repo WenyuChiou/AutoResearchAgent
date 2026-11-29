@@ -69,6 +69,18 @@ for (const [kind, make, before, after] of [['source', sourceRun, 6, 20000], ['re
  });
 }
 
+test('sourceFollowup: the parse after a fetch is held until the original fetch deadline, then one read', async () => {
+ const g = build();
+ const deadline = g.clock.now + 50000;
+ g.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = g.server.overviewBody(); body.stage1.source_execution = {jobs: {j1: {key: 'j1', grant_ref: 'g1', status: 'source-observation-saved', followup: {status: 'processing-intent', original_deadline_utc: new Date(deadline).toISOString().replace('Z', '+00:00'), automatic_retry: false}}}, grants: {}}; return {status: 200, body}; };
+ await g.run('liveRefresh')('p'); g.fetchLog.length = 0;
+ for (let i = 0; i < 5; i++) await tick(g, 10000);
+ assert.equal(overviews(g), 0, '50 s in, deadline 50 s + 10 s grace');
+ await tick(g, 20000);
+ assert.equal(overviews(g), 1);
+ COVERED.add('sourceFollowup');
+});
+
 test('several kinds in flight: one hold row and nothing is read', async () => {
  const g = build();
  g.server.override = (url, init) => { if (url !== OVERVIEW || init.method !== 'GET') return undefined; const body = g.server.overviewBody(); bootstrapJob(body); sourceRun(g)(body); return {status: 200, body}; };
@@ -174,6 +186,6 @@ test('ordinary writes (a screening decision, saving the scope) read /overview at
 
 test('every row of the policy table is covered by a test above', () => {
  const table = Object.keys(build().run('REAL_LONG_POLICY'));
- assert.deepEqual([...table].sort(), ['bootstrap', 'query', 'reading', 'source']);
+ assert.deepEqual([...table].sort(), ['bootstrap', 'query', 'reading', 'source', 'sourceFollowup']);
  for (const kind of table) assert.ok(COVERED.has(kind), 'no test for ' + kind);
 });

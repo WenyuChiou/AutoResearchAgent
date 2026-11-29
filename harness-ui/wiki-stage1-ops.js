@@ -142,8 +142,9 @@ function realHoldBar(){
  const note=realLongPauseNote();
  if(!note)return '';
  const n='\u0001',text=esc(v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。',{n,est:note.estimated?v1t('（页面估计，服务没有给出作业上限）'):''})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
- const after=note.afterRead?`<p class="wiki-s1-muted" data-ws-hold-after>${esc(v1t('刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试：取源在这篇论文的来源步骤里用「恢复所有权」（页面给出提议时才有），阅读到模型任务记录里核对；没有提议就交给后台，再重新取源或阅读。'))}</p>`:'';
- return `<section class="ws-hold-bar" role="status" data-ws-hold-bar>${wsTag('run',v1t('正在等结果'))} ${text} ${wsRefreshBtn()}${after}</section>`;
+ const after=note.afterRead?`<p class="wiki-s1-muted" data-ws-hold-after>${esc(v1t('刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。'))}</p>`:'';
+ const stop=rt.stopConfirm?`<p class="ws-refresh-confirm" role="alertdialog" data-ws-stop-confirm-box>${esc(rt.stopConfirm==='close'?v1t('结束这条未派发记录；这次请求本身可能打断同时进行的取源'):v1t('停止正在运行的模型任务；这次请求本身可能打断同时进行的取源'))} <button type="button" class="hs-button" data-ws-stop-confirm="yes">${esc(v1t('确定发出'))}</button> <button type="button" class="hs-button" data-ws-stop-confirm="no">${esc(v1t('取消'))}</button></p>`:'';
+ return `<section class="ws-hold-bar" role="status" data-ws-hold-bar>${wsTag('run',v1t('正在等结果'))} ${text} ${wsRefreshBtn()}${stop}${after}</section>`;
 }
 function realHoldMount(app){
  try{
@@ -461,6 +462,8 @@ function wsInflightRows() {
   else if (WS_UNCERTAIN.includes(job?.status)) add('uncertain', 'query', job.status, 'query job status=' + job.status, wsSince(job));
   else if (WS_ACTIVE.includes(job?.status)) add('active', 'query', job.status, 'query job status=' + job.status, wsSince(job));
  }
+ // the parse after a fetch (followup.status, project_source_saved_pipeline.py): in flight until it is registered or fails
+ for (const job of wsRowsOf(s.source_execution?.jobs)) if (['processing-intent', 'parser-observation-saved'].includes(job?.followup?.status)) add('active', 'reading', job.followup.status, 'source job followup.status=' + job.followup.status, wsSince(job.followup));
  for (const job of wsRowsOf(s.source_execution?.jobs)) if (WS_SOURCE_UNSETTLED.includes(job?.status)) add(job.status === 'execution-unknown' ? 'uncertain' : 'active', 'reading', job.status, 'source job status=' + job.status, wsSince(job));
  // active_jobs rows carry only key, status, input_version, brief_sha256 (project_model.py:1149-1156); the operation is in the models.jobs row of the same key
  const modelRows = new Map(wsRowsOf(rt.overview?.models?.jobs).filter(row => row && typeof row === 'object').map(row => [row.key, row]));

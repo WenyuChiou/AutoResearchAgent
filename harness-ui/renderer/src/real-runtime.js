@@ -169,7 +169,9 @@ livePost = async function(tail,body,ref=rt.ref){
   }
   const id=realActHintTake()||realActId(typeof v1Trigger==='function'?v1Trigger()?.control:null)||'tail='+tail;
   // livePost returns without a word while the page is busy or reading; the click must still be answered on the page.
-  if(rt.busy||rt.loading||rt.pending||rt.controlHeld||realHoldActive()){realActNotSent(id,tail,'locked');return;}
+  const stopTail=REAL_STOP_TAILS.includes(tail);
+  if(stopTail&&!realStopGate(()=>realPostAgain(tail,body,ref)))return;
+  if(rt.busy||rt.loading||rt.pending||rt.controlHeld||(realHoldActive()&&!stopTail)){realActNotSent(id,tail,'locked');return;}
   const act=realActBegin(id,tail,body),seq=realPostSeq,before=realSig();
   await savedPost(tail,body,ref);
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
@@ -433,8 +435,13 @@ const REAL_LONG_POLICY={
  // poisons source fetching for the whole Host (the backend fix is not merged).
  source:{mode:'hold'},
  // Codex reading (analyze-full-paper and other model runs, not plan-search): same lock, same guard exposure as the source fetch; hold.
- reading:{mode:'hold'}
+ reading:{mode:'hold'},
+ // The parse that follows a source fetch (job.followup.status processing-intent, then parser-observation-saved; source-core-registered ends it,
+ // execution-unknown is a failure). It runs under the original fetch deadline (followup.original_deadline_utc, project_source_saved_pipeline.py:36-60,
+ // :151) and its guard takes the intake lock again at :126, :198 and :519 (wall check under `with intake._lock`), so it is exposed like the fetch.
+ sourceFollowup:{mode:'hold'}
 };
+const REAL_FOLLOWUP_ACTIVE=['processing-intent','parser-observation-saved']; // project_source_saved_pipeline.py followup.status values that are not final
 const REAL_LONG_ACTIVE=['reserved','intent-recorded','queued','dispatching','running','acquiring','parsing','submitted','in_progress'];
 // Limits of a hold job. Source: the job's own timeout, min(offer limits.timeout_seconds, grant expires_at - now) (project_stage1_source_service.py:656);
 // the offer's value is read from the page's source offer when it has one, else the profile default 60 s (portable_source_worker_profile.py:24; the
@@ -452,6 +459,13 @@ function realSourceTimeout(){const t=rt.sourceOffer?.document?.limits?.timeout_s
 // The long jobs the overview shows: [{kind, key, until (ms | null: first seen now), estimated}]
 function realLongJobs(){
  const s=rt.overview?.stage1,m=rt.overview?.models,out=[],now=Date.now();
+ // follow-up of a source fetch: held until the original fetch deadline the service puts in followup.original_deadline_utc
+ for(const j of Object.values(s?.source_execution?.jobs||{})){
+  const f=j.followup,running=f&&REAL_FOLLOWUP_ACTIVE.includes(f.status),pending=j.status==='source-observation-saved'&&!f;
+  if(!running&&!pending)continue;
+  const deadline=realUnixSeconds(f?.original_deadline_utc);
+  out.push({kind:'sourceFollowup',key:'sourceFollowup:'+j.key,until:deadline!==null?deadline*1000+REAL_HOLD_GRACE_S*1000:null,estimated:deadline===null});
+ }
  for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status)){
   const t=realSourceTimeout(),grant=realUnixSeconds(s.source_execution.grants?.[j.grant_ref]?.expires_at),own=now+(t.seconds+REAL_HOLD_GRACE_S)*1000;
   out.push({kind:'source',key:'source:'+j.key,until:grant!==null&&grant*1000<own?Math.max(now,grant*1000):own,estimated:t.estimated});
@@ -521,19 +535,49 @@ function realEverySeconds(){const rows=realLongJobs().filter(j=>!realIsHold(j.ki
 // progression reads, the paper and candidate reads. While a hold row is on, such a request is not sent (the call fails with
 // read-held-by-long-job and the page offers the confirm box), unless the researcher confirmed (realConfirmUntil) or the policy has just
 // opened a read (realReadWindowUntil). test_wiki_v1_read_gate.cjs lists every request site found in the code and checks it against this.
-const REAL_LOCKED_READ=/^\/api\/projects(?:[\/?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)/;
+// materials_http.py: GET /api/v9/materials and /api/v9/files/<id>, and POST register, import-packet, upload/start|chunk|finish all call
+// material_project -> projects.read (materials_http.py:16-21, 24-36, 59, 80-84) = ProjectIntakeService.read under its lock (project_intake.py:736).
+// upload/abort does too (:82-84) but is a cancel: it stays reachable (see the stop exception below). packets/, workflows/, workflow/prepare and
+// draft do not call material_project (store calls only) and are not held.
+const REAL_LOCKED_READ=/^\/api\/projects(?:[\/?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)|^\/api\/v9\/materials(?:[?]|$)|^\/api\/v9\/files\//;
+const REAL_LOCKED_WRITE=/^\/api\/v9\/(?:register|import-packet|upload\/(?:start|chunk|finish))(?:[?]|$)/;
 let realReadDepth=0;
 function realGateBlocked(now=Date.now()){return realReadDepth===0&&realHoldActive(now)&&now>=realReadWindowUntil&&now>=realConfirmUntil;}
 const realNativeFetch=typeof fetch==='function'?fetch:null;
 if(realNativeFetch)fetch=function(url,init){
  const method=String((init&&init.method)||'GET').toUpperCase();
- if(method==='GET'&&REAL_LOCKED_READ.test(String(url))&&realGateBlocked()){
+ if((method==='GET'&&REAL_LOCKED_READ.test(String(url))||method==='POST'&&REAL_LOCKED_WRITE.test(String(url)))&&realGateBlocked()){
   const error=new Error('read-held-by-long-job');error.v1Held=true;
   queueMicrotask(()=>{if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}});
   return Promise.reject(error);
  }
  return realNativeFetch.apply(this,arguments);
 };
+// ---- Stop and cancel actions stay reachable: they are safety controls. While a hold is on, such an action does not go out at once; the page
+// asks first (the same confirm box family: the request itself may interrupt a fetch that runs at the same time) and sends it when the
+// researcher confirms. Greyed out writes (realGrayWrites) skip these controls. The list, with where each one lives:
+//   models/native/interrupt  "stop the model task"                          real-runtime.js (model-interrupt), livePost
+//   models/retire            "close an undispatched record" (cancel-like)   renderer/src/retirement-ui.js, control-intent.js
+//   /api/v9/upload/abort     "cancel an upload" (not a project route; it only reads the project under the lock, quickly): never held, no confirm
+const REAL_STOP_TAILS=['models/native/interrupt'];
+const REAL_STOP_SELECTOR='[data-v7-workflow="model-interrupt"],[data-v7-control="retire"],[data-v95-material-abort]';
+let realStopPending=null,realStopAllowed=false;
+// true: go ahead now. false: the confirm box was opened and `run` waits for the answer.
+function realStopGate(run,kind='stop'){
+ if(!realHoldActive()||realStopAllowed)return true;
+ realStopPending={run,kind};rt.stopConfirm=kind;livePaint();return false;
+}
+document.addEventListener('click',async e=>{
+ const choice=e.target.closest('[data-ws-stop-confirm]');
+ if(!choice)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ const pending=realStopPending;realStopPending=null;rt.stopConfirm=false;
+ if(choice.dataset.wsStopConfirm!=='yes'||!pending){livePaint();return;}
+ realStopAllowed=true;realConfirmUntil=Date.now()+120000; // confirmed: the request, and the reads of its own flow, may go out
+ try{await pending.run();}finally{realStopAllowed=false;realConfirmUntil=0;}
+});
+// After a write: no read when it started a long job, and none after a stop during a hold (the look-now button reads, with its own confirm).
+function realReadHeldAfter(tail,body,answer){return realLongDispatch(tail,body,answer)||(REAL_STOP_TAILS.includes(tail)&&realHoldActive());}
 // A write that has just started a long job. Only an answer that says the job really started counts (realDispatchStarted); the job is noted
 // from the answer plus the overview the page already has, because reading now is what must not happen. Hold rows: until the job's limit.
 // Every rows: the row's interval.
@@ -581,6 +625,7 @@ document.addEventListener('click',async e=>{
 function realGrayWrites(app){
  if(!realHoldActive()||typeof app?.el?.querySelectorAll!=='function')return;
  for(const button of app.el.querySelectorAll('[data-v1-write]')){
+  if(typeof button.matches==='function'&&button.matches(REAL_STOP_SELECTOR))continue; // stop and cancel controls stay usable
   button.disabled=true;
   if(button.dataset)button.dataset.wsHeld='1';
  }
@@ -837,3 +882,5 @@ document.addEventListener('click',async e=>{
   }
  }catch(error){rt.error=error.message;if(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart)livePaint();else if(realReqSeq!==reqStart)realActEnd(realActSet({id:actId,ref:rt.ref,tail:'',state:'fail',kind:'read',code:error.message,t0:Date.now()}),{}),livePaint();else realActNotSent(actId,'','invalid',error.message);}
 },true);
+// The confirmed stop request is sent by the same function the click used (kept at the end of the file: the request snapshot compares calls in order).
+function realPostAgain(tail,body,ref){return livePost(tail,body,ref);}

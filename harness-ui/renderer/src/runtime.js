@@ -124,7 +124,7 @@ async function livePost(tail,body,ref=rt.ref){
  catch(error){rt.error=error.message;if(error&&error.v1Refused)clear();else if(citation){if(!await citationSettle(error.receipt))rt.error=citationUnknown()+' '+error.message;}else if(native){if(await liveReceiptBound(pending,error.receipt)&&['known-unsent','result-observed'].includes(error.receipt.status))clear();}else if(error.status&&error.status<500)clear();}
  finally{rt.busy=false;const message=rt.error;
   // a write that started a long job (source fetch, reading, bootstrap, query) is not followed by an immediate /overview read: real-runtime.js REAL_LONG_POLICY
-  if(!message&&answer&&typeof realLongDispatch==='function'&&realLongDispatch(tail,pending.body,answer))livePaint();else await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
+  if(typeof realReadHeldAfter==='function'&&realReadHeldAfter(tail,pending.body,answer))livePaint();else await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
 }
 async function liveRecover(){
  if(!rt.pending)return;const p=rt.pending;
@@ -343,7 +343,7 @@ Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(as
 }).catch(e=>{rt.error=e.message;rt.loading=false;livePaint();});
 function liveRefreshWanted(){
  const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];
- const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['running','queued','parsing'].includes(j.followup?.status));
+ const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['processing-intent','parser-observation-saved'].includes(j.followup?.status));
  return running||!!(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&!!realQueryPending())||(typeof realAutoRefreshWanted==='function'&&realAutoRefreshWanted());
 }
 function liveAutoRefreshTick(){

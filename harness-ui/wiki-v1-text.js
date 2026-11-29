@@ -2091,7 +2091,10 @@ const v1Text = {
  "取消": {en:"Cancel", tw:"取消"},
  "取源/阅读进行中，完成后再操作": {en:"A source fetch or reading is running; do this when it has finished", tw:"取得來源／閱讀進行中，完成後再操作"},
  "以下是暂停前的记录，作业结束后会重新读取。": {en:"This is the record from before the pause; it is read again when the job has finished.", tw:"以下是暫停前的紀錄，作業結束後會重新讀取。"},
- "刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试：取源在这篇论文的来源步骤里用「恢复所有权」（页面给出提议时才有），阅读到模型任务记录里核对；没有提议就交给后台，再重新取源或阅读。": {en:"The read just made may have interrupted this source fetch or reading. If it failed, the job shows Result unknown and is not retried: for a fetch use Restore ownership in this paper's source step (only when the page offers it); for a reading check the model task records. With no offer, hand it to the backend, then fetch or read again.", tw:"剛才這次讀取可能已經打斷了這個取得來源／閱讀。如果它失敗了，作業會顯示「結果未知」，不會自動重試：取得來源請在這篇論文的來源步驟用「恢復所有權」（頁面給出提議時才有），閱讀請到模型任務紀錄核對；沒有提議就交給後台，再重新取得來源或閱讀。"},
+ "刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。": {en:"The read just made may have interrupted this source fetch or reading. If it failed, the job shows Result unknown and is not retried, and the page has no recovery that works: after a failed fetch this service refuses every later fetch, which currently needs a restart of the service; after a restart the fetch ownership cannot be restored, so for now the only way is a new topic. For a failed reading, check the model task records; it is not retried.", tw:"剛才這次讀取可能已經打斷了這個取得來源／閱讀。如果它失敗了，作業會顯示「結果未知」，不會自動重試，頁面上也沒有走得通的恢復辦法：取得來源失敗後，這個服務之後的取得來源都會被拒，目前需要重新啟動服務；服務重新啟動後取得來源的所有權也恢復不了，目前只能新建課題再取得。閱讀失敗的，到模型任務紀錄核對，不會自動重試。"},
+ "停止正在运行的模型任务；这次请求本身可能打断同时进行的取源": {en:"Stop the running model task. The request itself may interrupt a source fetch that is running at the same time.", tw:"停止正在執行的模型任務；這次請求本身可能打斷同時進行的取得來源"},
+ "结束这条未派发记录；这次请求本身可能打断同时进行的取源": {en:"Close this undispatched record. The request itself may interrupt a source fetch that is running at the same time.", tw:"結束這筆未派發紀錄；這次請求本身可能打斷同時進行的取得來源"},
+ "确定发出": {en:"Yes, send it", tw:"確定送出"},
  "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"},
  "这个课题的检索所有权已经在用了，不需要再恢复。": {en:"Search ownership of this topic is already in use; nothing needs restoring.", tw:"這個課題的檢索所有權已經在使用了，不需要再恢復。"},
  "点「刷新进度」确认当前状态。": {en:"Click Refresh progress to confirm the current state.", tw:"按「重新整理進度」確認目前狀態。"},
@@ -2287,6 +2290,7 @@ function v1GateEvent(event) {
 // (an entry 'name=value' only matches that value, for attributes that also carry write actions).
 // test_wiki_v1_write_inventory.cjs reads this list: a visible control that is neither marked data-v1-write nor listed here fails.
 const V1_NOT_A_WRITE = [
+ 'data-ws-stop-confirm', // answers the "send the stop request?" question; the request it allows is the original click's write
  'data-ws-refresh-confirm', // answers the "read now?" question; the read it allows is a GET
  'data-page', 'data-stage', 'data-v1-menu', 'data-v1-goto', 'data-v1-home', 'data-v1-open',
  'data-v1-reload', 'data-v1g-guide', 'data-v1g-open', 'data-v1g-close', 'data-v1g-filter', 'data-v1g-raw',
