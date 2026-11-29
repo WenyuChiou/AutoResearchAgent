@@ -446,7 +446,7 @@ function wsInflightNote() {
  const step = f.step === 'reading' ? v1t('来源获取或阅读') : f.step === 'planning' ? v1t('检索规划') : v1t('检索查询');
  const when = f.since ? v1t('从 {time} 开始', {time: typeof wsgFmtTime === 'function' ? wsgFmtTime(f.since) : String(f.since)}) : v1t('服务没有给出开始时间');
  const can = {
-  active: v1t('现在可以做：等着，页面在有动作进行时每 10 秒自动刷新；也可以点「刷新进度」。'),
+  active: (typeof realLongPauseNote === 'function' && realLongPauseNote()) ? v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。', {n: realLongPauseNote().seconds, est: realLongPauseNote().estimated ? v1t('（页面估计，服务没有给出作业上限）') : ''}) : v1t('现在可以做：等着，页面在有动作进行时每 10 秒自动刷新；也可以点「刷新进度」。'),
   uncertain: v1t('现在可以做：点「刷新进度」。结果没法确认，不会自动重发；仍不行就要恢复所有权（有恢复提议时会出现在「查询与来源」里）或后台处理。'),
   owner: typeof realQueryOwnerOffer === 'function' && realQueryOwnerOffer() ? v1t('现在可以做：到「运行与操作」的「查询与来源」展开「恢复账本所有权」，勾选确认后点「恢复已保存运行」。') : v1t('现在可以做：这个课题需要恢复所有权，但服务没有给出恢复提议（owner_offer），需要后台处理。'),
   'bootstrap-expired': v1t('这一步的结果没法确认，后台目前没有恢复办法，需要重开课题或等后台修复。')}[f.kind];

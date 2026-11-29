@@ -342,6 +342,45 @@ function realOutcome(value){
  if(value.pending===true||names.some(x=>REAL_ACCEPTED.has(x)))return 'accepted';
  return names.some(x=>REAL_CONFIRMED.has(x))?'confirmed':'accepted';
 }
+// ---- Long jobs and the backend lock. GET /overview (project_host.py overview) holds the project store lock, projects._lock, for the whole
+// read (10-45 s on the real data). Every other project GET takes the same lock: history (project_intake.py:852), models/actions and
+// models read (project_model.py), stage1/stage2/contract views (project_host.py:505, 608, 920), the project list and read
+// (project_intake.py:159, 807), the source and query reads (project_stage1_source_service.py:1130, project_stage1_queries.py:191).
+// So there is no read that avoids it. A source job's guard, which waits 2 s for that lock, loses to a refresh that started first.
+// While a long job runs, the timer therefore sends nothing; the page waits for the job's own limit and reads once afterwards.
+// Limits the service shows: a source job's grant expires_at (unix s, source service view), a model job's started_at + reservation_seconds
+// (project_model.py _public_job), the query permit's expires_at_unix. None of them? A fixed estimate, and the page says it is one.
+const REAL_LONG_ACTIVE=['reserved','intent-recorded','queued','dispatching','running','acquiring','parsing','submitted','in_progress'];
+const REAL_LONG_FALLBACK_S=300,REAL_LONG_RECHECK_S=60;
+let realLongPause=null;
+function realUnixSeconds(value){return typeof value==='number'&&Number.isFinite(value)?value:typeof value==='string'&&Number.isFinite(Date.parse(value))?Date.parse(value)/1000:null;}
+function realLongJob(){
+ const s=rt.overview?.stage1,m=rt.overview?.models,keys=[],limits=[];
+ const add=(key,limit)=>{keys.push(key);limits.push(realUnixSeconds(limit));};
+ for(const j of Object.values(s?.source_execution?.jobs||{}))if(REAL_LONG_ACTIVE.includes(j.status))add('source:'+j.key,s.source_execution.grants?.[j.grant_ref]?.expires_at);
+ const modelJobs=[...Object.values(m?.jobs||{}),...(m?.active_jobs||[])];
+ for(const j of modelJobs)if(j&&j.operation!=='plan-search'&&REAL_LONG_ACTIVE.includes(j.status)&&!keys.includes('model:'+j.key)){const start=realUnixSeconds(j.started_at);add('model:'+j.key,start!==null&&Number.isFinite(j.reservation_seconds)?start+j.reservation_seconds:null);}
+ const q=s?.query_execution;
+ if(q){const jobs=Object.values(q.jobs||{}).filter(j=>REAL_LONG_ACTIVE.includes(j.status));if(jobs.length||REAL_LONG_ACTIVE.includes(q.status)||q.status==='dispatch-unobserved')add('query:'+jobs.map(j=>j.key).join(','),q.expires_at_unix);}
+ if(!keys.length)return null;
+ return {key:keys.join('|'),until:limits.some(x=>x===null)?null:Math.max(...limits)};
+}
+// true: do not read /overview on this tick
+function realRefreshPaused(){
+ const job=realLongJob(),now=Date.now();
+ if(!job){realLongPause=null;return false;}
+ if(!realLongPause||realLongPause.key!==job.key){
+  const limit=job.until===null?null:job.until*1000;
+  realLongPause={key:job.key,estimated:limit===null,until:limit===null?now+REAL_LONG_FALLBACK_S*1000:Math.min(limit,now+86400000)};
+  realLongPause.seconds=Math.max(0,Math.ceil((realLongPause.until-now)/1000));
+  livePaint();
+ }
+ if(now<realLongPause.until)return true;
+ // the limit has passed: read now, and after that at most once a minute
+ realLongPause.until=now+REAL_LONG_RECHECK_S*1000;realLongPause.estimated=false;
+ return false;
+}
+function realLongPauseNote(){return realLongPause&&Date.now()<realLongPause.until?{seconds:realLongPause.seconds,estimated:realLongPause.estimated}:null;}
 // Every POST passes here once: whether one was sent and how it ended is read from realLastPost, never guessed.
 const realOldRequest=liveRequest;
 liveRequest=async function(path,body,...rest){

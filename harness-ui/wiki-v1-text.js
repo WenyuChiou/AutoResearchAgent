@@ -2078,6 +2078,8 @@ const v1Text = {
  "已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。": {en:"Queued: the service put this submission in a queue and has not started it. Click Refresh progress to follow it; do not click again.", tw:"已排隊：服務把這次送出排進了佇列，還沒有開始執行。按「重新整理進度」看進展，不要重複按。"},
  "已派发": {en:"Dispatched", tw:"已派發"},
  "已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。": {en:"Dispatched, waiting for the result: the service handed this query to its worker and the result is recorded only when it arrives. Progress is in the note above about an action without a result; do not click again.", tw:"已派發，正在等結果：服務已把這次查詢派出去，結果出來後才會記入。進度見上面「有一個動作還沒有結果」，不要重複按。"},
+ "作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。": {en:"A job is running. Automatic refresh is paused so it does not interfere; the page will look at the result in about {n} seconds{est}. Click Refresh progress to look now.", tw:"作業進行中，為避免干擾暫停自動重新整理，預計 {n} 秒後查看結果{est}。想現在看，按「重新整理進度」。"},
+ "（页面估计，服务没有给出作业上限）": {en:" (a page estimate; the service gives no limit for the job)", tw:"（頁面估計，服務沒有給出作業上限）"},
  "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"},
  "这个课题的检索所有权已经在用了，不需要再恢复。": {en:"Search ownership of this topic is already in use; nothing needs restoring.", tw:"這個課題的檢索所有權已經在使用了，不需要再恢復。"},
  "点「刷新进度」确认当前状态。": {en:"Click Refresh progress to confirm the current state.", tw:"按「重新整理進度」確認目前狀態。"},

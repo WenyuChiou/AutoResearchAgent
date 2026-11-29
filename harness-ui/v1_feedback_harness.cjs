@@ -16,6 +16,9 @@ const sha = char => char.repeat(64);
 
 function build({lang = 'zh'} = {}) {
  const handlers = {};
+ // a clock the test moves by hand (Date.now and new Date() follow it)
+ const clock = {now: 1_700_000_000_000};
+ class FakeDate extends Date { constructor(...args) { super(...(args.length ? args : [clock.now])); } static now() { return clock.now; } }
  const timers = [];
  const fetchLog = [];
  const server = {ledger: sha('a'), version: 1, papers: [{work_id: 'w1', title: 'Paper one', status: 'not-screened'}, {work_id: 'w2', title: 'Paper two', status: 'not-screened'}],
@@ -63,7 +66,7 @@ function build({lang = 'zh'} = {}) {
   apps: [app], document: documentStub, console: {warn() {}, error() {}, log() {}}, TextEncoder,
   crypto: {randomUUID: () => 'k-' + Math.random().toString(16).slice(2), subtle: require('node:crypto').webcrypto.subtle},
   sessionStorage: {getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)},
-  window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}}, fetch: fetchImpl,
+  window: {addEventListener() {}, RESEARCH_PROJECTS: {credential: 'c'}}, fetch: fetchImpl, Date: FakeDate,
   setTimeout: (fn, ms) => { const t = {fn, ms, done: false}; timers.push(t); return t; }, clearTimeout: t => { if (t) t.done = true; },
   esc: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
   rt: {busy: false, loading: false, pending: null, controlHeld: false, ref: 'p', error: '', epoch: 0, list: [], overview: null, atlas: null, history: null, native: null, modelHistory: null, meta: {kind: 'V7RuntimeConfiguration'}, selected: null, mode: 3},
@@ -85,6 +88,9 @@ function build({lang = 'zh'} = {}) {
  run('function liveBound(){const p=rt.overview?.project;return p?Object.fromEntries([\'revision\',\'input_version\',\'brief_sha256\'].map(k=>[k,p[k]])):{};}');
  run('function liveAtlasPath(){return null;} const liveWikiV1 = false; const liveWikiHomeActive = () => false; const liveWikiLang = () => true; const rl = (zh,en,tw=zh) => translated(apps[0],[zh,en,tw]);');
  run(slice(runtime, 'async function liveRequest(', 'async function liveRecover('));
+ // the automatic refresh decision (the timer itself is not loaded): liveAutoRefreshTick() is what the 10-second timer calls
+ const oldTick = !runtime.includes('function liveAutoRefreshTick(');
+ run(oldTick ? 'const liveAutoRefreshTick = ' + slice(runtime, 'setInterval(', ',10000);').slice('setInterval('.length) + ';' : slice(runtime, 'function liveRefreshWanted(', 'setInterval('));
  run(read('renderer/src/real-runtime.js'));
  // the feedback half of the Stage 1 ops page: wsBtn and what it draws after a click
  const ops = read('wiki-stage1-ops.js');
@@ -92,7 +98,7 @@ function build({lang = 'zh'} = {}) {
  run(slice(ops, 'function wsTag(', 'function wsReadonly('));
  run(slice(ops, '// The four fixed reasons from DESIGN 8.0', 'const wsArchiveText'));
  run('const wsScreenNames = v1Lazy({include:\'纳入\', exclude:\'排除\', pending:\'待定\', \'not-screened\':\'未筛选\'}); function wsLibraryRowFor(workId) { return (rt.library?.rows || []).find(row => row.work_id === workId); }');
- run(slice(ops, 'const WS_ACTIVE', 'function wsInflightNote()'));
+ run(slice(ops, 'const WS_ACTIVE', '// ---------- the plan job'));
  run('const wsReadonly = () => false;');
  // dispatch a click through the page's own document handlers, in registration order, honouring stopImmediatePropagation
  const attrsOf = control => control.attrs;
@@ -108,7 +114,7 @@ function build({lang = 'zh'} = {}) {
   const event = {type: 'click', target, preventDefault() {}, stopImmediatePropagation() { stopped = true; }, composedPath: () => [target]};
   for (const fn of handlers.click || []) { if (stopped) break; await fn(event); }
  };
- return {context, run, server, fetchLog, timers, handlers, control, click, app, documentStub, rt: context.rt, sha,
+ return {context, run, server, fetchLog, timers, clock, handlers, control, click, app, documentStub, rt: context.rt, sha,
   settle: async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); },
   fireTimers: () => { for (const t of timers.splice(0)) if (!t.done) t.fn(); }};
 }
