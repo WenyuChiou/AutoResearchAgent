@@ -178,6 +178,61 @@ def _failed_receipt(intake, principal, ref, binding, status):
     return None
 
 
+def _job_work(lane, job):
+    if lane == "model":
+        return job.get("work_ref")
+    scope = job.get("binding") or {}
+    return ((scope.get("scope") or {}).get("selected") or {}).get("work_id")
+
+
+def stop_fingerprint(state, work_ref, receipts, summary):
+    """Digest of what can change a stop at ``work_ref``; read-only, pure.
+
+    The stopped work's model/source jobs (status, retirement, reservation,
+    follow-up) and its intake receipts (status), the project's saved budgets
+    and current reservations, and the grant (ref, digest, status, bound). A
+    resume that would meet the same stop with the same digest changes nothing.
+    """
+    jobs = []
+    for lane, store in (
+        ("model", "model_operations"),
+        ("source", "stage1_source_operations"),
+    ):
+        for key, job in sorted(((state.get(store) or {}).get("jobs") or {}).items()):
+            if type(job) is dict and _job_work(lane, job) == work_ref:
+                jobs.append(
+                    [
+                        lane,
+                        key,
+                        job.get("status"),
+                        retired(job) if lane == "model" else None,
+                        job.get("provider_reserved"),
+                        (job.get("followup") or {}).get("status"),
+                    ]
+                )
+    resources = summary.get("resources") or {}
+    return sha(
+        canonical(
+            dict(
+                work_ref=work_ref,
+                jobs=jobs,
+                receipts=sorted(
+                    [row["key"], row["kind"], row["status"]]
+                    for row in receipts
+                    if row["work_ref"] == work_ref
+                ),
+                budgets=(state.get("settings") or {}).get("budgets"),
+                declared=resources.get("declared"),
+                reserved=resources.get("reserved"),
+                grant=[
+                    summary.get(name)
+                    for name in ("status", "grant_ref", "grant_sha256", "max_actions")
+                ],
+            )
+        )
+    )
+
+
 def _derives_used(intake, principal, ref, grant_ref):
     used = 0
     for (raw,) in intake.db.execute(
@@ -374,6 +429,10 @@ def _stage1_step(host, issuer, limits, dispatch):
                 **stop_place(credential, binding, reason, last),
             )
             out.pop("job_ref")
+            # Same digest the read-only resume check recomputes (P1-1).
+            out["state_sha256"] = inspect(credential, binding, key, live=True)[
+                "stop_state"
+            ](out["work_ref"])
             return out
 
         while True:
@@ -415,7 +474,18 @@ def _stage1_step(host, issuer, limits, dispatch):
     grant_api = []
 
     def inspect(credential, binding, key, *, live):
-        """Read-only progress and resume blockers; safe to poll, never writes."""
+        """Read-only progress and resume blockers; safe to poll, never writes.
+
+        No ledger replay while an attempt runs; when idle, the known-works count
+        is read again only after the project revision changed (P2-a).
+
+        The pre-resume outcome check covers model and source jobs only (the
+        lanes that spend external quota). Any other intake action left failed
+        or unknown is not checked here: the native loop stops at it before
+        dispatching its first step (project_stage1_continuation.py, unsafe
+        tracked receipt), so the attempt ends with action_count 0 and nothing
+        is resent (P2-c).
+        """
         if not grant_api:
             from wiki_stage1_run_grant_http import Stage1RunGrantApi
 
@@ -461,12 +531,36 @@ def _stage1_step(host, issuer, limits, dispatch):
                 == summary.get("grant_ref")
             }
             history_used, agent = 0, dict(decisions=0, pending=0, claims=0)
+            job_work = {
+                key: _job_work(lane, job)
+                for lane, store in (
+                    ("model", "model_operations"),
+                    ("source", "stage1_source_operations"),
+                )
+                for key, job in ((state.get(store) or {}).get("jobs") or {}).items()
+                if type(job) is dict
+            }
+            receipts = []
             for (raw,) in intake.db.execute(
                 "SELECT receipt FROM intake_actions WHERE principal=? AND project=?",
                 (principal, ref),
             ).fetchall():
                 history_used += 1
                 row = json.loads(raw)
+                request = row.get("request") or {}
+                if (
+                    row.get("kind") not in UNTRACKED_STEPS
+                    and request.get("input_version") == binding["input_version"]
+                ):
+                    receipts.append(
+                        dict(
+                            key=row.get("key"),
+                            kind=row.get("kind"),
+                            status=row.get("status"),
+                            work_ref=job_work.get(row.get("key"))
+                            or request.get("work_ref"),
+                        )
+                    )
                 if row.get("kind") not in AGENT_KINDS or row.get("status") != "saved":
                     continue
                 request = row.get("request") or {}
@@ -505,9 +599,7 @@ def _stage1_step(host, issuer, limits, dispatch):
             revision = state["revision"]
         cached = totals.get(ref)
         total = (
-            cached[1]
-            if live and cached is not None
-            else None
+            (None if cached is None else cached[1])
             if live
             else paper_total(credential, ref, revision)
         )
@@ -573,6 +665,9 @@ def _stage1_step(host, issuer, limits, dispatch):
                 ),
             ),
             blocker=blocker,
+            stop_state=lambda work_ref: stop_fingerprint(
+                state, work_ref, receipts, summary
+            ),
         )
 
     return StageStep(

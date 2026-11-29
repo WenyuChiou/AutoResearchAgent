@@ -1,6 +1,7 @@
 """Opt-in Host orchestration with trusted adapters and existing intake receipts."""
 
 from dataclasses import dataclass
+import json
 from datetime import datetime, timezone
 from threading import Lock
 from typing import Callable
@@ -67,6 +68,11 @@ class WikiProjectProgression:
         self._active = set()
         self._lock = Lock()
         self._runs = attempts_store.BackgroundAttempts(self.intake)
+        # Saved-result checks replay the Stage 1 ledger under the intake lock.
+        # A background slot's polling GET reuses the last answer while the
+        # project revision is unchanged (any intake write, including a saved
+        # delivery, bumps it) and skips the check while its attempt runs.
+        self._results = {}
 
     @staticmethod
     def _binding(project):
@@ -207,7 +213,12 @@ class WikiProjectProgression:
             # Consent reissue, a changed profile, or a new upstream hash cannot
             # create a second slot. The tracker still records the exact binding.
             key = "auto-" + sha(canonical([ref, binding["input_version"], stage]))
-            result = step.read_result(credential, binding.copy(), upstream, key)
+            if step.attempt is not None and not advance:
+                result = self._saved_result(
+                    credential, binding, step, upstream, key, project["revision"]
+                )
+            else:
+                result = step.read_result(credential, binding.copy(), upstream, key)
             if result is not None:
                 _check(_hash(result), "stage-progression-result-invalid")
                 output["stages"][stage] = {"status": "saved", "result_sha256": result}
@@ -290,10 +301,43 @@ class WikiProjectProgression:
             )
         return dict(output, status="saved")
 
+    def _saved_result(self, credential, binding, step, upstream, key, revision):
+        ref = binding["project_ref"]
+        if self._runs.alive(ref, key):
+            return None  # The attempt checks the result itself when it ends.
+        cached = self._results.get((ref, key))
+        if cached is not None and cached[0] == revision:
+            return cached[1]
+        result = step.read_result(credential, binding.copy(), upstream, key)
+        self._results[(ref, key)] = (revision, result)
+        return result
+
+    def _status_version(self, ref):
+        """Opaque marker that changes on every intake write (each step), every
+        attempt start or end, and when this process starts or stops a thread."""
+        with self.intake._lock:
+            row = self.intake.db.execute(
+                "SELECT state FROM intake_projects WHERE ref=?", (ref,)
+            ).fetchone()
+            revision = None if row is None else json.loads(row[0]).get("revision")
+            event = self.intake.db.execute(
+                "SELECT MAX(id) FROM intake_events WHERE project=?", (ref,)
+            ).fetchone()[0]
+            action = self.intake.db.execute(
+                "SELECT MAX(rowid) FROM intake_actions WHERE project=?", (ref,)
+            ).fetchone()[0]
+        return "-".join(
+            str(part)
+            for part in (revision, event or 0, action or 0, int(self._runs.alive(ref)))
+        )
+
     def _view(self, credential, output, binding, stage, step, *, live):
         """Read-only status of a background slot; never starts or writes."""
         ref, key = binding["project_ref"], output["key"]
-        claimed = self._receipt(credential, ref, key) is not None
+        claimed = self._receipt(credential, ref, key)
+        # P3-1: a claim that failed or is unknown is not a usable slot.
+        unsettled = claimed is not None and claimed.get("status") != "saved"
+        other = not live and self._runs.alive(ref)
         rows = attempts_store.load(self.intake, ref, key)
         last = attempts_store.public(rows[-1], live=live) if rows else None
         if live:
@@ -316,10 +360,26 @@ class WikiProjectProgression:
                 )
             )
         inspected = step.inspect(credential, binding.copy(), key, live=live)
-        if live:
+        if unsettled and not rows:
+            status = "stopped"
+            stop = dict(
+                reason="dispatch-claim-" + str(claimed.get("status")),
+                work_ref=None,
+                operation=None,
+                error_code=None,
+            )
+        if live or other:
             blocker = dict(code="stage-progression-attempt-running")
+        elif unsettled:
+            blocker = dict(
+                code="stage-progression-claim-unsettled",
+                claim_status=claimed.get("status"),
+            )
         else:
-            blocker = attempts_store.rule_blocker(rows) or inspected["blocker"]
+            blocker = (
+                attempts_store.rule_blocker(rows, inspected["stop_state"])
+                or inspected["blocker"]
+            )
             if blocker is None:
                 try:
                     self._consent(credential, binding, stage, step.profile_sha256)
@@ -334,7 +394,9 @@ class WikiProjectProgression:
             resume_blocked=blocker,
             **inspected["run"],
         )
-        return dict(output, status=status, run=run)
+        return dict(
+            output, status=status, status_version=self._status_version(ref), run=run
+        )
 
     def _background(
         self,
@@ -349,8 +411,8 @@ class WikiProjectProgression:
         check_deadline,
     ):
         ref, key = binding["project_ref"], output["key"]
-        live = self._runs.alive(ref)
-        if live or not advance:
+        live = self._runs.alive(ref, key)
+        if live or not advance or self._runs.alive(ref):
             view = self._view(credential, output, binding, stage, step, live=live)
             return dict(view, started=False)
         # An explicit POST with nothing running: the first attempt and every
@@ -368,13 +430,19 @@ class WikiProjectProgression:
             "stage-progression-consent-differs",
         )
         rows = attempts_store.load(self.intake, ref, key)
+        inspected = step.inspect(credential, binding.copy(), key, live=False)
         blocked = (
-            attempts_store.rule_blocker(rows)
-            or step.inspect(credential, binding.copy(), key, live=False)["blocker"]
+            attempts_store.rule_blocker(rows, inspected["stop_state"])
+            or inspected["blocker"]
         )
         if blocked is not None:
             raise attempts_store.refusal(**blocked)
-        if self._receipt(credential, ref, key) is None:
+        claimed = self._receipt(credential, ref, key)
+        if claimed is not None and claimed.get("status") != "saved":
+            raise attempts_store.refusal(
+                "stage-progression-claim-unsettled", claim_status=claimed.get("status")
+            )
+        if claimed is None:
             self._claim(
                 credential,
                 key,
@@ -410,7 +478,9 @@ class WikiProjectProgression:
             outcome["status"] = "saved" if saved is not None else "stopped"
             return outcome
 
-        number = self._runs.start(ref, key, rows, run, stage=stage)
+        number = self._runs.start(
+            ref, key, rows, run, stage=stage, current_state=inspected["stop_state"]
+        )
         view = self._view(credential, output, binding, stage, step, live=True)
         return dict(
             view,

@@ -50,7 +50,7 @@ LIMITS = dict(
 
 
 class BackgroundE2ETests(unittest.TestCase):
-    def build(self, *, model_calls=4, fail_second=True):
+    def build(self, *, model_calls=4, fail_second=True, on_call=None):
         stack = ExitStack()
         self.addCleanup(stack.close)
         original = delivery_fixture.submit_body
@@ -77,6 +77,8 @@ class BackgroundE2ETests(unittest.TestCase):
 
             class Reader:
                 def run(self, key, prompt, deadline):
+                    if on_call is not None:
+                        on_call(index)
                     if index == 1 and fail_second:
                         raise RuntimeError("scripted provider failure before reserve")
                     event = dict(
@@ -166,14 +168,23 @@ class BackgroundE2ETests(unittest.TestCase):
             stages={"stage1": {"profile_sha256": RUNTIME, "max_dispatches": 1}},
         )
         raw = canonical(consent)
-        self.service = WikiProjectProgression(
-            host,
-            read_consent=lambda _, __: (raw, sha(raw)),
-            steps={
-                "stage1": _stage1_step(host, self.issuer, LIMITS, host.continue_stage1)
-            },
-        )
-        stack.callback(self.service.close, 30)
+
+        def make_service():
+            # A new service object on the same data = a restarted Host process.
+            service = WikiProjectProgression(
+                host,
+                read_consent=lambda _, __: (raw, sha(raw)),
+                steps={
+                    "stage1": _stage1_step(
+                        host, self.issuer, LIMITS, host.continue_stage1
+                    )
+                },
+            )
+            stack.callback(service.close, 30)
+            return service
+
+        self.make_service = make_service
+        self.service = make_service()
         self.expected = (project["input_version"], project["brief_sha256"])
 
     def advance(self):
@@ -286,6 +297,34 @@ class BackgroundE2ETests(unittest.TestCase):
         )
         print("E2E budget total seconds", round(time.monotonic() - begin, 1))
 
+    def test_second_attempt_really_spends_again_up_to_the_budget(self):
+        # Project budget: two model calls for two papers. Attempt 1 is stopped
+        # (Host shutdown) right after the first call; attempt 2, on a restarted
+        # service, really makes the second call; the total equals the budget.
+        def stop_after_first(index):
+            if index == 0:
+                self.service._runs._stop.set()
+
+        self.build(model_calls=2, fail_second=False, on_call=stop_after_first)
+        self.assertTrue(self.advance()["started"])
+        first = self.settle()["run"]
+        self.assertEqual(first["stop"]["reason"], "host-stopped")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(first["budget"]["model_calls"], dict(used=1, max=2))
+        self.service = self.make_service()
+        resumed = self.advance()
+        self.assertEqual(resumed["attempt_number"], 2)
+        second = self.settle()["run"]
+        print(
+            "E2E spend-again attempt-2 stop",
+            second["stop"],
+            second["attempt"]["action_count"],
+        )
+        self.assertEqual(len(self.calls), 2)  # the second call happened in attempt 2
+        self.assertEqual(second["budget"]["model_calls"], dict(used=2, max=2))
+        self.assertGreater(second["attempt"]["action_count"], 0)
+        self.assertEqual(second["papers"]["done"], 2)
+
     def test_overview_read_time_with_a_real_ledger_and_about_2048_rows(self):
         """Measurement only: real Stage 1 ledger (2 papers) plus ~2048 action rows."""
         import json
@@ -352,6 +391,60 @@ class BackgroundE2ETests(unittest.TestCase):
         db.commit()
         self.assertEqual(measure("filled"), 2048)
         print("OVERVIEW-LEDGER-TIMING", json.dumps(timings))
+
+        # Intake lock held by one status read: cold (fresh service, the old
+        # behaviour on every poll) versus a repeated poll on an idle slot.
+        import threading
+
+        class TimedLock:
+            def __init__(self, inner):
+                self.inner, self.local, self.held = inner, threading.local(), 0.0
+
+            def acquire(self, *args, **kwargs):
+                got = self.inner.acquire(*args, **kwargs)
+                if got:
+                    depth = getattr(self.local, "depth", 0)
+                    if depth == 0:
+                        self.local.began = time.perf_counter()
+                    self.local.depth = depth + 1
+                return got
+
+            def release(self):
+                self.local.depth -= 1
+                if self.local.depth == 0:
+                    self.held += time.perf_counter() - self.local.began
+                self.inner.release()
+
+            __enter__ = acquire
+
+            def __exit__(self, *_):
+                self.release()
+
+        intake = self.case.intake
+        original = intake._lock
+        held = {}
+        try:
+            for name, read in (
+                (
+                    "status cold (= every poll before)",
+                    lambda s: s.read(TOKEN, self.ref),
+                ),
+                ("status warm (idle poll now)", lambda s: s.read(TOKEN, self.ref)),
+                (
+                    "saved-result check alone (repeated on every poll before)",
+                    lambda s: self.case.delivery.read(TOKEN, self.ref),
+                ),
+                ("host.overview", lambda s: self.host.overview(TOKEN, self.ref)),
+            ):
+                if name.startswith("status cold"):
+                    service = self.make_service()
+                intake._lock = TimedLock(original)
+                read(service)
+                held[name] = round(intake._lock.held, 3)
+                intake._lock = original
+        finally:
+            intake._lock = original
+        print("STATUS-LOCK-HOLD rows=2048", json.dumps(held))
 
 
 if __name__ == "__main__":

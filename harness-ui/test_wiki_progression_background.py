@@ -194,8 +194,10 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
                 "error_code",
                 "action_count",
                 "slices",
+                "state_sha256",
             },
         )
+        self.assertEqual(type(body["status_version"]), str)
         self.assertEqual(
             (run["attempts_used"], run["attempts_max"], run["resumable"]),
             (1, 32, True),
@@ -325,6 +327,7 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
                 code="stage1-run-resume-blocked-same-stop",
                 reason="durable-action-validation-failed",
                 work_ref=None,
+                message=attempts_store.SAME_STOP_NEXT,
             ),
         )
         calls = len(self.slices.calls)
@@ -333,7 +336,58 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
             (status, refused["error"]), (409, "stage1-run-resume-blocked-same-stop")
         )
         self.assertEqual(refused["reason"], "durable-action-validation-failed")
+        self.assertIn("nothing changed since the last attempt", refused["message"])
         self.assertEqual(len(self.slices.calls), calls)
+        # Something material changed (one more project source reservation):
+        # exactly one more attempt is allowed, then unchanged blocks again.
+        self.fetches = 0
+        self.reserve_source(TOKEN, self.ref, "changed-reservation")
+        self.assertTrue(self.get()["run"]["resumable"])
+        status, resumed = self.post()
+        self.assertEqual((status, resumed["attempt_number"]), (200, 5))
+        self.settle()
+        status, refused = self.post()
+        self.assertEqual(
+            (status, refused["error"]), (409, "stage1-run-resume-blocked-same-stop")
+        )
+        self.assertEqual(len(self.slices.calls), calls + 1)
+
+    def test_handled_paper_unblocks_same_stop_once(self):
+        # The stop names a real failed intake action of one paper; handling
+        # it (its saved status changes) allows one more attempt.
+        self.start([("held", "durable-action-failed")] * 8)
+        self.create(max_actions=8)
+        project = self.intake.read(TOKEN, self.ref)
+        failed = dict(
+            bound_body(project, "paper-x-step"),
+            work_ref="work-paper-x",
+        )
+
+        def broken(*_):
+            raise ValueError("authored failure")
+
+        with self.assertRaises(SessionApiError):
+            self.intake._perform(
+                "local-viewer", self.ref, "model-authorization", failed, broken
+            )
+        for _ in range(4):
+            self.assertTrue(self.post()[1]["started"])
+            self.settle()
+        body = self.get()
+        self.assertEqual(body["run"]["stop"]["work_ref"], "work-paper-x")
+        self.assertEqual(body["run"]["resume_blocked"]["work_ref"], "work-paper-x")
+        self.assertEqual(self.post()[0], 409)
+        # Simulated reconciliation of that paper's action (status changes).
+        (raw,) = self.intake.db.execute(
+            "SELECT receipt FROM intake_actions WHERE key='paper-x-step'"
+        ).fetchone()
+        row = dict(json.loads(raw), status="reconciled-fixture")
+        self.intake.db.execute(
+            "UPDATE intake_actions SET receipt=? WHERE key='paper-x-step'",
+            (canonical(row).decode(),),
+        )
+        self.assertTrue(self.get()["run"]["resumable"])
+        self.assertEqual(self.post()[1]["attempt_number"], 5)
 
     def test_attempt_cap_per_slot(self):
         reasons = [("held", "stale-frontier"), ("held", "handler-failed")] * 4
@@ -390,15 +444,107 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         self.create(max_actions=8)
         self.slices.gate = threading.Event()
         self.post()
-        shutdown = self.service.close(0.2)  # a slice is in flight: not killed
-        self.assertEqual(shutdown["active_attempt_threads"], 1)
-        self.slices.gate.set()
-        self.settle()
+        result = {}
+        closer = threading.Thread(target=lambda: result.update(self.service.close(10)))
+        closer.start()
+        time.sleep(0.2)
+        self.slices.gate.set()  # the step in flight finishes; no new step starts
+        closer.join(15)
+        self.assertEqual(result, dict(threads_joined=True, active_attempt_threads=0))
         body = self.get()
         self.assertEqual(body["run"]["stop"]["reason"], "host-stopped")
         self.assertEqual(body["run"]["attempt"]["action_count"], 1)
         self.assertEqual(len(self.slices.calls), 1)
         self.assertEqual(self.post()[1]["error"], "stage-progression-host-stopping")
+
+    def test_shutdown_wait_timeout_is_recorded_truthfully_once(self):
+        self.start(["derive", "derive", "derive"])
+        self.create(max_actions=8)
+        self.slices.gate = threading.Event()
+        key = self.post()[1]["key"]
+        shutdown = self.service.close(0.2)  # a step is in flight: not killed
+        self.assertEqual(shutdown, dict(threads_joined=False, active_attempt_threads=1))
+        (row,) = attempts_store.load(self.intake, self.ref, key)
+        self.assertEqual(
+            (row["ended"]["reason"], row["ended"]["recorded_by"]),
+            ("host-stopped-before-step-boundary", "host-shutdown"),
+        )
+        self.slices.gate.set()
+        self.settle()
+        ends = self.intake.db.execute(
+            "SELECT COUNT(*) FROM intake_events WHERE project=? AND kind=?",
+            (self.ref, attempts_store.ENDED),
+        ).fetchone()[0]
+        self.assertEqual(ends, 1)  # the thread's own late end record is suppressed
+        self.assertEqual(len(self.slices.calls), 1)  # no further step started
+        self.assertEqual(
+            self.get()["run"]["stop"]["reason"], "host-stopped-before-step-boundary"
+        )
+
+    def test_second_attempt_spends_again_until_the_cap_refuses(self):
+        # Project budget two source reads: attempt 1 spends one and stops;
+        # attempt 2 really spends the second, then its next fetch is refused.
+        self.fetches = 0
+        budgets = dict(
+            model_calls=3, seconds=120, search_calls=3, source_reads=2, rounds=2
+        )
+        self.start(
+            ["source", ("held", "stale-frontier"), "source", "source"], budgets=budgets
+        )
+        self.create(max_actions=8)
+        self.post()
+        self.settle()
+        first = self.get()["run"]
+        self.assertEqual(
+            (self.fetches, first["budget"]["source_reads"]["used"]), (1, 1)
+        )
+        self.post()
+        self.settle()
+        second = self.get()["run"]
+        self.assertEqual(self.fetches, 2)
+        self.assertEqual(second["attempt"]["action_count"], 2)
+        self.assertEqual(second["budget"]["source_reads"], dict(used=2, max=2))
+        self.assertEqual(
+            (second["stop"]["reason"], second["stop"]["error_code"]),
+            ("handler-failed", "project-resource-budget-exhausted"),
+        )
+
+    def test_unsettled_claim_is_not_a_usable_slot(self):
+        self.start()
+        self.create(max_actions=8)
+        key = self.get()["key"]
+        project = self.intake.read(TOKEN, self.ref)
+        row = dict(
+            project_ref=self.ref,
+            key=key,
+            kind="stage-progression-dispatch",
+            request_sha256=sha(key.encode()),
+            request=dict(key=key, input_version=project["input_version"]),
+            status="failed",
+        )
+        self.intake.db.execute(
+            "INSERT INTO intake_actions VALUES(?,?,?,?,?)",
+            (
+                "local-viewer",
+                self.ref,
+                key,
+                row["request_sha256"],
+                canonical(row).decode(),
+            ),
+        )
+        body = self.get()
+        self.assertEqual(
+            (body["status"], body["run"]["stop"]["reason"]),
+            ("stopped", "dispatch-claim-failed"),
+        )
+        self.assertEqual(
+            body["run"]["resume_blocked"]["code"], "stage-progression-claim-unsettled"
+        )
+        status, refused = self.post()
+        self.assertEqual(
+            (status, refused["error"]), (409, "stage-progression-claim-unsettled")
+        )
+        self.assertEqual(self.slices.calls, [])
 
     def test_restart_reads_host_restarted_and_waits_for_an_explicit_post(self):
         self.start([("held", "stale-frontier")] * 3)
@@ -549,6 +695,75 @@ class DerivedHistoryAndHelpersTests(Fixture, unittest.TestCase):
         status, again = self.create(max_actions=200)  # replay resends the saved value
         self.assertEqual((status, again["max_history_actions"]), (200, expected))
         self.assertEqual(self.state(), before)
+
+    def test_stop_digest_changes_only_with_material_state(self):
+        from wiki_project_progression_http import stop_fingerprint
+
+        state = {
+            "settings": {"budgets": {"model_calls": 1}},
+            "model_operations": {
+                "jobs": {"j1": {"status": "failed-or-unknown", "work_ref": "w1"}}
+            },
+        }
+        receipts = [
+            dict(key="r1", kind="model-authorization", status="failed", work_ref="w1")
+        ]
+        summary = dict(
+            status="active",
+            grant_ref="g",
+            grant_sha256="a" * 64,
+            max_actions=8,
+            resources=dict(declared={"model_calls": 1}, reserved={"model_calls": 1}),
+        )
+        base = stop_fingerprint(state, "w1", receipts, summary)
+        self.assertEqual(
+            base,
+            stop_fingerprint(
+                json.loads(json.dumps(state)), "w1", list(receipts), dict(summary)
+            ),
+        )
+        raised = json.loads(json.dumps(state))
+        raised["settings"]["budgets"]["model_calls"] = 2
+        handled = json.loads(json.dumps(state))
+        handled["model_operations"]["jobs"]["j1"]["status"] = "content-review-pending"
+        for changed in (
+            stop_fingerprint(raised, "w1", receipts, summary),  # budget limit raised
+            stop_fingerprint(handled, "w1", receipts, summary),  # job handled
+            stop_fingerprint(state, "w1", [dict(receipts[0], status="saved")], summary),
+            stop_fingerprint(
+                state,
+                "w1",
+                receipts,
+                dict(
+                    summary,
+                    resources=dict(
+                        declared={"model_calls": 2}, reserved={"model_calls": 1}
+                    ),
+                ),
+            ),  # declared budget
+            stop_fingerprint(
+                state,
+                "w1",
+                receipts,
+                dict(
+                    summary,
+                    resources=dict(
+                        declared={"model_calls": 1}, reserved={"model_calls": 0}
+                    ),
+                ),
+            ),  # budget used
+            stop_fingerprint(
+                state, "w1", receipts, dict(summary, status="revoked")
+            ),  # grant
+        ):
+            self.assertNotEqual(changed, base)
+        # Another paper's change does not unblock this one.
+        other = json.loads(json.dumps(state))
+        other["model_operations"]["jobs"]["j2"] = {
+            "status": "running",
+            "work_ref": "w2",
+        }
+        self.assertEqual(stop_fingerprint(other, "w1", receipts, summary), base)
 
     def test_job_classes(self):
         self.assertEqual(
