@@ -66,3 +66,19 @@ test('a library read that fails for any other reason is shown as a failed read, 
  assert.equal(h.rt.libraryError?.code, 'HTTP 500');
  assert.match(h.context.wsReadError(h.rt.libraryError), /data-ws-read-error/);
 });
+
+test('after a failed library read the next refresh asks again and loads the candidates (never stuck on an empty table)', async () => {
+ const h = withP18(build());
+ const base = h.server.override;
+ let fail = true;
+ h.server.override = (url, init) => REQUEST.test(url) && fail ? {status: 500, body: {error: 'HTTP 500'}} : base(url, init);
+ await h.run('liveRefresh')('p'); await h.settle();
+ assert.equal(h.rt.library, null);
+ assert.ok(h.rt.libraryError);
+ fail = false;
+ h.fetchLog.length = 0;
+ await h.run('liveRefresh')('p'); await h.settle();
+ assert.equal(h.fetchLog.filter(call => REQUEST.test(call.url)).length, 1);
+ assert.equal(h.rt.library?.rows.length, 113);
+ assert.equal(h.rt.libraryError, null);
+});

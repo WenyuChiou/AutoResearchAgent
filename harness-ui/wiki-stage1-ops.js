@@ -64,7 +64,7 @@ const wsActCodes = v1Lazy({
  'stage1-screening-library-binding-differs': ['已保存的筛选记录和页面看到的不一致。', '点「刷新进度」，核对后再决定。'],
  'model-permit-expired': ['模型授权已经过期，授权只在设定的时间内有效。', '重新授权一次，再运行。'],
  'model-permit-call-budget-exhausted': ['这次授权允许的调用次数已经用完。', '再授权一次，再运行。'],
- 'query-ledger-capacity-exhausted': ['这次检索没有发出：检索台账（这个课题存放检索记录的目录）已接近大小上限，再发一条查询会写不下它的新记录，所以服务在发出之前就拒绝了。没有向任何检索来源发出请求，原有记录没有改动。', '不要重复点。上限写死在程序里（约 2 GB、4096 个文件，发送前还要留出 64 MB、256 个文件的余量），页面里没有调整它的入口，换更小的查询批次也没用。需要后台处理这个课题的检索台账，或新建一个课题。'],
+ 'query-ledger-capacity-exhausted': ['这次检索没有发出：检索台账（这个课题存放检索记录的目录）已接近大小上限，再发一条查询会写不下它的新记录，所以服务在发出之前就拒绝了。没有向任何检索来源发出请求，原有记录没有改动。这次仍然占用了 1 次检索名额，预留的秒数也没有退还。', '不要重复点。上限写死在程序里（约 2 GB、4096 个文件，发送前还要留出 64 MB、256 个文件的余量），页面里没有调整它的入口，换更小的查询批次也没用。需要后台处理这个课题的检索台账，或新建一个课题。'],
  'query-permit-budget-or-expiry': ['检索授权不能用了：额度用完、已过期或快过期，或这次的返回条数超出了授权的上限。', '重新授权已保存查询。'],
  'project-query-snapshot-semantics-differ': ['保存的输入和当前配置不一致，不能继续。', '这一步需要后台处理；原始记录里有具体差异。'],
  'query-unreconciled-action': ['上一条查询的意图还没有完成落账，所以不能发下一条。', '等几秒，点「刷新进度」；仍不行就到操作历史核对上一条的结果。'],
@@ -449,9 +449,9 @@ function wsInflight() {
 // planned_queries.py, e.g. query-ledger-capacity-exhausted): nothing was sent. The newest such row is shown on the query step.
 function wsQueryRefusedNote() {
  const q = rt.overview?.stage1?.query_execution;
- const rows = wsRowsOf(q?.query_history?.history).filter(row => row?.outcome === 'refused-known-unsent');
- const row = rows.at(-1);
- if (!row) return '';
+ // Only when the newest row is the refusal: a query that succeeded after it makes the older refusal history, not news.
+ const row = wsRowsOf(q?.query_history?.history).at(-1);
+ if (row?.outcome !== 'refused-known-unsent') return '';
  const code = String(row.error?.code ?? '');
  const [reason, next] = wsActReasonFor(code) || [v1t('这次检索没有发出：服务在发出之前就拒绝了，没有向检索来源发出请求。'), v1t('看技术细节里的原因码，处理后再点一次。')];
  return `<div class="live-error ws-err" role="alert" data-ws-query-refused>${wsTag('block', v1t('没有发出'))} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details></div>`;
