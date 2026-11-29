@@ -88,6 +88,7 @@ function v94fEditRefused(app){
 async function v94fSend(app,retry=false){
  const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  const context=v94fContext(app),state=context&&v94fState(context);if(!state||state.busy||!state.pending)return;
+ if(typeof v1Precheck==='function'&&v1Precheck(projectPath(context.binding.project_ref,'stage3/planning/'+state.pending.action),trigger))return;
  const operation=state.pending,epoch=rt.epoch;state.busy=true;operation.refused=false;state.error='';state.status='';livePaint();
  try{
   const row=await liveRequest(projectPath(context.binding.project_ref,'stage3/planning/'+operation.action),JSON.parse(JSON.stringify(operation.body)),trigger);

@@ -72,6 +72,7 @@ async function wsAdvance() {
  const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const p = rt.overview?.project, ref = rt.ref;
  if (!p || wsLock() || wsReadonly()) return;
+ if (typeof v1Precheck === 'function' && v1Precheck(projectPath(ref,'progression'), trigger)) return;
  rt.busy = true; rt.error = ''; livePaint();
  let outcome;
  try {
@@ -729,12 +730,13 @@ const wsPrevRequest = liveRequest;
 liveRequest = async function (path, body, ...rest) {
  try { return await wsPrevRequest(path, body, ...rest); }
  catch (error) {
-  wsLastFailure = {message:error.message, kind:!body ? 'read' : error.status >= 400 && error.status < 500 ? 'refused' : 'submit'};
+  wsLastFailure = {message:error.message, kind:!body ? 'read' : error.v1Refused ? 'not-sent' : error.status >= 400 && error.status < 500 ? 'refused' : 'submit'};
   throw error;
  }
 };
 function wsErrorText(code) {
  const kind = wsLastFailure?.message === code ? wsLastFailure.kind : 'unknown';
+ if (kind === 'not-sent') return v1t('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。');
  if (kind === 'refused') return v1t('这次操作没有完成，服务拒绝了这次提交；已保存的内容没有丢，原因见下面的技术细节。');
  if (kind === 'submit') return v1t('这次提交没有完成，结果还要核对；不会自动重发，原因见下面的技术细节。');
  if (kind === 'read') return v1t('这次读取没有完成；已经读到的内容没有丢，原因见下面的技术细节。');

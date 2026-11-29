@@ -1931,6 +1931,7 @@ const v1Text = {
  "对话许可没有通过核对，界面只读，发送关闭": {en:"The chat permit did not pass the check; the interface is read only and sending is off", tw:"對話許可沒有通過核對，介面唯讀，傳送關閉"},
  "「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。": {en:"“{step}” was stopped: this action has no explanation in this language that you could confirm, so nothing was sent. Switch to Simplified Chinese to continue.", tw:"「{step}」被攔下了：這個操作沒有可確認的本語言說明，所以沒有送出。請切換到簡體中文再繼續。"},
  "这个操作": {en:"this action", tw:"這個操作"},
+ "页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。": {en:"The page did not send this request (this language has no explanation for it). Switch to Simplified Chinese to continue.", tw:"頁面沒有送出這次請求（目前語言缺少說明），請切換到簡體中文再操作。"},
  "这次没有发送：请切到简体中文再继续": {en:"Not sent. Switch to Simplified Chinese to continue.", tw:"沒有送出。請切換到簡體中文再繼續。"},
  "这段说明还没有本语言版本，请切到简体中文再操作": {en:"This explanation has no version in this language yet. Switch to Simplified Chinese before acting.", tw:"這段說明還沒有本語言版本，請切換到簡體中文再操作"}
 
@@ -2147,7 +2148,7 @@ function v1Interaction(event) {
  const path = event?.composedPath ? event.composedPath() : [event?.target];
  const origin = path[0];
  if (!origin?.closest) return;
- if (event.type === 'click' && typeof apps !== 'undefined' && apps[0]?.v1Alert?.guard && !origin.closest('[data-v1-alert]')) apps[0].v1Alert = null; // a user action ends the note
+ if (event.type === 'click' && typeof apps !== 'undefined' && apps[0]?.v1GuardNote && !origin.closest('[data-v1-guard-notice]')) apps[0].v1GuardNote = null; // a user action ends the note
  if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
  if (event.type === 'change' && origin.type !== 'file') return;
  const control = origin.closest('button, input, form, select, textarea');
@@ -2196,14 +2197,38 @@ function v1WriteGuard(where, control) {
  error.v1Text = v1GuardNotice(rec);
  throw error;
 }
-// The visible side of a refusal, driven by render state: the note is kept in app.v1Alert (the alert area under the page
-// title, drawn again after every repaint by v1AlertMount). It is removed by the next click anywhere else, by a change of
-// language and by leaving the page. It says which step was stopped and how to go on, in the current language.
+// The visible side of a refusal, driven by render state. The note lives in app.v1GuardNote and is drawn by
+// v1GuardMount after every render: in the card of the control that was stopped when that card can be found again
+// (the control is looked up by its data-* attributes, because a repaint replaces the element), otherwise in the alert
+// area under the page title. It ends with the next click, a change of language or leaving the page, and says in the
+// current language which step was stopped and how to go on.
+function v1GuardSelector(control) {
+ const names = (control?.getAttributeNames ? control.getAttributeNames() : []).filter(n => n.startsWith('data-') && n !== 'data-v1-write');
+ return names.slice(0, 3).map(n => { const v = control.getAttribute?.(n); return /^[\w-]{1,40}$/.test(v || '') ? '[' + n + '="' + v + '"]' : '[' + n + ']'; }).join('');
+}
 function v1GuardNotice(rec) {
  const step = rec.text || v1t('这个操作');
  const text = v1t('「{step}」被拦下了：这个操作没有可确认的本语言说明，所以没有发送。请切到简体中文再继续。', {step});
- if (typeof v1Notice === 'function') v1Notice(text, false, true);
+ if (typeof apps !== 'undefined' && apps[0]) {
+  const place = typeof v1PlaceKey === 'function' ? v1PlaceKey(apps[0]) : '';
+  apps[0].v1GuardNote = {text, lang: v1Locale(), place, selector: v1GuardSelector(rec.control)};
+  if (typeof livePaint === 'function') livePaint(); else v1GuardMount(apps[0]);
+ }
  return text;
+}
+function v1GuardMount(app) {
+ const note = app?.v1GuardNote;
+ if (!note || !app.el?.querySelector) return;
+ if (note.lang !== v1Locale() || (typeof v1PlaceKey === 'function' && note.place !== v1PlaceKey(app))) { app.v1GuardNote = null; return; }
+ for (const old of app.el.querySelectorAll?.('[data-v1-guard-notice]') || []) old.remove?.();
+ const html = `<div class="v1-alert warn" role="alert" data-v1-guard-notice><div><b>${esc(note.text)}</b></div></div>`; // the alert look; its class also keeps it visible in the Stage pages
+ const control = note.selector ? app.el.querySelector(note.selector) : null;
+ const card = control && (control.closest('[data-v1-card]') || control.closest('section'));
+ if (card) { card.insertAdjacentHTML('afterbegin', html); return; }
+ const content = app.el.querySelector('.hs-content');
+ if (!content) return;
+ const heading = content.querySelector(':scope > .hs-heading, :scope > .v1-head, :scope > [data-v1-later-page] > .v1-head, :scope > [data-v1-global] > .v1-head');
+ if (heading) heading.insertAdjacentHTML('afterend', html); else content.insertAdjacentHTML('afterbegin', html);
 }
 // Before a handler stores a pending request or any state: true when the guard refuses (the note is already shown).
 function v1Precheck(where, trigger) {
@@ -2222,7 +2247,7 @@ if (typeof queueMicrotask === 'function' && typeof v7AfterRender !== 'undefined'
   const previous = v7AfterRender;
   v7AfterRender = function(app) {
    previous(app);
-   if (app === apps[0]) v1GateCards(app.el);
+   if (app === apps[0]) { v1GateCards(app.el); v1GuardMount(app); }
   };
  });
 }

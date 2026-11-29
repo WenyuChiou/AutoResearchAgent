@@ -89,6 +89,7 @@ async function wikiStage2Load(state, submit) {
   if (state !== wikiStage2State || state.busy) return;
   const [ref, inputVersion, brief] = state.basis;
   if (JSON.stringify(wikiStage2Basis()) !== JSON.stringify(state.basis)) return;
+  if (submit && typeof v1Precheck === 'function' && v1Precheck(projectPath(ref, "stage2/continuation"), trigger)) return;
   state.busy = true;
   state.selection = null; state.selectionError = "";
   try {

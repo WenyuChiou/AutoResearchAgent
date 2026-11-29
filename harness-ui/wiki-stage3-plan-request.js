@@ -59,6 +59,7 @@ function wikiS3RequestLine(view) {
  const unknown = mine && (!job || job.status === 'intent-recorded') && job?.request_sha256 === mine.sha ? mine : null;
  if (unknown) return {tone:'warn', tag:v1t('结果未知'), detail:[unknown.code, ...detail],
   text:v1t('刚才的生成请求没有收到回答，结果还不清楚：模型可能已经调用过。不会重发；先只读核对'), buttons:[inspect, read]};
+ if (error?.v1Refused) return {tone:'warn', tag:v1t('被拦下'), detail, text:v1t('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。'), buttons:[read]};
  if (error) return {tone:error.refused ? 'warn' : 'err', tag:error.refused ? v1t('被拦下') : v1t('出错'), detail,
   text:(error.refused ? v1t('请求被拒绝：服务没有接受这一步，原来的记录没有变。') : v1t('这一步没有完成；已保存的内容没有丢。')) + v1t('原因代码在技术细节里，不会自动重发。'), buttons:[read]};
  // A timeout or I/O failure after the run was accepted is an unknown outcome (DESIGN 8.0), never "blocked" -- until a
@@ -106,6 +107,7 @@ async function wikiS3PlanAction(app, act) {
  const request = {...view.default_request};
  const body = act === 'prepare' ? request : act === 'run' ? {...request, request_sha256:job?.request_sha256, confirmed:true} : {...request, request_sha256:job?.request_sha256};
  if (act !== 'prepare' && !body.request_sha256) return;
+ if (typeof v1Precheck === 'function' && v1Precheck(projectPath(ref, 'stage3/planning/' + act), trigger)) return;
  wikiS3Req.busy.set(ref, act); wikiS3Req.error = null; livePaint();
  try {
   const answer = await liveRequest(projectPath(ref, 'stage3/planning/' + act), body, trigger);
@@ -124,7 +126,7 @@ async function wikiS3PlanAction(app, act) {
   if (act === 'recover') wikiS3Req.recoverCheck = null;
   if (act === 'run') { wikiS3Req.check = null; wikiS3Req.notRun.delete(ref); if (!refused) wikiS3Req.unknown.set(ref, {sha:body.request_sha256, code}); }
   if (epoch !== rt.epoch || ref !== rt.ref) return;
-  if (!(act === 'run' && !refused)) wikiS3Req.error = {code, refused};
+  if (!(act === 'run' && !refused)) wikiS3Req.error = {code, refused, v1Refused:!!error.v1Refused};
  } finally {
   wikiS3Req.busy.delete(ref);
  }

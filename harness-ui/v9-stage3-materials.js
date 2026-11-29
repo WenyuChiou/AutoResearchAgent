@@ -34,6 +34,7 @@ async function v95MaterialUpload(app){
  const context=v94fContext(app),state=context&&v94fState(context),upload=state?.materialUpload;
  if(!upload||state.busy||state.pending||upload.target!==v95MaterialTarget(state))return;
  const epoch=rt.epoch,current=()=>v94fCurrent(context,epoch,app)&&upload.target===v95MaterialTarget(state);
+ if(typeof v1Precheck==='function'&&v1Precheck('/api/v9/upload/start',trigger))return;
  state.busy=true;state.error='';livePaint();
  try{
   const bytes=new Uint8Array(await upload.file.arrayBuffer());

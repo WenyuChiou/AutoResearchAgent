@@ -220,6 +220,7 @@ async function wsgSubmit() {
  if (!project || cache?.state !== 'read' || wsgSubmitGate(cache.value, project)) return;
  const max = cache.value.grant_creation.max_seconds, ref = rt.ref;
  form.key = form.key || 'wsg-' + (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2));
+ if (typeof v1Precheck === 'function' && v1Precheck('stage1-run-grant', trigger)) return;
  form.busy = true; form.result = null; livePaint();
  const body = {key: form.key, input_version: project.input_version, brief_sha256: project.brief_sha256,
   plan_manifest_sha256: project.plan?.manifest_sha256, user_input: form.words, confirmed: true, operations: wsgSelectedOps(project),

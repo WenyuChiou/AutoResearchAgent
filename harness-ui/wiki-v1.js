@@ -129,16 +129,16 @@ render = function(app) {
 
 // DESIGN 2.5 / 8.3 alert bar under the page title. One at a time; it belongs to the page it was raised on.
 function v1PlaceKey(app) { return [app.page, app.stage, rt.ref].join('|'); }
-function v1Notice(text, recover, guard) {
+function v1Notice(text, recover) {
  const app = apps[0];
- app.v1Alert = {key:v1PlaceKey(app), tone:'warn', title:text, sub:'', guard:!!guard, lang:v1Locale(), buttons:recover ? [[v1t('核对上次提交'), 'data-v1-recover']] : []};
+ app.v1Alert = {key:v1PlaceKey(app), tone:'warn', title:text, sub:'', buttons:recover ? [[v1t('核对上次提交'), 'data-v1-recover']] : []};
  livePaint();
 }
 function v1AlertMount(app) {
  const content = app.el.querySelector('.hs-content');
  const a = app.v1Alert;
  if (!content || !a) return;
- if (a.key !== v1PlaceKey(app) || (a.guard && a.lang !== v1Locale())) { app.v1Alert = null; return; }
+ if (a.key !== v1PlaceKey(app)) { app.v1Alert = null; return; }
  const html = `<div class="v1-alert ${a.tone}" role="${a.tone === 'err' ? 'alert' : 'status'}" data-v1-alert><div><b>${esc(a.title)}</b>${a.sub ? `<span>${esc(a.sub)}</span>` : ''}</div><div class="v1-alert-actions">${a.buttons.map(([label, attrs], i) => `<button type="button" class="v1-btn sm ${i === 0 && a.primary ? 'primary' : ''}" ${attrs}>${esc(label)}</button>`).join('')}<button type="button" class="v1-link" data-v1-alert-close>${v1t('关掉提示')}</button></div></div>`;
  const heading = content.querySelector(':scope > .hs-heading, :scope > .v1-head, :scope > [data-v1-later-page] > .v1-head, :scope > [data-v1-global] > .v1-head');
  if (heading) heading.insertAdjacentHTML('afterend', html); else content.insertAdjacentHTML('afterbegin', html);

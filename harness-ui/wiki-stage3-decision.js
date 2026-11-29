@@ -9,6 +9,7 @@ const wikiS3DecTextBytes = 4096;
 const wikiS3DecLabels = v1Lazy({'accept':'接受计划', 'revise-then-review':'按建议修改后再评审', 'return-to-stage2':'退回 Stage 2 重选'});
 // Interface table (stage3-decision-backend-1127.md, 审查后更新 and 复核后第二次更新); the raw code goes in technical details.
 const wikiS3DecCodes = v1Lazy({
+ 'v1-write-without-card-gate':'页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。',
  'explicit-stage3-decision-required':'需要你明确确认后才能保存。',
  'stage3-decision-invalid':'决定的选项不在三个选项里，请重新选。',
  'stage3-decision-text-invalid':'理由的格式不对，没有保存。',
@@ -229,6 +230,7 @@ async function wikiS3DecSave(app) {
  const key = wikiS3DecKey();
  const body = {...binding, key, decision:pick, text:state.text, confirmed:true};
  const basis = v93Identity(), epoch = rt.epoch;
+ if (typeof v1Precheck === 'function' && v1Precheck(projectPath(ref, 'stage3/planning/decide'), trigger)) return;
  wikiS3Dec.busy.set(ref, key); state.error = null; state.confirming = false; state.summarySaved = null; livePaint();
  let outcome = 'unknown', code = '';
  try {

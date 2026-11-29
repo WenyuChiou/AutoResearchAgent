@@ -306,6 +306,7 @@ async function wikiChatSend(app) {
  const ctl = wikiChatCtl(app), here = wikiChatCurrent(app), project = rt.overview?.project;
  const draft = ctl.drafts[ctl.key] || '';
  if (ctl.sending || wikiChatDraftReason(draft) || !project || project.project_ref !== rt.ref || !Number.isInteger(project.input_version) || !project.brief_sha256) return;
+  if (typeof v1Precheck === 'function' && v1Precheck('chat/send', trigger)) return;
  const session = ctl.forceNew ? '' : (ctl.state?.sessions || []).slice(-1)[0]?.id || '';
  // The same words keep the same key, so a repeated click replays the saved turn instead of a new one.
  if (!ctl.pendingSend || ctl.pendingSend.text !== draft) ctl.pendingSend = {text:draft, key:'wc-' + (crypto.randomUUID ? crypto.randomUUID().replaceAll('-', '') : Math.random().toString(16).slice(2).padEnd(24, '0'))};
@@ -334,6 +335,7 @@ async function wikiChatAnswer(app, turnId) {
  const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app), turn = wikiChatTurns(ctl.state).find(t => t.id === turnId), pending = turn?.pending;
  if (!pending || ctl.sending) return;
+ if (typeof v1Precheck === 'function' && v1Precheck('chat/answer', trigger)) return;
  const value = {};
  for (const q of pending.questions || []) {
   const text = String(ctl.answers[turnId + '|' + q.id] || '').trim();
@@ -355,6 +357,7 @@ async function wikiChatDecline(app, turnId) {
  const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app), pending = wikiChatTurns(ctl.state).find(t => t.id === turnId)?.pending;
  if (!pending || ctl.sending) return;
+ if (typeof v1Precheck === 'function' && v1Precheck('chat/answer', trigger)) return;
  const key = ctl.key;
  ctl.sending = true; wikiChatPaint(app);
  try {
@@ -369,6 +372,7 @@ async function wikiChatSimple(app, route, turnId, done) {
  const trigger = (typeof v1Trigger === 'function' ? v1Trigger() : null);
  const ctl = wikiChatCtl(app);
  if (ctl.sending || !turnId) return;
+ if (typeof v1Precheck === 'function' && v1Precheck('chat/' + route, trigger)) return;
  const key = ctl.key;
  ctl.sending = true; ctl.notice = null; wikiChatPaint(app);
  try {

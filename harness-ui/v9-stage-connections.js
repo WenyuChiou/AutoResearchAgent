@@ -173,6 +173,8 @@ async function v9ConnectionRead(view) {
   finally { view.reading = false; if (v9ConnectionCurrent(view)) livePaint(); }
 }
 function v9ConnectionReason(code, http, stage) {
+  if (code === 'v1-write-without-card-gate')
+    return rl('页面没有发出这次请求（当前语言缺少说明），请切到简体中文再操作。','The page did not send this request (this language has no explanation for it). Switch to Simplified Chinese to continue.','頁面沒有送出這次請求（目前語言缺少說明），請切換到簡體中文再操作。');
   if (code === 'stage2-continuation-activation-required')
     return rl('还差本项目的 Stage 2 启用同意。请查看本版启用记录并确认原提议。','Stage 2 needs your consent. Review this version’s activation record and confirm its original offer.','還差本專案的 Stage 2 啟用同意。請查看本版啟用紀錄並確認原提議。');
   if (code === 'stage2-controller-current-input-required')
@@ -317,6 +319,7 @@ async function v9ReconnectStage(view) {
   const {basis,stage,row}=view, ref=basis.project_ref;
   const body={revision:basis.revision,input_version:basis.input_version,brief_sha256:basis.brief_sha256,
     stage,profile_sha256:row.profile_sha256,confirmed:true,key:v9ReconnectKey()};
+  if(typeof v1Precheck==='function'&&v1Precheck(projectPath(ref,'connections'),trigger))return;
   rt.busy=true;livePaint();
   let answered=false;
   try {
@@ -355,6 +358,7 @@ async function v9RegisterStage(view, action) {
   const serialized=JSON.stringify(pending), storage='v7-pending-action';
   const owns=()=>rt.pending===pending && JSON.stringify(pending)===serialized && sessionStorage.getItem(storage)===serialized;
   const clear=()=>{sessionStorage.removeItem(storage);rt.pending=null;};
+  if(typeof v1Precheck==='function'&&v1Precheck(pending.path,trigger))return;
   sessionStorage.setItem(storage,serialized);
   rt.pending=pending;rt.busy=true;livePaint();
   try {
