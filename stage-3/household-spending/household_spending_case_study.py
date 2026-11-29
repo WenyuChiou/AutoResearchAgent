@@ -33,8 +33,8 @@ TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
 OBSERVED = "images/observed-bls.png"
 WORKFLOW = "images/household-loop.png"
 SQ1_COMPARISON = "images/sq1-quarterly-comparison.png"
-AGING = "images/sq2-preset-spending-median-band.png"
-FEEDBACK = "images/sq3-feedback-spending-median-band.png"
+AGING = "images/sq2-preset-two-seeds-2x2.png"
+FEEDBACK = "images/sq3-feedback-two-seeds-2x2.png"
 
 SQ1_SCORES = [
     ["Method", "Level error", "Correct rises or falls"],
@@ -43,16 +43,16 @@ SQ1_SCORES = [
     ["Seasonal ridge", "12.36%", "50 / 80"],
 ]
 AGE_MIX_CAPTION = (
-    "Table 4. U.S. spending differences in 2030 on the main price and income path. "
-    "Each price column compares aging and fixed age mixes under that rule. The common base is fixed-mix spending with preset gasoline prices. "
-    "Extra gaps are in percentage points, calculated before rounding."
+    "Table 4. Preliminary 2030 medians from two paired runs on the same CBO path. "
+    "Each column compares the aging and fixed age mixes under that rule. "
+    "Percentages share the fixed-mix, preset-price spending base. The last column shows the additional gap."
 )
 AGE_MIX_SPENDING = [
     ["Age mix", "65+ share", "Preset price", "Price feedback", "Extra gap (pp)"],
-    ["2025 fixed mix", "28.22%", "0.00%", "0.00%", "0.00"],
-    ["+5 pp", "33.22%", "−1.71%", "−1.75%", "−0.04"],
-    ["+10 pp", "38.22%", "−3.42%", "−3.53%", "−0.11"],
-    ["+15 pp", "43.22%", "−5.13%", "−5.34%", "−0.22"],
+    ["2025 fixed mix", "28.22%", "0.00%", "0.00%", "0.000"],
+    ["+5 pp", "33.22%", "−1.71%", "−1.94%", "−0.234"],
+    ["+10 pp", "38.22%", "−3.42%", "−3.70%", "−0.278"],
+    ["+15 pp", "43.22%", "−5.13%", "−5.53%", "−0.400"],
 ]
 
 Cell = str | tuple[tuple[str, str], ...]
@@ -268,21 +268,21 @@ def main() -> None:
     text("The historical comparison looks at typical spending. To estimate **total spending** in the next section, we multiply each group’s average by the number of households it represents.")
 
     text("### SQ2 · Spending under Population Aging")
-    text("- Each age mix uses the same **preset prices and income**. By 2030, the **65+ share** rises by 5, 10, or 15 percentage points above fixed age shares. Both future comparisons use **temperature 0**.")
-    text(with_note('On the main path, annual U.S. spending in 2030 is <strong>3.42% lower</strong> in the +10-point scenario than with fixed age shares.', study_figure(AGING, "Quarterly spending gaps in four regions and the United States with preset gasoline prices", "Figure 4.", "Quarterly spending gaps from fixed age shares under preset gasoline prices. Lines show the median across five price and income paths. Shading spans their full range. Within each comparison, shared price and income changes largely cancel.")))  # @stepover
-    text("- With preset gasoline prices, **aging slows spending growth**. On the main path from 2026 to 2030, annual U.S. spending grows **7.00%** in the +10-point case and **10.03%** with fixed age shares.")
-    text("What changes if gasoline purchases affect later prices?")
+    text("- The 65+ share rises by **5, 10 or 15 percentage points** by 2030. Households use projected prices and incomes.")
+    text(with_note('In the <strong>+10-point</strong> case, U.S. spending in 2030 is <strong>3.42% below</strong> the fixed age mix.', study_figure(AGING, "Quarterly spending gaps in four regions and the United States with preset gasoline prices", "Figure 4.", "Quarterly spending gaps from fixed age shares with preset gasoline prices. Lines show the median of two runs. Shading spans their range.")))  # @stepover
+    text("- Annual spending **grows in all four cases**. It grows more slowly as the share of older households rises.")
+    text("Next, we let gasoline purchases affect later pump prices.")
 
     text("### SQ3 · Spending with Gasoline Feedback")
-    text("- In the **two-way simulation**, gasoline purchases affect inventories and later pump prices. Other prices and income follow the same paths used in SQ2. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [How storage affects prices](https://www.eia.gov/energyexplained/gasoline/price-fluctuations.php)")
-    text(with_note('On the <strong>same scale as SQ2</strong>, the spending gap stays close to the result with preset gasoline prices.', study_figure(FEEDBACK, "Quarterly spending gaps in four regions and the United States with gasoline price feedback", "Figure 5.", "Quarterly medians and ranges across the same five paths as Figure 4. Both figures use fixed-age spending with preset gasoline prices as the base on each path. Gasoline spending adjustments from the main path are applied to all five.")))  # @stepover
-    text("- A separate check with **four fuel purchasing rules** points in the same direction for the U.S. total in 2030. The size of the effect is less certain when gasoline inventories fall outside their historical range.")
-    text("- **Gasoline price feedback slightly widens the spending gap**. In the +10-point case on the main path, the annual gap in 2030 grows from **3.42% to 3.53%**. Lower pump prices account for most of the extra **0.11 percentage points**.")
+    text("- Household purchases change **gasoline inventories**, which affect **later pump prices**.")
+    text(with_note('U.S. spending in 2030 is lower in the <strong>+10-point</strong> case than with fixed age shares. The gap equals <strong>3.70% of reference spending</strong>.', study_figure(FEEDBACK, "Quarterly spending gaps with gasoline price feedback across four regions and the United States", "Figure 5.", "Quarterly spending gaps from fixed age shares with gasoline price feedback. Reference spending uses fixed age shares and preset gasoline prices. Lines show the median of two runs. Shading spans their range.")))  # @stepover
+    text("- In the **+10-point** case, gasoline spending is **about 12% lower** than with fixed age shares. Households buy fewer gallons at lower prices.")
+    text("- Gasoline makes up **about 3.6%** of spending under fixed age shares. Most of the spending gap comes from purchases outside gasoline.")
 
     text("## 04 · Discussion")
     text("### National Spending in 2030")
     text("- The fixed age mix keeps **2025 age shares**. Spending can still grow as prices and income change.")
-    text(with_note('<strong>Aging accounts for most of the spending gap</strong>. On the main path, gasoline price feedback widens it by <strong>0.04 to 0.22 percentage points</strong> across the three cases.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
+    text(with_note('<strong>Age composition accounts for most of the gap</strong>. Feedback adds <strong>0.23 to 0.40 percentage points</strong> across the three cases in the two-run medians.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
     text("- Read the results as **differences between scenarios**. The LLM underestimates U.S. spending in 2025, and our shifts in age shares are larger than the published projection. [Harvard JCHS projections, Table A-1](https://www.jchs.harvard.edu/sites/default/files/research/files/harvard_jchs_household_projections_mccue_2024.pdf)")
 
     text("## 05 · Conclusion")
