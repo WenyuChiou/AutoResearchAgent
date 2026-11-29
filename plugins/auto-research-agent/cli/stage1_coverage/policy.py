@@ -1,6 +1,7 @@
 """Operational coverage stopping; scientific truth remains externally reviewed."""
 
 from stage1_ledger.semantics import SUCCESS
+from .rounds import PROVIDER_TOTAL_RULE
 
 
 def pending_reviews(state):
@@ -50,9 +51,33 @@ def query_complete(state, query):
         query["outcome"] in SUCCESS
         and set(query["attempted_backends"])
         == set(state.backends_for(query["arguments"]))
-        and state.receipts.get(query["event_id"], {}).get("truncated") is False
-        and query["result_count"] < state.binding["limit"]
+        and state.truncation(query) != "truncated"
     )
+
+
+def acknowledged_truncations(state):
+    """Carry each accepted truncation, its provider facts and reason verbatim."""
+    rows = []
+    for event_id, query in state.completed.items():
+        if state.truncation(query) != "acknowledged":
+            continue
+        receipt = state.receipts[event_id]
+        rows.append(
+            dict(
+                query_event_id=event_id,
+                receipt_event_id=receipt["event_id"],
+                coverage=query["arguments"].get("coverage", {}),
+                query=query["arguments"].get("query"),
+                operation=query["arguments"].get("operation", "search"),
+                limit=state.binding["limit"],
+                truncated_backends=receipt["truncation_acknowledgment"][
+                    "truncated_backends"
+                ],
+                rationale=receipt["truncation_acknowledgment"]["rationale"],
+                note=receipt["note"],
+            )
+        )
+    return rows
 
 
 def evaluate(state):
@@ -155,7 +180,7 @@ def evaluate(state):
             if claim_id is not None:
                 ref = state.evidence.claims[claim_id]["source_ref"]
                 refs[ref["artifact_id"]] = ref
-    return dict(
+    result = dict(
         clusters=coverage,
         recent_complete=recent_complete,
         closest_verified_work_ids=verified,
@@ -169,3 +194,7 @@ def evaluate(state):
         scope="operational-stop-based-on-recorded-reviews",
         scientific_truth="not-evaluated",
     )
+    if state.rule() == PROVIDER_TOTAL_RULE:
+        result["truncation_rule"] = PROVIDER_TOTAL_RULE
+        result["acknowledged_truncations"] = acknowledged_truncations(state)
+    return result
