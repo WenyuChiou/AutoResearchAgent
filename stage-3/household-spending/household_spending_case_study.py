@@ -26,7 +26,7 @@ sys.path.insert(0, str(WHEEL))
 from edtrace import text
 
 ENTRY = Path(__file__).stem
-STUDY_TITLE = 'A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback'
+STUDY_TITLE = 'Population Aging and U.S. Household Spending in a Large Language Model Simulation'
 PROMPT_PDF = "sources/recorded-spending-prompt.pdf"
 SUPPLEMENT_PDF = "sources/supplementary-material.pdf"
 TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
