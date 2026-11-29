@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 from stage1_ledger.store import Ledger
 from stage1_ledger.journal import decode, mutation, contained
+from .evidence import agent_assessor
 from .plan import validate_bundle
 from .rounds import PROVIDER_TOTAL_RULE, CoverageReplay, require
 from .writer_lock import hold_writer_lock, owner_record
@@ -106,6 +107,10 @@ class CoverageLedger(Ledger):
         # Structured actor; omission (historical callers) is read as unrecorded.
         require(
             assessor_type in {None, "agent", "human"}, "coverage-review-assessor-type"
+        )
+        require(
+            not (assessor_type == "human" and agent_assessor(assessor)),
+            "coverage-review-assessor-type-conflict",
         )
         previous = evidence.reviews.get(work_id)
         payload = dict(

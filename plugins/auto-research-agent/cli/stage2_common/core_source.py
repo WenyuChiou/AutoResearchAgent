@@ -299,15 +299,10 @@ def validate_core_source(packet, root):
         )
         observed = [row for row in packet["literature"] if row["origin"] == "stage1"]
         if observed != stage2_literature(records, included):
-            # A packet imported before actor provenance may keep its exact
-            # projection only when it never asserted the old human label.
-            require(
-                not any(
-                    row.get("reading_status") == review_provenance.LEGACY_READING_STATUS
-                    for row in observed
-                ),
-                "legacy-human-review-label-reimport-required",
-            )
+            # A packet activated before actor provenance keeps its exact saved
+            # projection, so existing projects still open. Readers display its
+            # legacy label as review_provenance.LEGACY_DISPLAY; new imports
+            # always write the replayed actor instead.
             require(
                 observed
                 == [

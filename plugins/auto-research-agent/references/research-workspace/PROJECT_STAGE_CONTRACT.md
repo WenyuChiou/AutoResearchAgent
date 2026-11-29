@@ -378,17 +378,36 @@ the current screening decision:
 |---|---|
 | `human-screened` | Current decision is human; no earlier non-human decision. |
 | `agent-screened-unreviewed` | Current decision is an agent decision. |
-| `agent-screened-human-confirmed` | Current decision is human and keeps the value of the latest earlier agent decision. |
-| `agent-screened-human-overridden` | Current decision is human and changes that value. |
+| `agent-screened-human-confirmed` | Current decision is human; the latest earlier non-human decision is an agent decision with the same value. |
+| `agent-screened-human-overridden` | Current decision is human; that agent decision had a different value. |
+| `human-screened-prior-actor-unrecorded` | Current decision is human; the latest earlier non-human decision has no recorded actor (not guessed to be an agent). |
 | `screening-actor-unrecorded` | The current decision has no recorded actor type. |
 
+README and `coverage_and_stop.md` count these per current decision
+(include, exclude, pending, not screened) and count claims by verifier.
+
 A coverage review without `assessor_type` or a reading registration without
-`registered_by` is reported as `unrecorded`, never as human. Packages written
-before this field keep the historical `human-reviewed` label in their bytes;
-readers (Stage 2 import, Stage 2 input context) replay the actor from the same
-archived decision events (`basis: derived-from-legacy-delivery-events`) and
-never display the old label as a human review. A Stage 2 packet that still
-asserts it must be re-imported.
+`registered_by` is reported as `unrecorded`, never as human. `assessor_type`
+is declared by the writing service, not bound to an authorization like a
+human `DecisionEvent`; write and replay only reject `human` for an assessor
+named `agent:` or `ai:`. `reading_registered_by` cannot be replayed from the
+package itself (the registry is not archived there).
+
+Packages written before these fields keep the historical `human-reviewed`
+label in their bytes; nothing on disk is rewritten. That label never meant a
+person reviewed the paper:
+
+- the Stage 2 import and the Stage 2 input context replay the screening actor
+  from the archived decision events (`basis:
+  derived-from-legacy-delivery-events`, reading registration `unrecorded`)
+  and add the limitations `stage1-delivery-predates-reviewer-markers` and
+  `reviewer-unrecorded-legacy`;
+- the Harness UI and project atlas display the raw label as
+  `reviewer-unrecorded-legacy` ("Reviewer not recorded (legacy format)");
+- a Stage 2 packet activated before this change still opens unchanged; its
+  saved reports replay byte for byte, and the next ideation snapshot adds an
+  unresolved notice that the label is not a human review. A new import never
+  writes the label.
 
 The graph, complete library, notes and bibliography consume the same saved
 Index. The existing project screening-library panel exposes the real discovery

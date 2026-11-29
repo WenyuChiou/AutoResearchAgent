@@ -96,7 +96,7 @@
       "required": ["basis","screening_review","screening_decision_event_id","screening_decision_actor_type","superseded_agent_decision_event_id","claim_verifier_counts","coverage_review_actor_type","reading_registered_by"],
       "properties": {
         "basis": {"enum":["recorded-at-delivery","derived-from-legacy-delivery-events"]},
-        "screening_review": {"enum":["human","agent-unreviewed","agent-human-confirmed","agent-human-overridden","unrecorded","not-screened"]},
+        "screening_review": {"enum":["human","agent-unreviewed","agent-human-confirmed","agent-human-overridden","human-after-unrecorded","unrecorded","not-screened"]},
         "screening_decision_event_id": {"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},
         "screening_decision_actor_type": {"enum":["agent","human","unrecorded",null]},
         "superseded_agent_decision_event_id": {"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},

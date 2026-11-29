@@ -115,9 +115,14 @@ def _source_bytes(root, source, paper, *, host_replay=None):
 
 def _literature_projection(records, included):
     # Legacy "human-reviewed" labels are replaced by the recorded actor.
+    from stage1_deliverable.review_provenance import LEGACY_READING_STATUS
     from stage2_common.core_source import stage2_literature
 
-    return stage2_literature(records, included)
+    literature = stage2_literature(records, included)
+    # Only already activated packets may keep the legacy label (read-only).
+    if any(row.get("reading_status") == LEGACY_READING_STATUS for row in literature):
+        raise Stage2Error("stage2-import-legacy-human-review-label")
+    return literature
 
 
 def _comparison_text(handoff):
@@ -162,31 +167,11 @@ def _unresolved(records, unavailable, included):
             and claim["relation"] in {"pending", "unclear", "unverifiable", "context"}
         )
     )
+    from stage1_deliverable.review_provenance import review_notices
     from stage2_common.core_source import stage2_literature
 
-    for paper in stage2_literature(records, included):
-        provenance = paper.get("review_provenance")
-        if provenance is None or provenance["screening_review"] in {
-            "human",
-            "agent-human-confirmed",
-            "agent-human-overridden",
-        }:
-            continue
-        counts = provenance["claim_verifier_counts"]
-        note = (
-            "not reviewed by a human"
-            if provenance["screening_review"] == "agent-unreviewed"
-            else "screening actor unrecorded"
-        )
-        rows.append(
-            f"Paper {paper['work_id']}: the current screening decision "
-            f"{provenance['screening_decision_event_id']} is "
-            f"{paper.get('reading_status', provenance['screening_review'])} ({note});"
-            " its evidence claims were verified by "
-            f"agent={counts['agent']}, human={counts['human']}, "
-            f"unrecorded={counts['unrecorded']}. Confirm or override the "
-            "screening in Stage 1 before treating it as a human judgment."
-        )
+    # Recomputed from the packet literature, so ideation replacement keeps them.
+    rows.extend(review_notices(stage2_literature(records, included)))
     return rows
 
 

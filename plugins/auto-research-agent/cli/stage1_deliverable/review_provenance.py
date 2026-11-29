@@ -11,6 +11,12 @@ from copy import deepcopy
 ACTOR_TYPES = ("agent", "human")
 VERIFIER_KEYS = ("agent", "human", "unrecorded")
 LEGACY_READING_STATUS = "human-reviewed"
+# What every reader displays instead of the legacy label it cannot re-derive.
+LEGACY_DISPLAY = "reviewer-unrecorded-legacy"
+LEGACY_NOTICE = (
+    "This Stage 1 delivery was generated before reviewers were recorded;"
+    " its human-reviewed label does not mean a person reviewed the paper."
+)
 RECORDED = "recorded-at-delivery"
 DERIVED = "derived-from-legacy-delivery-events"
 # reading_status of a paper with a registered reading, keyed by screening review.
@@ -19,6 +25,7 @@ READING_STATUS = {
     "agent-unreviewed": "agent-screened-unreviewed",
     "agent-human-confirmed": "agent-screened-human-confirmed",
     "agent-human-overridden": "agent-screened-human-overridden",
+    "human-after-unrecorded": "human-screened-prior-actor-unrecorded",
     "unrecorded": "screening-actor-unrecorded",
 }
 LABELS = {
@@ -26,10 +33,19 @@ LABELS = {
     "agent-unreviewed": "agent-screened, not reviewed by a human",
     "agent-human-confirmed": "agent-screened, then confirmed by a human",
     "agent-human-overridden": "agent-screened, then overridden by a human",
+    "human-after-unrecorded": "human-screened after a decision with no recorded actor",
     "unrecorded": "screening actor unrecorded",
     "not-screened": "not screened",
 }
+DECISIONS = ("include", "exclude", "pending", "not-screened")
 REGISTERED_BY = (None, "agent", "human", "unrecorded")
+# Screening reviews Stage 2 lists as unresolved: no person decided them.
+UNREVIEWED = ("agent-unreviewed", "unrecorded")
+
+
+def display_status(value):
+    """The label shown to people; the legacy value is never shown as human."""
+    return LEGACY_DISPLAY if value == LEGACY_READING_STATUS else value
 
 
 def actor_type(value):
@@ -45,8 +61,9 @@ def screening_review(history):
     """Classify one work's ordered DecisionEvent history.
 
     Only the current decision counts. A current human decision that follows an
-    earlier non-human decision is a confirmation when it keeps the latest such
-    decision's value and an override when it changes it.
+    earlier agent decision is a confirmation when it keeps that decision's
+    value and an override when it changes it. When the latest earlier
+    non-human decision has no recorded actor, it is not guessed to be an agent.
     """
     if not history:
         return "not-screened", None
@@ -56,11 +73,13 @@ def screening_review(history):
     earlier = [d for d in history[:-1] if actor_type(d.get("actor_type")) != "human"]
     if not earlier:
         return "human", None
-    agent = earlier[-1]
-    confirmed = agent["new_decision"] == history[-1]["new_decision"]
+    previous = earlier[-1]
+    if actor_type(previous.get("actor_type")) != "agent":
+        return "human-after-unrecorded", None
+    confirmed = previous["new_decision"] == history[-1]["new_decision"]
     return (
         "agent-human-confirmed" if confirmed else "agent-human-overridden",
-        agent["event_id"],
+        previous["event_id"],
     )
 
 
@@ -141,27 +160,89 @@ def normalized_paper(paper, records):
 def summary_lines(records):
     """Plain counts shown in the README and coverage record."""
     papers = [normalized_paper(paper, records) for paper in records["papers"]]
-    reviews = [
-        paper["review_provenance"]["screening_review"]
-        for paper in papers
-        if "review_provenance" in paper
-    ]
+    rows = _rows(records)
     verifiers = [
         claim_verifier(claim["core_event"]["payload"])
         if "core_event" in claim
         else "unrecorded"
         for claim in records["claims"]
     ]
-    return [
+    lines = [
         "Screening provenance for "
         + str(len(papers))
-        + " papers (who made the current screening decision, replayed from"
-        " the recorded ledger events; an unrecorded actor is never counted as"
-        " a human):",
-        "; ".join(f"{LABELS[key]}: {reviews.count(key)}" for key in LABELS),
-        "Evidence claims by verifier: "
-        + "; ".join(f"{key}: {verifiers.count(key)}" for key in VERIFIER_KEYS),
+        + " papers, split by the current screening decision (who made that"
+        " decision, replayed from the recorded ledger events; an unrecorded"
+        " actor is never counted as a human):",
     ]
+    for decision in DECISIONS:
+        reviews = [
+            paper["review_provenance"]["screening_review"]
+            for paper in papers
+            if rows[paper["work_id"]]["screening_status"] == decision
+        ]
+        lines.append(
+            f"{decision} ({len(reviews)} papers): "
+            + "; ".join(f"{LABELS[key]}: {reviews.count(key)}" for key in LABELS)
+        )
+    lines.append(
+        "Evidence claims by verifier: "
+        + "; ".join(f"{key}: {verifiers.count(key)}" for key in VERIFIER_KEYS)
+    )
+    if not recorded(records):
+        lines.append(LEGACY_NOTICE)
+    return lines
+
+
+def screened_by_text(paper):
+    """One report line: who made the current screening decision, or None.
+
+    Stage 2 delivery reports are replayed byte for byte, so rows without
+    review_provenance (every packet activated before this field) render as
+    before; their legacy label is flagged through review_notices instead.
+    """
+    provenance = paper.get("review_provenance")
+    if provenance is None:
+        return None
+    return (
+        f"{LABELS[provenance['screening_review']]} (decision "
+        f"{provenance['screening_decision_event_id'] or 'none'}, actor "
+        f"{provenance['screening_decision_actor_type'] or 'none'}; reading "
+        f"registered by {provenance['reading_registered_by'] or 'none'})"
+    )
+
+
+def review_notices(literature):
+    """Stage 2 unresolved notices recomputed from the packet's own literature."""
+    notices = []
+    for paper in literature:
+        if paper.get("origin") != "stage1":
+            continue
+        provenance = paper.get("review_provenance")
+        if provenance is None:
+            if paper.get("reading_status") == LEGACY_READING_STATUS:
+                notices.append(
+                    f"Paper {paper['work_id']}: reading status {LEGACY_DISPLAY}. "
+                    + LEGACY_NOTICE
+                )
+            continue
+        if provenance["screening_review"] not in UNREVIEWED:
+            continue
+        counts = provenance["claim_verifier_counts"]
+        note = (
+            "not reviewed by a human"
+            if provenance["screening_review"] == "agent-unreviewed"
+            else "screening actor unrecorded"
+        )
+        notices.append(
+            f"Paper {paper['work_id']}: the current screening decision "
+            f"{provenance['screening_decision_event_id']} is "
+            f"{paper.get('reading_status', provenance['screening_review'])} ({note});"
+            " its evidence claims were verified by "
+            f"agent={counts['agent']}, human={counts['human']}, "
+            f"unrecorded={counts['unrecorded']}. Confirm or override the "
+            "screening in Stage 1 before treating it as a human judgment."
+        )
+    return notices
 
 
 def annotate_manifests(records, manifests):

@@ -110,7 +110,10 @@ class PureAgentDeliveryTests(unittest.TestCase):
             self.assertEqual(provenance["coverage_review_actor_type"], "unrecorded")
             self.assertEqual(provenance["reading_registered_by"], "unrecorded")
         lines = summary_lines(records)
-        self.assertIn("agent-screened, not reviewed by a human: ", lines[1])
+        # Counts are split by the current decision: include/exclude/pending/none.
+        self.assertTrue(lines[1].startswith("include ("))
+        self.assertIn("agent-screened, not reviewed by a human: 1", lines[1])
+        self.assertTrue(lines[3].startswith("pending ("))
         for name in ("README.md", "coverage_and_stop.md"):
             text = (root / name).read_text(encoding="utf-8")
             for line in lines:
@@ -159,21 +162,25 @@ class PureAgentDeliveryTests(unittest.TestCase):
             )
         )
         validate_packet(packet, root)
-        # A packet that kept the historical label is refused, even when rehashed.
-        legacy = deepcopy(packet)
-        for row in legacy["literature"]:
+        from stage2_ideation.integration import _replacement_unresolved
+
+        # An ideation replacement cannot drop the not-reviewed notice.
+        replacement, _ = _replacement_unresolved(packet, ["Model-only unknown."])
+        self.assertTrue(any("not reviewed by a human" in item for item in replacement))
+        # A changed provenance is still refused, even when rehashed.
+        changed = deepcopy(packet)
+        for row in changed["literature"]:
             if row["origin"] == "stage1":
-                row.pop("review_provenance")
-                row["reading_status"] = "human-reviewed"
-        upstream = legacy["upstream"]
+                row["review_provenance"]["screening_review"] = "human"
+        upstream = changed["upstream"]
         upstream["stage1_literature_sha256"] = stage1_projection_hash(
-            [row for row in legacy["literature"] if row["origin"] == "stage1"]
+            [row for row in changed["literature"] if row["origin"] == "stage1"]
         )
         upstream["binding_sha256"] = canonical_hash(
             {k: v for k, v in upstream.items() if k != "binding_sha256"}
         )
-        with self.assertRaisesRegex(Stage2Error, "legacy-human-review-label"):
-            validate_packet(legacy, root)
+        with self.assertRaisesRegex(Stage2Error, "literature-projection-mismatch"):
+            validate_packet(changed, root)
 
     def _check_legacy_records(self, records, included):
         from research_workspace_native.project_stage2_context import _work_review
@@ -201,6 +208,7 @@ class PureAgentDeliveryTests(unittest.TestCase):
             status, limitations = _work_review(paper, legacy)
             self.assertEqual(status["reading_status"], "agent-screened-unreviewed")
             self.assertIn("screening-agent-unreviewed", limitations)
+            self.assertIn("reviewer-unrecorded-legacy", limitations)
         for change in (
             # A current package can no longer state a human review at all.
             lambda r: r["papers"][0].update(reading_status="human-reviewed"),
@@ -265,6 +273,219 @@ class HumanConfirmationDeliveryTests(unittest.TestCase):
                 self.assertEqual(provenance["reading_registered_by"], "human")
             readme = (fixture["deliverable_dir"] / "README.md").read_text("utf-8")
             self.assertIn("agent-screened, then confirmed by a human: 1", readme)
+            # A self-declared human type cannot contradict an agent assessor name.
+            paper = next(p for p in records["papers"] if p["work_id"] in included)
+            ledger = fixture["ledger"]
+            before = len(ledger.events())
+            with self.assertRaisesRegex(Exception, "assessor-type-conflict"):
+                ledger.review_work(
+                    work_id=paper["work_id"],
+                    version_id=paper["version_id"],
+                    cluster_claims={},
+                    identity_status="unverifiable",
+                    identity_claims={},
+                    closest=False,
+                    assessor="agent:fixture",
+                    rationale="Conflicting fixture declaration.",
+                    assessor_type="human",
+                )
+            self.assertEqual(len(ledger.events()), before)
+
+
+class MixedDecisionDeliveryTests(unittest.TestCase):
+    def test_mixed_actors_are_reported_per_paper_and_counted_per_decision(self):
+        with current_core_stage1_case(
+            screened=True,
+            human_only=True,
+            extra_decisions=(("human",), ("agent",), ("agent", "human")),
+            assessor_type="human",
+            registered_by="human",
+        ) as fixture:
+            records = fixture["records"]
+            included = {row["work_id"] for row in fixture["handoff"]["papers"]}
+            self.assertEqual(_labelled_files(fixture["deliverable_dir"]), [])
+            self.assertGreaterEqual(len(records["papers"]), 4)
+            reviews = {
+                p["work_id"]: (
+                    p["reading_status"],
+                    p["review_provenance"]["screening_review"],
+                )
+                for p in records["papers"]
+            }
+            # The base fixture saved an earlier agent decision for this paper,
+            # so the person's include is an override, not a person-only screen.
+            for work in included:
+                self.assertEqual(
+                    reviews[work],
+                    ("agent-screened-human-overridden", "agent-human-overridden"),
+                )
+            excluded = sorted(
+                review for work, (_, review) in reviews.items() if work not in included
+            )
+            self.assertEqual(
+                excluded, ["agent-human-confirmed", "agent-unreviewed", "human"]
+            )
+            # Unread excluded papers stay discovery-only and still name a screener.
+            self.assertTrue(
+                all(
+                    status == "discovery-only"
+                    for work, (status, _) in reviews.items()
+                    if work not in included
+                )
+            )
+            readme = (fixture["deliverable_dir"] / "README.md").read_text("utf-8")
+            lines = {line.split(" (")[0]: line for line in readme.splitlines()}
+            self.assertIn(
+                "agent-screened, then overridden by a human: 1", lines["include"]
+            )
+            self.assertTrue(
+                lines["exclude"].startswith("exclude (3 papers): human-screened: 1")
+            )
+            for label in (
+                "agent-screened, not reviewed by a human: 1",
+                "agent-screened, then confirmed by a human: 1",
+            ):
+                self.assertIn(label, lines["exclude"])
+            self.assertTrue(lines["pending"].startswith("pending (0 papers)"))
+            library = (fixture["deliverable_dir"] / "screening_library.csv").read_text(
+                encoding="utf-8-sig"
+            )
+            for value in (
+                "human,human",
+                "agent-unreviewed,agent",
+                "agent-human-confirmed,human",
+            ):
+                self.assertIn(value, library)
+
+
+def _legacy_record_papers(records, registered_by):
+    """The pre-provenance producer: every saved reading said human-reviewed."""
+    for paper in records["papers"]:
+        if paper["reading_status"] != "discovery-only":
+            paper["reading_status"] = "human-reviewed"
+
+
+def _legacy_literature(records, included):
+    return [
+        {"origin": "stage1", **deepcopy(row)}
+        for row in sorted(records["papers"], key=lambda row: row["work_id"])
+        if row["work_id"] in included
+    ]
+
+
+class LegacyActivatedStage2Tests(unittest.TestCase):
+    def test_project_activated_before_markers_still_opens_and_never_shows_human(self):
+        from unittest.mock import patch
+
+        import stage2_common.core_source as core_source
+        from research_workspace_native.project_stage2 import ProjectStage2Service
+        from research_workspace_native.project_stage2_context import _work_review
+        from stage1_deliverable.review_provenance import (
+            LEGACY_DISPLAY,
+            display_status,
+            review_notices,
+        )
+        from stage2_check.report_html import render_selection_html
+        from stage2_check.run import export_selection
+        from stage2_common import validate_packet
+        from stage2_ideation.integration import _replacement_unresolved
+        from stage2_workflow import inspect_workflow
+
+        current_claim = core_source.project_claim
+
+        def legacy_claim(row):
+            value = current_claim(row)
+            value.pop("verified_by")
+            return value
+
+        # Produce, deliver and activate exactly as the code before this change
+        # did; then read the same saved project with the upgraded code.
+        legacy = [
+            patch(
+                "stage1_deliverable.review_provenance.record_papers",
+                _legacy_record_papers,
+            ),
+            patch(
+                "stage2_workflow.import_stage1._literature_projection",
+                _legacy_literature,
+            ),
+            patch("stage2_common.core_source.stage2_literature", _legacy_literature),
+            patch("stage2_common.core_source.project_claim", legacy_claim),
+            patch(
+                "stage1_deliverable.review_provenance.review_notices",
+                lambda literature: [],
+            ),
+        ]
+        for item in legacy:
+            item.start()
+        try:
+            with current_core_stage1_case(screened=True) as fixture:
+                try:
+                    packet, root = _activate_stage2(fixture, "legacy-activate")
+                finally:
+                    for item in legacy:
+                        item.stop()
+                    legacy = []
+                stage1 = [
+                    row for row in packet["literature"] if row["origin"] == "stage1"
+                ]
+                self.assertEqual(
+                    {row["reading_status"] for row in stage1}, {"human-reviewed"}
+                )
+                self.assertTrue(
+                    all(
+                        "verified_by" not in row
+                        for row in packet["evidence"]
+                        if row["origin"] == "stage1"
+                    )
+                )
+                # Saved files are never rewritten.
+                self.assertIn(
+                    "papers.jsonl", _labelled_files(fixture["deliverable_dir"])
+                )
+                case, ref = fixture["case"], fixture["project_ref"]
+                service = ProjectStage2Service(case.intake)
+                # Before the follow-up fix this raised
+                # legacy-human-review-label-reimport-required and the project was stuck.
+                binding = service.binding(ref)
+                self.assertEqual(read_json(binding["packet_path"]), packet)
+                validate_packet(packet, root)
+                public = service.read("alice-token", ref)
+                self.assertEqual(
+                    public["activation"]["stage2_status"],
+                    "ready-for-explicit-stage2-run",
+                )
+                workflow = inspect_workflow(
+                    binding["workflow_root"],
+                    expected_head=binding["workflow_head_sha256"],
+                )
+                checker = workflow["latest_snapshot"]["checker"]
+                export_selection(checker["root"])
+                selection = read_json(checker["root"] / "selection.json")
+                html = render_selection_html(selection, checker["packet"]["sources"])
+                # Saved Stage 2 reports replay byte for byte; no new lines here.
+                self.assertNotIn(b"Screened by", html)
+                for row in stage1:
+                    self.assertEqual(
+                        display_status(row["reading_status"]), LEGACY_DISPLAY
+                    )
+                notices = review_notices(packet["literature"])
+                self.assertEqual(len(notices), len(stage1))
+                self.assertTrue(all(LEGACY_DISPLAY in item for item in notices))
+                replacement, _ = _replacement_unresolved(packet, [])
+                self.assertTrue(set(notices) <= set(replacement))
+                records = fixture["records"]
+                for paper in records["papers"]:
+                    if paper["reading_status"] != "human-reviewed":
+                        continue
+                    status, limitations = _work_review(paper, records)
+                    self.assertEqual(
+                        status["reading_status"], "agent-screened-unreviewed"
+                    )
+                    self.assertIn(LEGACY_DISPLAY, limitations)
+        finally:
+            for item in legacy:
+                item.stop()
 
 
 class ScreeningReviewRuleTests(unittest.TestCase):
@@ -305,10 +526,30 @@ class ScreeningReviewRuleTests(unittest.TestCase):
                 ("agent-human-confirmed", "e000002"),
             ),
             ([event(1, None, "include")], ("unrecorded", None)),
+            # An earlier decision with no recorded actor is not guessed an agent.
+            (
+                [event(1, None, "include"), event(2, "human", "include")],
+                ("human-after-unrecorded", None),
+            ),
+            (
+                [
+                    event(1, "agent", "include"),
+                    event(2, None, "exclude"),
+                    event(3, "human", "include"),
+                ],
+                ("human-after-unrecorded", None),
+            ),
         ]
         for history, expected in cases:
             self.assertEqual(screening_review(history), expected)
         self.assertNotIn("human-reviewed", READING_STATUS.values())
+        from stage1_coverage.evidence import agent_assessor
+        from stage1_deliverable.review_provenance import display_status
+
+        self.assertEqual(display_status("human-reviewed"), "reviewer-unrecorded-legacy")
+        self.assertEqual(display_status("human-screened"), "human-screened")
+        self.assertTrue(agent_assessor("agent:alice") and agent_assessor("ai:model"))
+        self.assertFalse(agent_assessor("alice"))
 
 
 if __name__ == "__main__":
