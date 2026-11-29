@@ -35,7 +35,35 @@
 .PARAMETER Stop
   Stop the Wiki that this script started for the data directory, then exit.
 .PARAMETER Real
-  Reserved for connecting Codex. Not provided yet; exits with an explanation.
+  Real Stage 1 mode: the Wiki may search the web and call a model through Codex, which spends
+  quota. Nothing is assumed: every item below must be given explicitly, and a missing one stops
+  the script before anything starts (exit code 2):
+    -DataDir              the data root, spelled out (no default is used)
+    -QueryRuntime         the Stage 1 query runtime config file (alias -ConfigFile) ...
+    -QueryRuntimeSha256   ... and its SHA-256 (alias -ConfigSha256); a different hash is refused
+    -Codex                full path of the Codex executable
+    -CodexHome            a dedicated CODEX_HOME directory (it must already hold config.toml)
+    -RunLimits            the --run-limits JSON file; no default, the zero-quota file is refused
+    -Model                model name passed to Codex (the Wiki cannot start the model without it)
+  -MaterialsRoot is optional (default <DataDir>\materials, must already exist).
+  The script only passes these paths on. It never reads, writes or prints the content of those
+  files; the only exceptions are the SHA-256 of the query runtime file and the five numbers of the
+  run-limits file, which it shows in the confirmation. It stores no credential: the Codex login
+  stays in your own CODEX_HOME.
+  Before starting it prints what will happen (network, model calls, the limits) and asks for the
+  confirmation word START-REAL. For a non-interactive run pass it as -ConfirmReal START-REAL.
+  Anything else, or no answer, starts nothing (exit code 1).
+.PARAMETER PrintCommand
+  Print the command line the script would run (lines starting with ARA-MODE and ARA-COMMAND)
+  and exit without starting or creating anything. Works in both modes.
+.NOTES
+  -Real starts run_v9.py with the registrations for query, public sources, model and the run
+  grant. That lets you authorize each step in the page and create a run grant, but a run grant
+  only executes when the Wiki is started through run_v9_progression.py with a stage progression
+  consent (--stage-progression-consent and --stage-progression-consent-sha256). The consent is
+  bound to the topic and its version, so the order is: create the topic and confirm its scope,
+  write the consent, then restart. This script does not write the consent and does not switch
+  to run_v9_progression.py; do those two steps by hand (see QUICKSTART).
 #>
 [CmdletBinding()]
 param(
@@ -45,16 +73,20 @@ param(
     [switch]$Open,
     [switch]$CheckOnly,
     [switch]$Stop,
-    [switch]$Real
+    [switch]$Real,
+    [Alias('ConfigFile')][string]$QueryRuntime = '',
+    [Alias('ConfigSha256')][string]$QueryRuntimeSha256 = '',
+    [string]$Codex = '',
+    [string]$CodexHome = '',
+    [string]$RunLimits = '',
+    [string]$Model = '',
+    [string]$MaterialsRoot = '',
+    [string]$ConfirmReal = '',
+    [switch]$PrintCommand
 )
 
 $ErrorActionPreference = 'Stop'
-
-if ($Real) {
-    Write-Host '真实运行模式尚未提供。' -ForegroundColor Red
-    Write-Host '现在只有零额度模式：不接模型、不接 Codex、不花额度。去掉 -Real 再运行即可。'
-    exit 2
-}
+$DataDirGiven = $PSBoundParameters.ContainsKey('DataDir')
 if ($Port -lt 1024 -or $Port -gt 65535) {
     Write-Host ('-Port 要在 1024 到 65535 之间，收到 ' + $Port + '。') -ForegroundColor Red
     exit 1
@@ -73,6 +105,10 @@ $StateFile = Join-Path $StateDir 'wiki.json'
 $LockFile = Join-Path $StateDir 'start.lock'
 $StopNote = Join-Path $StateDir 'stop-failed.txt'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$ModeName = 'zero-quota'
+if ($Real) { $ModeName = 'real' }
+# Filled by Initialize-Real (only with -Real).
+$RealQueryRuntime = ''; $RealMaterials = ''; $RealCodex = ''; $RealCodexHome = ''; $RealLimitsFile = ''; $RealSha = ''
 
 function Invoke-Sync {
     param([string]$File, [string]$Arguments, [string]$WorkDir, [int]$TimeoutMs = 120000)
@@ -328,6 +364,13 @@ function Start-WikiMain {
     if (-not (Test-Path -LiteralPath $Helper)) { Write-Host ('找不到 helper 文件：' + $Helper) -ForegroundColor Red; return 1 }
     $helperSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Helper).Hash.ToLower()
 
+    # ---- -PrintCommand: show the command line, create and start nothing -------------------------------
+    if ($PrintCommand) {
+        Write-Host ('ARA-MODE: ' + $ModeName)
+        Write-Host ('ARA-COMMAND: "' + $py + '" ' + (Get-RunArgs $helperSha $Port))
+        return 0
+    }
+
     foreach ($name in @('projects', 'ui-state', 'incoming', 'launcher')) {
         New-Item -ItemType Directory -Force -Path (Join-Path $DataFull $name) | Out-Null
     }
@@ -353,7 +396,7 @@ function Start-WikiMain {
             'none' { Write-Host ('  将使用的地址：http://127.0.0.1:' + $chosenCheck + '/') }
             default { Write-Host ('  注意：已有记录但状态是 ' + $inst.Status + '：' + $inst.Reason) -ForegroundColor Yellow }
         }
-        Write-Host '  模式：零额度（不接模型、不接 Codex）'
+        if ($Real) { Write-Host '  模式：真实（只做了检查；真正启动时会联网、调用模型）' } else { Write-Host '  模式：零额度（不接模型、不接 Codex）' }
         Write-Host ('  预检回执：' + $r.Out)
         return 0
     }
@@ -369,6 +412,13 @@ function Start-WikiMain {
         $inst = Get-InstanceState
         switch ($inst.Status) {
             'running' {
+                $runningMode = 'zero-quota'
+                if ($inst.State.mode) { $runningMode = [string]$inst.State.mode }
+                if ($runningMode -ne $ModeName) {
+                    Write-Host ('[mode-mismatch] 这个数据目录已有 Wiki 在运行，模式是 ' + $runningMode + '，和这次要的 ' + $ModeName + ' 不一样，所以没有复用也没有再起一个。') -ForegroundColor Red
+                    Write-Host ('先停掉它再重新启动：powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Stop -DataDir "' + $DataDir + '"')
+                    return 1
+                }
                 $url = 'http://127.0.0.1:' + [int]$inst.State.port + '/'
                 Write-Host ('这个数据目录的 Wiki 已在运行，直接使用：' + $url + '  （进程号 ' + [int]$inst.State.pid + '）') -ForegroundColor Green
                 if ($Open) { Start-Process $url }
@@ -400,7 +450,7 @@ function Start-WikiMain {
         $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
         $outLog = Join-Path $StateDir ('wiki-' + $stamp + '.out.log')
         $errLog = Join-Path $StateDir ('wiki-' + $stamp + '.err.log')
-        Write-Host '正在启动 Wiki（零额度模式）……'
+        if ($Real) { Write-Host '正在启动 Wiki（真实模式：会联网、会调用模型）……' } else { Write-Host '正在启动 Wiki（零额度模式）……' }
         # Start through cmd.exe + ShellExecute so the Wiki inherits none of this script's
         # handles (neither the output pipe of a caller nor the lock file). cmd redirects
         # the two logs itself.
@@ -429,7 +479,7 @@ function Start-WikiMain {
         # Record the instance right away (before readiness), so an interrupted start leaves
         # a record that a later run recognises instead of an unrecorded orphan.
         $url = 'http://127.0.0.1:' + $chosen + '/'
-        $state = [ordered]@{ pid = $proc.Id; process_started_filetime = $procInfo.Created.ToFileTimeUtc(); port = $chosen; url = $url; started = (Get-Date).ToString('s'); data_dir = $DataFull; python = $py; mode = 'zero-quota'; phase = 'starting' }
+        $state = [ordered]@{ pid = $proc.Id; process_started_filetime = $procInfo.Created.ToFileTimeUtc(); port = $chosen; url = $url; started = (Get-Date).ToString('s'); data_dir = $DataFull; python = $py; mode = $ModeName; phase = 'starting' }
         Write-State $state
 
         $ready = $false
@@ -467,7 +517,7 @@ function Start-WikiMain {
 
         Write-Host ('Wiki 已启动：' + $url) -ForegroundColor Green
         Write-Host ('  进程号 ' + $proc.Id + '；数据目录 ' + $DataFull + '；日志 ' + $StateDir)
-        Write-Host '  模式：零额度（不接模型、不接 Codex，也不做任何检索）。'
+        if ($Real) { Write-Host '  模式：真实（会联网检索、会调用模型，花额度；每一步仍要在页面授权）。' } else { Write-Host '  模式：零额度（不接模型、不接 Codex，也不做任何检索）。' }
         Write-Host ('  停止：powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Stop -DataDir "' + $DataDir + '"')
         if ($Open) { Start-Process $url }
         return 0
@@ -478,11 +528,120 @@ function Start-WikiMain {
 
 function Get-RunArgs {
     param([string]$HelperSha, [int]$PortNumber)
-    return '-X utf8 "' + $RunV9 + '" --repo "' + $Repo + '" --source-helper-sha256 ' + $HelperSha +
+    $limitsPath = $Limits
+    if ($Real) { $limitsPath = $RealLimitsFile }
+    $text = '-X utf8 "' + $RunV9 + '" --repo "' + $Repo + '" --source-helper-sha256 ' + $HelperSha +
         ' --projects-root "' + $ProjectsRoot + '"' +
         ' --ui-state-root "' + (Join-Path $DataFull 'ui-state') + '"' +
         ' --incoming-root "' + (Join-Path $DataFull 'incoming') + '"' +
-        ' --run-limits "' + $Limits + '" --port ' + $PortNumber
+        ' --run-limits "' + $limitsPath + '" --port ' + $PortNumber
+    if ($Real) {
+        # Paths and the hash only; the files themselves are read by the Wiki, never by this script.
+        $text += ' --stage1-query-runtime "' + $RealQueryRuntime + '" --stage1-query-runtime-sha256 ' + $RealSha +
+            ' --stage1-materials-root "' + $RealMaterials + '"' +
+            ' --enable-public-sources --enable-content-model --model ' + $Model +
+            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '" --enable-stage1-run'
+    }
+    return $text
+}
+
+# ---- -Real: explicit inputs, hash check, confirmation ------------------------------------------------
+# Returns 0 to go on, otherwise the exit code. Starts and creates nothing.
+function Initialize-Real {
+    param([bool]$AskConfirmation)
+    $missing = @()
+    if (-not $DataDirGiven) { $missing += @('DataDir', '数据根 -DataDir') }
+    if (-not $QueryRuntime) { $missing += @('QueryRuntime', '配置文件路径 -QueryRuntime（别名 -ConfigFile）') }
+    if (-not $QueryRuntimeSha256) { $missing += @('QueryRuntimeSha256', '配置文件的 sha256 -QueryRuntimeSha256（别名 -ConfigSha256）') }
+    if (-not $Codex) { $missing += @('Codex', 'Codex 可执行文件路径 -Codex') }
+    if (-not $CodexHome) { $missing += @('CodexHome', '专用 CODEX_HOME 路径 -CodexHome') }
+    if (-not $RunLimits) { $missing += @('RunLimits', '运行上限文件 -RunLimits（没有默认值，不能用零额度文件）') }
+    if (-not $Model) { $missing += @('Model', '模型名 -Model（Wiki 没有它就不能接模型）') }
+    if ($missing.Count -gt 0) {
+        Write-Host '-Real 缺少必须显式给出的项，什么都没有启动：' -ForegroundColor Red
+        for ($i = 0; $i -lt $missing.Count; $i += 2) { Write-Host ('  [real-missing:' + $missing[$i] + '] ' + $missing[$i + 1]) -ForegroundColor Red }
+        return 2
+    }
+    $problems = @()
+    foreach ($pair in @(@('QueryRuntime', $QueryRuntime), @('Codex', $Codex), @('CodexHome', $CodexHome), @('RunLimits', $RunLimits), @('MaterialsRoot', $MaterialsRoot), @('DataDir', $DataDir))) {
+        if ($pair[1] -and $pair[1].Contains('"')) { $problems += ('[real-bad-path:' + $pair[0] + '] 路径里不能有双引号') }
+    }
+    if ($Model -notmatch '^[A-Za-z0-9_.:-]{1,128}$') { $problems += '[real-bad-model] 模型名只能含字母、数字和 _ . : -（最长 128）' }
+    if ($QueryRuntimeSha256 -notmatch '^[0-9A-Fa-f]{64}$') { $problems += '[real-bad-sha] -QueryRuntimeSha256 要是 64 位十六进制' }
+    if ($problems.Count -gt 0) {
+        foreach ($line in $problems) { Write-Host ('  ' + $line) -ForegroundColor Red }
+        return 2
+    }
+    $script:RealQueryRuntime = [System.IO.Path]::GetFullPath($QueryRuntime)
+    $script:RealCodex = [System.IO.Path]::GetFullPath($Codex)
+    $script:RealCodexHome = [System.IO.Path]::GetFullPath($CodexHome).TrimEnd('\')
+    $script:RealLimitsFile = [System.IO.Path]::GetFullPath($RunLimits)
+    if ($MaterialsRoot) { $script:RealMaterials = [System.IO.Path]::GetFullPath($MaterialsRoot).TrimEnd('\') } else { $script:RealMaterials = Join-Path $DataFull 'materials' }
+    $script:RealSha = $QueryRuntimeSha256.ToLower()
+    if (-not (Test-Path -LiteralPath $RealQueryRuntime -PathType Leaf)) { $problems += ('[real-not-found:QueryRuntime] 找不到配置文件：' + $RealQueryRuntime) }
+    if (-not (Test-Path -LiteralPath $RealCodex -PathType Leaf)) { $problems += ('[real-not-found:Codex] 找不到 Codex 可执行文件（要给文件路径）：' + $RealCodex) }
+    if (-not (Test-Path -LiteralPath $RealCodexHome -PathType Container)) { $problems += ('[real-not-found:CodexHome] 找不到 CODEX_HOME 目录：' + $RealCodexHome) }
+    elseif (-not (Test-Path -LiteralPath (Join-Path $RealCodexHome 'config.toml') -PathType Leaf)) { $problems += ('[real-not-found:CodexHome] CODEX_HOME 里没有 config.toml（只检查存在，不读内容）：' + $RealCodexHome) }
+    if (-not (Test-Path -LiteralPath $RealLimitsFile -PathType Leaf)) { $problems += ('[real-not-found:RunLimits] 找不到运行上限文件：' + $RealLimitsFile) }
+    if (-not (Test-Path -LiteralPath $RealMaterials -PathType Container)) { $problems += ('[real-not-found:MaterialsRoot] 材料目录不存在（脚本不替你建）：' + $RealMaterials) }
+    if ($problems.Count -gt 0) {
+        foreach ($line in $problems) { Write-Host ('  ' + $line) -ForegroundColor Red }
+        return 2
+    }
+    # The one file whose bytes are looked at: hash only, compared with the value you gave.
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $RealQueryRuntime).Hash.ToLower()
+    if ($actual -ne $RealSha) {
+        Write-Host ('[real-sha-mismatch] 配置文件的 sha256 和给定值不一致，拒绝启动。实际 ' + $actual + '，给定 ' + $RealSha) -ForegroundColor Red
+        return 2
+    }
+    # The five numbers are read for display; the file is the run-limits file, not a credential.
+    $numbers = $null
+    try { $numbers = (Get-Content -LiteralPath $RealLimitsFile -Raw -Encoding UTF8) | ConvertFrom-Json } catch { $numbers = $null }
+    $keys = @('model_calls', 'search_calls', 'source_reads', 'rounds', 'seconds')
+    $ok = [bool]$numbers
+    if ($ok) {
+        $names = @($numbers.PSObject.Properties.Name)
+        if ($names.Count -ne $keys.Count) { $ok = $false }
+        foreach ($k in $keys) { if ($names -notcontains $k) { $ok = $false } elseif (-not ($numbers.$k -is [int] -or $numbers.$k -is [long]) -or $numbers.$k -lt 0) { $ok = $false } }
+    }
+    if (-not $ok) {
+        Write-Host ('[real-bad-limits] 运行上限文件要正好有这五项，且是非负整数：' + ($keys -join '、')) -ForegroundColor Red
+        return 2
+    }
+    if (@($keys | Where-Object { $numbers.$_ -gt 0 }).Count -eq 0) {
+        Write-Host '[real-zero-limits] 运行上限全是 0：这是零额度文件，真实运行用不上。去掉 -Real，或换一个非零的上限文件。' -ForegroundColor Red
+        return 2
+    }
+    if (-not $AskConfirmation) { return 0 }
+    Write-Host ''
+    Write-Host '=== 真实运行确认 ===' -ForegroundColor Yellow
+    Write-Host '这会让 Wiki：'
+    Write-Host '  - 联网：检索公开文献、读取公开来源；'
+    Write-Host ('  - 调用模型：通过 Codex 呼叫模型 ' + $Model + '，用你自己的 CODEX_HOME 里的登录，会花额度。')
+    Write-Host ('额度上限（读自 ' + $RealLimitsFile + '）：模型调用 ' + $numbers.model_calls + ' 次；检索 ' + $numbers.search_calls + ' 次；读取来源 ' + $numbers.source_reads + ' 次；轮数 ' + $numbers.rounds + '；总秒数 ' + $numbers.seconds + '。')
+    Write-Host ('数据根：' + $DataFull)
+    Write-Host ('配置文件：' + $RealQueryRuntime + '（sha256 已核对一致）')
+    Write-Host ('Codex：' + $RealCodex + '；CODEX_HOME：' + $RealCodexHome)
+    Write-Host '这些只是注册，不是授权：每一步仍要在页面里授权，或另外创建运行许可。'
+    # Plain-ASCII twin of the confirmation, so a wrapper or a test can check it in any console code page.
+    Write-Host 'ARA-REAL-NETWORK: yes'
+    Write-Host ('ARA-REAL-MODEL-CALLS: yes model=' + $Model)
+    Write-Host ('ARA-REAL-LIMITS: model_calls=' + $numbers.model_calls + ' search_calls=' + $numbers.search_calls + ' source_reads=' + $numbers.source_reads + ' rounds=' + $numbers.rounds + ' seconds=' + $numbers.seconds)
+    $word = $ConfirmReal
+    if (-not $word) {
+        try { $word = Read-Host '确认请输入 START-REAL，其他任何输入都会取消' } catch { $word = '' }
+    }
+    if ($word -cne 'START-REAL') {
+        Write-Host '[real-declined] 没有输入确认词，已取消，什么都没有启动。' -ForegroundColor Red
+        return 1
+    }
+    Write-Host 'ARA-REAL-CONFIRMED'
+    return 0
+}
+
+if ($Real -and -not $Stop) {
+    $realCode = @(Initialize-Real (-not $CheckOnly))[-1]
+    if ($realCode -ne 0) { exit $realCode }
 }
 
 # Stop needs the lock too, so it cannot interleave with a start.
