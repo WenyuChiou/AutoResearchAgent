@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 
 from stage1_coverage.evidence import IDENTITY_FIELDS
-from stage1_coverage.rounds import PROVIDER_TOTAL_RULE
+from stage1_coverage.rounds import MIN_RATIONALE_CHARS, PROVIDER_TOTAL_RULE
 from stage1_deliverable.common import canonical, sha
 from stage1_ledger.validation import validate_run
 
@@ -125,6 +125,7 @@ def offers(ledger, binding, run, report):
                     provider_facts=state.provider_facts(row),
                     known_truncated_backends=known,
                     unknown_total_result_count=unknown_count,
+                    rationale_min_chars=MIN_RATIONALE_CHARS,
                 )
             add("receipt", receipt_offer)
     eligible = 0
@@ -284,9 +285,22 @@ def prepare(ledger, binding, run, report, body, actor):
             note=_text(review["note"]),
         )
         if acknowledged:
-            # Core checks the stated totals against the recorded facts.
-            args["truncation_acknowledgment"] = deepcopy(
-                review["truncation_acknowledgment"]
+            value = review["truncation_acknowledgment"]
+            _check(
+                type(value) is dict
+                and set(value) == {"truncated_backends", "rationale"}
+                and type(value["truncated_backends"]) is list
+                and type(value["rationale"]) is str,
+                "stage1-coverage-acknowledgment-invalid",
+                400,
+            )
+            # The person and the reviewed state come from the session, never
+            # from the request; Core checks the totals against the facts.
+            args["truncation_acknowledgment"] = dict(
+                truncated_backends=deepcopy(value["truncated_backends"]),
+                rationale=_text(value["rationale"]),
+                acknowledged_by=actor,
+                reviewed_state_sha256=report["state_sha256"],
             )
         payload = dict(
             kind="CoverageReceipt",

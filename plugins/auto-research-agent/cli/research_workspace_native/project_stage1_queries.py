@@ -748,6 +748,7 @@ class ProjectStage1QueryService:
                 backends=self.config["backends"],
                 limit=self.config["caps"]["max_results"],
                 citation_backends=["semantic-scholar"],
+                truncation_rule=self.stage1.truncation_rule,
             )
             seed.open_round()
             report = validate_run(parent)

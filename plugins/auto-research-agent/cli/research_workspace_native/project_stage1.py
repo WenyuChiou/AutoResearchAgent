@@ -9,6 +9,7 @@ not acquire sources, run a model or declare Stage1 scientifically complete.
 from copy import deepcopy
 import os
 
+from stage1_coverage.rounds import PROVIDER_TOTAL_RULE, TRUNCATION_RULES
 from stage1_coverage.run import CoverageLedger
 from stage1_deliverable.common import identifier, private_output, sha
 from stage1_export.bundle import export_run, validate_export
@@ -36,7 +37,15 @@ def _basis(binding):
 class ProjectStage1Service:
     """One shared durable intake store; server selects every ledger/output root."""
 
-    def __init__(self, intake, *, query_runner=None, backends=("openalex",), limit=40):
+    def __init__(
+        self,
+        intake,
+        *,
+        query_runner=None,
+        backends=("openalex",),
+        limit=40,
+        truncation_rule=PROVIDER_TOTAL_RULE,
+    ):
         _check(
             isinstance(intake, ProjectIntakeService), "project-intake-service-required"
         )
@@ -50,10 +59,14 @@ class ProjectStage1Service:
             and len(set(backends)) == len(backends)
             and all(type(value) is str and identifier(value) for value in backends)
             and type(limit) is int
-            and 0 < limit <= 100,
+            and 0 < limit <= 100
+            and truncation_rule in TRUNCATION_RULES,
             "stage1-configuration-invalid",
             400,
         )
+        # Written into every new coverage binding; result-count-cap-v1 restores
+        # the old cap rule for projects that need it.
+        self.truncation_rule = truncation_rule
         self.intake, self.query_runner = intake, query_runner
         self.query_service = None
         self.backends, self.limit = list(backends), limit
@@ -287,7 +300,10 @@ class ProjectStage1Service:
                 )["brief"]["original_description"],
             )
             ledger.bind_plan(
-                binding["plan_root"], backends=self.backends, limit=self.limit
+                binding["plan_root"],
+                backends=self.backends,
+                limit=self.limit,
+                truncation_rule=self.truncation_rule,
             )
             _check(
                 len(ledger.coverage_state().queries) <= MAX_QUERIES,

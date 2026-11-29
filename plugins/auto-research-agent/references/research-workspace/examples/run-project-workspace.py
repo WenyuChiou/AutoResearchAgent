@@ -103,10 +103,17 @@ def query_runtime_config(path, expected):
         raise ValueError("invalid Stage1 query runtime JSON") from error
     require(
         isinstance(value, dict)
-        and set(value) == {"kind", "schema_version", "pin", "caps", "backends"}
+        and set(value) - {"coverage_truncation_rule"}
+        == {"kind", "schema_version", "pin", "caps", "backends"}
         and value["kind"] == "ProjectStage1QueryRuntime"
         and value["schema_version"] == "1.0.0",
         "unsupported Stage1 query runtime schema",
+    )
+    # Optional: "result-count-cap-v1" restores the old coverage cap rule.
+    require(
+        value.get("coverage_truncation_rule", "provider-total-acknowledged-v1")
+        in {"provider-total-acknowledged-v1", "result-count-cap-v1"},
+        "unknown Stage1 coverage truncation rule",
     )
     require(
         isinstance(value["pin"], dict) and value["pin"],
@@ -529,7 +536,12 @@ def prepare(args, checked, *, source=None, inventory=None):
             run_grants=run_grants,
             analysis_coverage=args.enable_stage1_run,
         )
-        stage1, stage2 = ProjectStage1Service(projects), ProjectStage2Service(projects)
+        # Optional runtime-config switch; absent means the service default.
+        rule = (runtime or {}).get("value", {}).get("coverage_truncation_rule")
+        stage1 = ProjectStage1Service(
+            projects, **({} if rule is None else {"truncation_rule": rule})
+        )
+        stage2 = ProjectStage2Service(projects)
         if runtime is not None:
             from research_workspace_native.project_stage1_queries import (
                 ProjectStage1QueryService,

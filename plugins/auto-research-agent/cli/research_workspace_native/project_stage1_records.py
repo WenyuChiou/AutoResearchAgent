@@ -1174,26 +1174,15 @@ class ProjectStage1RecordsService:
             )
         coverage = context[5]["coverage"]
         stop = context[6]["stage_result"]["next_allowed_action"] == "stop-sufficient"
-        needs = [
-            dict(
-                need_id=cluster["cluster_id"],
-                description=cluster["question"],
-                work_ids=coverage["clusters"][cluster["cluster_id"]]["work_ids"],
-                recent_sweep=canonical(
-                    {"complete": coverage["recent_complete"]}
-                ).decode(),
-                closest_work_check=canonical(
-                    {"verified_work_ids": coverage["closest_verified_work_ids"]}
-                ).decode(),
-                unresolved=canonical(coverage["blockers"]).decode(),
-                stop_decision="stop" if stop else "continue",
-                reason="Core checkpoint "
-                + context[6]["event_id"]
-                + ": "
-                + context[6]["stage_result"]["next_allowed_action"],
-            )
-            for cluster in ledger.coverage_state().plan["proposal"]["clusters"]
-        ]
+        needs = coverage_needs(
+            coverage,
+            ledger.coverage_state().plan["proposal"]["clusters"],
+            stop=stop,
+            reason="Core checkpoint "
+            + context[6]["event_id"]
+            + ": "
+            + context[6]["stage_result"]["next_allowed_action"],
+        )
         records = dict(
             kind="Stage1ResearchRecords",
             schema_version="1.2.0"
@@ -1475,3 +1464,64 @@ class ProjectStage1RecordsService:
                     if action_body is not None
                     else offer
                 )
+
+
+def _accepted_limit(row):
+    return dict(
+        query=row["query"],
+        query_event_id=row["query_event_id"],
+        receipt_event_id=row["receipt_event_id"],
+        limit=row["limit"],
+        truncated_backends=row["truncated_backends"],
+        statement=row["statement"],
+        rationale=row["rationale"],
+        acknowledged_by=row["acknowledged_by"],
+        acknowledged_at=row["acknowledged_at"],
+    )
+
+
+def coverage_needs(coverage, clusters, *, stop, reason):
+    """Delivery coverage rows; accepted truncations are carried, never hidden.
+
+    A need whose evidence rests on an accepted truncation states the numbers
+    ("read the first N of M") and the researcher's reason in the existing
+    text fields, which the Stage 2 import copies verbatim into its
+    unresolved list. The recent sweep is then never reported as complete.
+    """
+    accepted = coverage.get("acknowledged_truncations", [])
+    recent = [row for row in accepted if row.get("purpose") == "recent"]
+    if recent and coverage["recent_complete"]:
+        recent_sweep = dict(
+            status="passed-with-accepted-truncation",
+            exhaustive=False,
+            accepted_truncations=[_accepted_limit(row) for row in recent],
+        )
+    else:
+        recent_sweep = {"complete": coverage["recent_complete"]}
+    needs = []
+    for cluster in clusters:
+        limits = [
+            _accepted_limit(row)
+            for row in accepted
+            if row.get("cluster_id") == cluster["cluster_id"]
+        ]
+        unresolved = (
+            dict(blockers=coverage["blockers"], accepted_truncations=limits)
+            if limits
+            else coverage["blockers"]
+        )
+        needs.append(
+            dict(
+                need_id=cluster["cluster_id"],
+                description=cluster["question"],
+                work_ids=coverage["clusters"][cluster["cluster_id"]]["work_ids"],
+                recent_sweep=canonical(recent_sweep).decode(),
+                closest_work_check=canonical(
+                    {"verified_work_ids": coverage["closest_verified_work_ids"]}
+                ).decode(),
+                unresolved=canonical(unresolved).decode(),
+                stop_decision="stop" if stop else "continue",
+                reason=reason,
+            )
+        )
+    return needs
