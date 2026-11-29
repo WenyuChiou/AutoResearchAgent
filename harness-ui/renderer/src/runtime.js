@@ -34,8 +34,10 @@ document.addEventListener('toggle',event=>{
  try{const raw=JSON.stringify([...livePanelStates]);if(raw.length<=24576)sessionStorage.setItem(livePanelStorage,raw);}catch(_){/* Keep working with bounded memory if storage is unavailable. */}
 },true);
 const rx = value => esc(value == null ? 'Unknown' : typeof value === 'object' ? JSON.stringify(value) : String(value));
-const rl = (zh,en,tw=zh) => translated(apps[0],[zh,en,tw]);
-const liveWikiHomeActive = () => typeof wikiHomeProjectOpened==='function' && apps[0]?.lang==='zh' && apps[0].page==='home';
+// A missing, empty or still-Simplified en/tw entry carries the V1 fallback marker (wiki-v1-text.js), so a card can tell.
+const rl = (zh,en,tw=zh) => { const text=translated(apps[0],[zh,en,tw]); return typeof v1RlMark==='function'?v1RlMark(text,zh):text; };
+const liveWikiLang = app => typeof v1Lang==='function' ? v1Lang(app) : app?.lang==='zh';
+const liveWikiHomeActive = () => typeof wikiHomeProjectOpened==='function' && liveWikiLang(apps[0]) && apps[0].page==='home';
 const phaseNames={scope:['确认范围','Scope'],planning:['查询规划','Planning'],query:['查询与来源','Query & sources'],screening:['文献筛选','Screening'],reading:['阅读与证据','Reading'],coverage:['覆盖检查','Coverage'],delivery:['保存交付','Delivery']};
 const stateNames={recorded:'已记录',partial:'部分完成',available:'可操作',unconnected:'未接通',held:'需处理',unknown:'Unknown',pending:'待处理',planned:'未接通',running:'运行中'};
 const projectPath = (ref,tail='') => '/api/projects/'+encodeURIComponent(ref)+(tail?'/'+tail:'');
@@ -47,7 +49,7 @@ function liveWikiBrand(app){
  const badge=app.el.querySelector('.hs-preview'),brand=app.el.querySelector('.hs-brand strong');
  if(badge&&badge.textContent!=='Wiki V1')badge.textContent='Wiki V1';
  if(brand&&brand.textContent!=='Wiki V1')brand.textContent='Wiki V1';
- const title=app.page==='home'&&app.lang==='zh'?'Wiki V1 · 工作台':'Wiki V1';
+ const title=app.page==='home'&&liveWikiLang(app)?(typeof v1t==='function'?v1t('Wiki V1 · 工作台'):'Wiki V1 · 工作台'):'Wiki V1';
  if(document.title!==title)document.title=title;
 }
 if(liveWikiV1){
@@ -61,7 +63,8 @@ if(liveWikiV1){
  });
 }
 function livePaint(){const app=apps[0];app.previewProject={id:rt.ref||'loading',get topic(){return rt.overview?.project?.brief?.original_description||(rt.error?rl('项目读取失败','Project read failed','專案讀取失敗'):liveEmptyLibrary()?rl('尚无项目','No project','尚無專案'):rl('正在读取项目','Loading project','正在讀取專案'))},hasResults:!!rt.atlas};render(app);if(liveWikiV1){liveWikiBrand(app);return;}const badge=app.el.querySelector('.hs-preview');if(badge)badge.textContent=rl('V9 · 本地服务联动','V9 · Local service');}
-async function liveRequest(path,body){
+async function liveRequest(path,body,trigger){
+ if(body&&typeof v1WriteGuard==='function')v1WriteGuard(String(path),trigger);
  const h={Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential};if(body)h['Content-Type']='application/json';
  const response=await fetch(path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});
  const value=await response.json();if(!response.ok){const e=new Error(value.error||`HTTP ${response.status}`);e.status=response.status;e.receipt=value.receipt;throw e;}return value;
@@ -104,17 +107,20 @@ async function liveReceiptBound(p,a){
  return a?.key===p.body.key&&a.request_sha256===hash&&(!p.ref||a.project_ref===p.ref)&&(native?a.kind==='ProjectNativeActionObservation.v1'&&a.operation===kind&&a.target_ref===target&&a.native_index_sha256===p.body.index_sha256&&a.native_input_version===p.body.input_version&&a.native_revision===p.body.revision:a.kind===kind);
 }
 async function livePost(tail,body,ref=rt.ref){
+ const trigger=(typeof v1Trigger==='function'?v1Trigger():null);
  if(rt.busy||rt.loading||rt.pending||rt.controlHeld)return;
  const homeCreate=!ref&&liveWikiHomeActive();
- const path=ref?projectPath(ref,tail):'/api/projects';const pending={path,ref,body:{...body,key:crypto.randomUUID()}};
+ const path=ref?projectPath(ref,tail):'/api/projects';
+ if(typeof v1Precheck==='function'&&v1Precheck(path,trigger))return; // refused before anything is stored: no pending request, no storage
+ const pending={path,ref,body:{...body,key:crypto.randomUUID()}};
  rt.pending=pending;sessionStorage.setItem('v7-pending-action',JSON.stringify(pending));rt.busy=true;rt.error='';livePaint();
  const native=path.includes('/models/native/'),clear=()=>{rt.pending=null;sessionStorage.removeItem('v7-pending-action');};
  const citation=tail==='stage1/expansion-authorize'||tail==='stage1/expansion-execute',citationBytes=JSON.stringify(pending);
  const citationCurrent=()=>rt.pending===pending&&JSON.stringify(pending)===citationBytes&&sessionStorage.getItem('v7-pending-action')===citationBytes;
  const citationSettle=async receipt=>{if(!citationCurrent())return false;const bound=await liveReceiptBound(pending,receipt);if(!citationCurrent()||!bound||!['saved','failed','known-unsent'].includes(receipt.status))return false;clear();return true;};
  const citationUnknown=()=>rl('引文请求结果仍为 Unknown；保留原请求，请查询保存历史，不会自动重发。','Citation request outcome remains Unknown. The original request is retained; check saved history. No automatic resend.','引文請求結果仍為 Unknown；保留原請求，請查詢儲存歷史，不會自動重發。');
- try{const result=await liveRequest(path,pending.body);if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
- catch(error){rt.error=error.message;if(citation){if(!await citationSettle(error.receipt))rt.error=citationUnknown()+' '+error.message;}else if(native){if(await liveReceiptBound(pending,error.receipt)&&['known-unsent','result-observed'].includes(error.receipt.status))clear();}else if(error.status&&error.status<500)clear();}
+ try{const result=await liveRequest(path,pending.body,trigger);if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
+ catch(error){rt.error=error.message;if(error&&error.v1Refused)clear();else if(citation){if(!await citationSettle(error.receipt))rt.error=citationUnknown()+' '+error.message;}else if(native){if(await liveReceiptBound(pending,error.receipt)&&['known-unsent','result-observed'].includes(error.receipt.status))clear();}else if(error.status&&error.status<500)clear();}
  finally{rt.busy=false;const message=rt.error;await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
 }
 async function liveRecover(){
@@ -325,7 +331,7 @@ document.addEventListener('click',async e=>{
 rt.overview=null;rt.atlas=null;rt.loading=true;livePaint();
 Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
  // Wiki HOME and archive links need the roster as wrapped by later modules (saved views): read it once more.
- if(typeof wikiHomeProjectOpened==='function'&&((apps[0]?.lang==='zh'&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
+ if(typeof wikiHomeProjectOpened==='function'&&((liveWikiLang(apps[0])&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
  rt.meta=meta;rt.list=Array.isArray(list)?list:list.projects||[];const requested=typeof v93RouteTarget==='function'?v93RouteTarget(rt.list):null;
  let linked;try{linked=decodeURIComponent(location.hash.slice(1).split('?')[0]);}catch(_){}
  rt.projectFallback=!!linked&&/^[A-Za-z0-9_-]{1,64}$/.test(linked)&&!rt.list.some(p=>p.project_ref===linked);
