@@ -63,10 +63,11 @@ if(liveWikiV1){
  });
 }
 function livePaint(){const app=apps[0];app.previewProject={id:rt.ref||'loading',get topic(){return rt.overview?.project?.brief?.original_description||(rt.error?rl('项目读取失败','Project read failed','專案讀取失敗'):liveEmptyLibrary()?rl('尚无项目','No project','尚無專案'):rl('正在读取项目','Loading project','正在讀取專案'))},hasResults:!!rt.atlas};render(app);if(liveWikiV1){liveWikiBrand(app);return;}const badge=app.el.querySelector('.hs-preview');if(badge)badge.textContent=rl('V9 · 本地服务联动','V9 · Local service');}
-async function liveRequest(path,body,trigger){
+// opts.user: the researcher asked for this read (a click); the fetch gate (real-gate.js) may then ask instead of only noting it.
+async function liveRequest(path,body,trigger,opts){
  if(body&&typeof v1WriteGuard==='function')v1WriteGuard(String(path),trigger);
  const h={Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential};if(body)h['Content-Type']='application/json';
- const response=await fetch(path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});
+ const response=await fetch(path,{method:body?'POST':'GET',headers:h,body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin',...(opts?.user===true?{v1User:true}:{})});
  const value=await response.json();if(!response.ok){const e=new Error(value.error||`HTTP ${response.status}`);e.status=response.status;e.receipt=value.receipt;throw e;}return value;
 }
 async function liveRefresh(ref=rt.ref,{list=false}={}){
@@ -183,9 +184,9 @@ async function liveProjectNavigation(){
  }
 }
 let liveProjectSelection=0;
-async function liveSelectProject(ref,route=null){
+async function liveSelectProject(ref,route=null,opts={}){
  const selection=++liveProjectSelection;
- await liveRefresh(ref);
+ await liveRefresh(ref,opts.user===true?{user:true}:{});
  if(selection!==liveProjectSelection||rt.ref!==ref||rt.loading)return;
  if(!rt.pending&&[403,404].includes(rt.projectReadStatus)){
   const saved=liveSavedProject(),fallback=saved&&saved!==ref?saved:liveHomeProject(ref);
@@ -288,7 +289,10 @@ function liveNativeIdle(){
  const message=active?rl('任务正在运行，目前没有待答复请求。进度与输出会保存到当前项目。','A task is running; no reply is currently requested. Progress and outputs are saved to this project.'):completed?rl('任务已完成并保存输出，目前没有待答复请求。请在下方查看输出；持续补充问答按服务可用状态显示。','The task completed and its output is saved; no reply is pending. Inspect the output below; follow-up availability is shown separately.'):failed?rl('已有任务失败或校验未通过，原始记录已保留。目前没有待答复请求，请查看任务记录。','A task failed or did not pass validation; the original record is retained. No reply is pending; inspect the saved task history.'):m?.status==='registered-content-provider'||m?.connected?rl('内容任务服务已注册，目前没有运行中的提问。','The content-task service is registered; no question is currently active.'):rl('尚未确认可用的内容任务服务；目前没有可答复的会话。','An available content-task service has not been confirmed; there is no session to answer.');
  return `<p class="live-callout" data-live-native-idle>${message}</p>`;
 }
-function liveNative(view){return (view.requests||[]).map((q,i)=>({q,i})).filter(({q})=>q.status==='pending').map(({q,i})=>`<form data-live-question="${i}"><p>${rx(q.method)}</p>${q.method==='item/tool/requestUserInput'?(q.payload?.questions||[]).map((question,j)=>`<label>${rx(question.question||question.header||question.id)}<textarea data-live-answer="${j}" rows="2"></textarea></label>`).join(''):`<p>${rl('此内容任务只支持拒绝或取消工具请求。','This content task allows only declining or cancelling tools.')}</p>`}<button class="hs-button" data-live-native="${i}" ${liveDisabled()}>${q.method==='item/tool/requestUserInput'?rl('提交答复','Submit answer'):rl('拒绝请求','Decline')}</button></form>`).join('')||`<p>${rl('没有待答复的问题','No pending questions')}</p>`;}
+// rt.nativeDraft keeps the typed answers of a request until they were sent (a repaint must not lose them); rt.nativeHeld: the last answer was
+// not sent because a source fetch or reading is in flight (real-runtime.js livePost).
+function liveNativeDraft(form,i){rt.nativeDraft={index:i,values:[...(form?.querySelectorAll?.('[data-live-answer]')||[])].map(box=>box.value)};}
+function liveNative(view){return (view.requests||[]).map((q,i)=>({q,i})).filter(({q})=>q.status==='pending').map(({q,i})=>`<form data-live-question="${i}"><p>${rx(q.method)}</p>${rt.nativeHeld&&rt.nativeDraft?.index===i?`<p role="status" data-live-native-held>${rl('没有发出：取源/阅读正在进行，结束后再答复','Not sent: a source fetch or reading is running; answer when it has finished','沒有發出：取得來源／閱讀正在進行，結束後再答覆')}</p>`:''}${q.method==='item/tool/requestUserInput'?(q.payload?.questions||[]).map((question,j)=>`<label>${rx(question.question||question.header||question.id)}<textarea data-live-answer="${j}" rows="2">${rt.nativeDraft?.index===i?rx(rt.nativeDraft.values[j]??''):''}</textarea></label>`).join(''):`<p>${rl('此内容任务只支持拒绝或取消工具请求。','This content task allows only declining or cancelling tools.')}</p>`}<button class="hs-button" data-live-native="${i}" ${liveDisabled()}>${q.method==='item/tool/requestUserInput'?rl('提交答复','Submit answer'):rl('拒绝请求','Decline')}</button></form>`).join('')||`<p>${rl('没有待答复的问题','No pending questions')}</p>`;}
 
 stage1=app=>`${liveTop(app)}${liveHeader(app)}${liveControls(app)}${liveResults(app)}${liveFeedback(app)}${liveAssistant(app)}`;
 stage2=app=>`${liveHeader(app)}${liveControls(app)}${liveResults(app)}${liveFeedback(app)}${liveAssistant(app)}`;
@@ -306,7 +310,7 @@ v7AfterRender=function(app){
  liveProjectAfter(app);for(const select of app.el.querySelectorAll('select[data-live-project]'))for(const option of select.options){const project=rt.list.find(p=>p.project_ref===option.value);if(project)option.textContent=liveProjectLabel(project);}
  if(rt.projectFallback&&!app.el.querySelector('[data-live-project-notice]')){const content=app.el.querySelector('.hs-content');if(content){const notice=document.createElement('p');notice.dataset.liveProjectNotice='';notice.setAttribute('role','status');notice.textContent=liveProjectNotice();content.prepend(notice);}}
 };
-document.addEventListener('change',async e=>{liveScopeInput(e);if(e.target.matches('[data-live-project]')){e.stopImmediatePropagation();rt.projectFallback=false;await liveSelectProject(e.target.value);} });
+document.addEventListener('change',async e=>{liveScopeInput(e);if(e.target.matches('[data-live-project]')){e.stopImmediatePropagation();rt.projectFallback=false;await liveSelectProject(e.target.value,null,{user:true});} });
 document.addEventListener('input',e=>{liveScopeInput(e);if(e.target.matches('[data-live-review],[data-live-draft]'))rt.draft=e.target.value;if(e.target.matches('[data-live-topic]'))rt.topicDraft=e.target.value;});
 document.addEventListener('toggle',e=>{if(e.target.matches('[data-live-feedback]'))rt.feedback=e.target.open;if(e.target.matches('[data-live-assistant]'))rt.assistant=e.target.open;},true);
 document.addEventListener('click',async e=>{
@@ -316,7 +320,7 @@ document.addEventListener('click',async e=>{
  if(b.hasAttribute('data-live-tab')){rt.tab=b.dataset.liveTab;rt.draft='';livePaint();return;}
  if(b.hasAttribute('data-live-mode')){rt.mode=Number(b.dataset.liveMode);livePaint();return;}
  if(b.hasAttribute('data-live-file')){const epoch=rt.epoch, f=rt.atlas.files[Number(b.dataset.liveFile)];try{const r=await liveRequest(liveAtlasPath()+`/files/${f.file_ref}/${f.sha256}`);if(epoch!==rt.epoch)return;rt.file=r.file;livePaint();apps[0].el.querySelector('.live-files').open=true;}catch(error){rt.error=error.message;livePaint();}return;}
- if(b.hasAttribute('data-live-native')){const v=rt.native.native_view,q=v.requests[Number(b.dataset.liveNative)],form=b.closest('form');const result=q.method==='item/tool/requestUserInput'?{answers:Object.fromEntries(q.payload.questions.map((row,i)=>[row.id,{answers:[form.querySelector(`[data-live-answer="${i}"]`).value]}]))}:{decision:'decline'};await livePost('models/native/answer',{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result});return;}
+ if(b.hasAttribute('data-live-native')){const v=rt.native.native_view,q=v.requests[Number(b.dataset.liveNative)],form=b.closest('form');liveNativeDraft(form,Number(b.dataset.liveNative));const result=q.method==='item/tool/requestUserInput'?{answers:Object.fromEntries(q.payload.questions.map((row,i)=>[row.id,{answers:[form.querySelector(`[data-live-answer="${i}"]`).value]}]))}:{decision:'decline'};await livePost('models/native/answer',{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result});return;}
  const action=b.dataset.liveAction;
  if(action==='model-case'){const offer=(rt.overview.model_offers?.offers||[]).find(o=>o.available===true);if(offer)return livePost('models/actions',{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true});return;}if(action==='refresh')return typeof realRefreshByHand==='function'?realRefreshByHand():liveRefresh(rt.ref,{list:true});if(action==='recover')return liveRecover();
  if(action==='all'){rt.focus=null;livePaint();return;}
@@ -335,7 +339,10 @@ document.addEventListener('click',async e=>{
 // (rt.bootHeld) and runs this again when the hold ends or the researcher confirms, instead of showing a read failure.
 function liveBoot(){
 rt.overview=null;rt.atlas=null;rt.loading=true;livePaint();
-return Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
+// /v7-case.json is static and never held: when the list is held its answer is still applied, so the page is live (liveReal) and draws
+// the hold bar with 「现在查看」 instead of looking like a Host without projects.
+const metaRead=liveRequest('/v7-case.json');
+return Promise.all([metaRead,liveRequest('/api/projects')]).then(async([meta,list])=>{
  // Wiki HOME and archive links need the roster as wrapped by later modules (saved views): read it once more.
  if(typeof wikiHomeProjectOpened==='function'&&((liveWikiLang(apps[0])&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
  rt.meta=meta;rt.list=Array.isArray(list)?list:list.projects||[];const requested=typeof v93RouteTarget==='function'?v93RouteTarget(rt.list):null;
@@ -343,7 +350,7 @@ return Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).
  rt.projectFallback=!!linked&&/^[A-Za-z0-9_-]{1,64}$/.test(linked)&&!rt.list.some(p=>p.project_ref===linked);
  await liveSelectProject(rt.pending?.ref||requested?.ref||(typeof wikiHomeProjectOpened==='function'&&liveWikiHomeActive()?null:liveSavedProject()||liveHomeProject()),rt.pending?null:requested);
  if(rt.pending)await liveRecover();
-}).catch(e=>{if(e?.v1Held){rt.bootHeld=true;rt.autoReadHeld=true;}else rt.error=e.message;rt.loading=false;livePaint();});
+}).catch(async e=>{if(e?.v1Held){rt.bootHeld=true;rt.autoReadHeld=true;try{rt.meta=rt.meta||await metaRead;}catch(_){}}else rt.error=e.message;rt.loading=false;livePaint();});
 }
 liveBoot();
 function liveRefreshWanted(){

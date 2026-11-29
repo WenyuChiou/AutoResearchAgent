@@ -96,7 +96,7 @@ function wikiHomeProjectTable(rows, ready, locked) {
  </div>
  <div class="wiki-home-table"><table><thead><tr>
   <th scope="col">${v1t('项目')}</th><th scope="col">${v1t('来历')}</th><th scope="col">${v1t('到了哪一段')}</th><th scope="col">${v1t('现在的状态')}</th><th scope="col">${v1t('Harness 记录')}</th><th scope="col"><span class="wiki-home-visually-hidden">${v1t('操作')}</span></th>
- </tr></thead><tbody>${tableRows || `<tr><td colspan="6" class="wiki-home-empty" role="status">${ready ? v1t('还没有保存的课题。输入标题开始第一个课题。') : rt.error ? v1t('暂时读不到项目列表。') : v1t('正在读取项目列表…')}</td></tr>`}</tbody></table></div>
+ </tr></thead><tbody>${tableRows || `<tr><td colspan="6" class="wiki-home-empty" role="status">${rt.bootHeld ? v1t('取源/阅读进行中，项目列表暂缓读取') : ready ? v1t('还没有保存的课题。输入标题开始第一个课题。') : rt.error ? v1t('暂时读不到项目列表。') : v1t('正在读取项目列表…')}</td></tr>`}</tbody></table></div>
  <p class="wiki-home-note">${v1t('「Harness 记录」显示项目已有的检查记录和拦截次数。历史归档可供查阅，合成样例只用于演示。')}${rows.some(row => row.origin === 'synthetic') ? ' ' + v1t('合成样例是自带的只读样例，不连 Codex 也能看。') : ''}</p></section>
  <p class="wiki-home-note" data-wiki-home-record-note role="status">${typeof wikiRecHomeNote === 'function' ? esc(wikiRecHomeNote()) : ''}</p>
  ${wikiHomeCases()}`;
@@ -218,7 +218,7 @@ async function wikiHomeOpen(ref, stage) {
  const project = rt.list.find(item => item.project_ref === ref);
  if (!project || rt.busy || rt.loading || rt.pending) return;
  rt.projectFallback = false;
- await liveRefresh(ref);
+ await liveRefresh(ref, {user:true}); // a click on the home table: during a hold the page asks first
  wikiHomeProjectOpened(ref, stage || wikiHomeRow(project).stage || 1);
 }
 
@@ -226,7 +226,7 @@ async function wikiHomeOpen(ref, stage) {
 async function wikiHomePendingOpen(ref) {
  const project = rt.list.find(item => item.project_ref === ref);
  if (!project || rt.busy || rt.loading || rt.pending?.ref !== ref) return;
- await liveRefresh(ref);
+ await liveRefresh(ref, {user:true});
  wikiHomeProjectOpened(ref, wikiHomeRow(project).stage || 1);
 }
 
@@ -303,7 +303,7 @@ document.addEventListener('click', event => {
   }
  }
  else if (button.hasAttribute('data-wiki-home-filter')) wikiHomeFilter(app, button.dataset.wikiHomeFilter);
- else if (button.hasAttribute('data-wiki-home-retry')) liveRefresh(null, {list:true});
+ else if (button.hasAttribute('data-wiki-home-retry')) liveRefresh(null, {list:true, user:true});
  else liveRecover();
 }, true);
 

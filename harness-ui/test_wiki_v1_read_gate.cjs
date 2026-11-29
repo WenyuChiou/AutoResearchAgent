@@ -86,9 +86,13 @@ test('with a hold on, no project GET leaves for any locked site; reads the page 
  h.app.lang = 'en'; assert.match(strip(h.context.realHoldBar()), /Automatic reading is paused/);
  h.app.lang = 'tw'; assert.match(strip(h.context.realHoldBar()), /已暫停自動讀取/);
  h.app.lang = 'zh';
- // a read right after a click of the researcher (a paper, a tab) asks in the confirm box
+ // a click elsewhere does not turn the next automatic read into an asked one (no time window: the read itself says who asked)
+ await h.click(h.control({'data-v1-something': ''}));
+ await assert.rejects(h.run('fetch("/api/projects/p/history")'), /read-held-by-long-job/);
+ await h.settle();
+ assert.ok(!h.rt.refreshConfirm, 'a background read right after an unrelated click opens no dialog');
+ // a read the researcher asked for (a click on a paper: liveRequest(..., {user: true})) asks in the confirm box
  await h.click(h.control({'data-real-paper': '0'}));
- await assert.rejects(h.run('fetch("/api/projects/p/stage1/screening-detail/x")'), /read-held-by-long-job/);
  await h.settle();
  assert.equal(h.rt.refreshConfirm, true, 'the page asks');
  await h.click(h.control({'data-ws-refresh-confirm': 'yes'})); await h.settle();

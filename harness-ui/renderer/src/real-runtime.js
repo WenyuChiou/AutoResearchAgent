@@ -84,7 +84,7 @@ liveRefresh=async function(...args){
  // ends (realAutoRefreshWanted) or when the researcher confirms. Started by a click: the confirm box; started by the page: the status line.
  if(realGateBlocked()){
   realHeldRefresh=args;
-  if(realUserIntent())rt.refreshConfirm=true;else rt.autoReadHeld=true;
+  if(args[1]?.user===true)rt.refreshConfirm=true;else rt.autoReadHeld=true; // liveRefresh(ref, {user: true}): a click asked for it
   livePaint();return;
  }
  if(!args.length&&realHeldRefresh)args=realHeldRefresh;
@@ -179,11 +179,14 @@ livePost = async function(tail,body,ref=rt.ref){
   // livePost returns without a word while the page is busy or reading; the click must still be answered on the page.
   const stopTail=REAL_STOP_TAILS.includes(tail);
   if(stopTail&&!realStopGate(()=>realPostAgain(tail,body,ref)))return;
+  if(realHoldActive()&&!stopTail&&tail==='models/native/answer'){rt.nativeHeld=true;realActNotSent(id,tail,'locked');return;} // not sent; the typed answer stays (rt.nativeDraft)
   if(rt.busy||rt.loading||rt.pending||rt.controlHeld||(realHoldActive()&&!stopTail)){realActNotSent(id,tail,'locked');return;}
+  if(tail==='models/native/answer')rt.nativeHeld=false;
   const act=realActBegin(id,tail,body),seq=realPostSeq,before=realSig();
   await savedPost(tail,body,ref);
   if(realPostSeq===seq){realActEnd(act,{state:'not-sent',why:'guard'});livePaint();return;}
   const post=realLastPost;
+  if(post.ok&&tail==='models/native/answer')rt.nativeDraft=null; // sent: the kept answers are done with
   // livePost keeps rt.pending for an answer it could not tie to the request: that is an unknown result, whatever the status code said
   // a restored owner needs no second tick: the confirmation belongs to this one restore
   if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
@@ -318,7 +321,7 @@ liveReason = reason => {
 // Reads one paper's record (a GET). restore=true: the read belongs to a refresh, not to a click, so being overtaken is silent (the next refresh restores again).
 function realPaperLost(index,restore){if(restore){rt.paperLoading=null;livePaint();}else realPaperSuperseded(index);return false;}
 async function realFetchPaperRecord(ref,epoch,index,restore){
- const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`));};
+ const fetchDetail=()=>{const p=rt.overview.project,s=rt.overview.stage1,l=rt.library;return liveRequest(projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`),undefined,undefined,{user:!restore});}; // a click on a paper, unless restore
  try{
   let value;
   try{value=await fetchDetail();}
@@ -867,7 +870,7 @@ document.addEventListener('click',async e=>{
   }
   if(action==='library-next'){
    const l=rt.library;if(!l||l.next_offset===null)return;const ref=rt.ref,basis=realBasis();rt.workflowReading=true;
-   try{let page;try{page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`));}catch(error){if(!REAL_STALE_READS.has(error?.message))throw error;await realRestate(ref);if(ref!==rt.ref)return;rt.library=await realLoadLibrary(ref);rt.libraryError={code:error.message,afterRetry:false,reloaded:true};livePaint();return;}if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
+   try{let page;try{page=await liveRequest(projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${l.next_offset}/${l.projection_sha256}`),undefined,undefined,{user:true});}catch(error){if(!REAL_STALE_READS.has(error?.message))throw error;await realRestate(ref);if(ref!==rt.ref)return;rt.library=await realLoadLibrary(ref);rt.libraryError={code:error.message,afterRetry:false,reloaded:true};livePaint();return;}if(ref!==rt.ref||basis!==realBasis())return;if(page.project_ref!==ref||page.input_version!==p.input_version||page.projection_sha256!==l.projection_sha256||page.offset!==l.next_offset)throw new Error('screening-page-binding-mismatch');rt.library={...page,rows:[...l.rows,...page.rows]};livePaint();}finally{rt.workflowReading=false;}return;
   }
   if(action==='source-preview'&&work)return await realActRun(actId,'stage1/sources/works',()=>read('stage1/sources/works/'+encodeURIComponent(work),'sourceOffer'));
   if(action==='source-preview'||(action==='screen'&&!work)){realActNotSent(actId,'','record-not-current');return;}

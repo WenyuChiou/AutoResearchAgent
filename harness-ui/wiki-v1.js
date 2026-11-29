@@ -87,6 +87,7 @@ function v1Crumb(app, page) {
 function v1SwitchMenu() {
  if (rt.loading && !rt.list.length) return `<div class="v1-menu"><p class="v1-muted">${v1t('正在读取项目')}</p></div>`;
  if (rt.error && !rt.list.length) return `<div class="v1-menu"><p>${v1t('项目读取失败')}</p><button type="button" class="v1-btn sm" data-v1-reload>${v1t('重新读取')}</button></div>`;
+ if (rt.bootHeld && !rt.list.length) return `<div class="v1-menu"><p>${v1t('取源/阅读进行中，项目列表暂缓读取')}</p></div>`; // runtime.js liveBoot: the list read is held
  if (!rt.list.length) return `<div class="v1-menu"><p>${v1t('还没有项目')}</p><button type="button" class="v1-link" data-v1-home>${v1t('去首页新建')}</button></div>`;
  const locked = rt.busy || rt.loading || !!rt.pending;
  const rows = rt.list.map(wikiHomeRow).slice(-8).reverse();

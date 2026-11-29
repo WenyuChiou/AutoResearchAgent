@@ -55,19 +55,12 @@ const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.u
 // limit (realReadWindowUntil).
 let realReadDepth=0,realReadWindowUntil=0,realConfirmUntil=0;
 function realGateBlocked(now=Date.now()){return realReadDepth===0&&realHoldActive(now)&&now>=realReadWindowUntil&&now>=realConfirmUntil;}
-// A read the researcher started (a click or a change just before it) may open the confirm box. A read the page started by itself
-// (page load, timer, background record reads) only puts 「已暂停自动读取」 in the hold bar (rt.autoReadHeld): no dialog pops up.
-const REAL_USER_INTENT_MS=3000;
-let realUserIntentUntil=0;
-function realUserIntent(now=Date.now()){return now<realUserIntentUntil;}
-if(typeof document==='object'&&document&&typeof document.addEventListener==='function')for(const type of ['click','change'])document.addEventListener(type,e=>{
- const t=e&&e.target;
- if(t&&typeof t.closest==='function'&&t.closest('[data-ws-refresh-confirm],[data-ws-stop-confirm]'))return; // the answer to the box itself
- realUserIntentUntil=Date.now()+REAL_USER_INTENT_MS;
-},true);
-function realGateHeld(kind){
+// A read the researcher asked for says so explicitly: fetch(url, {v1User: true}) (liveRequest(path, body, trigger, {user: true}),
+// liveRefresh(ref, {user: true})). Only such a read opens the confirm box when the gate holds it. Every other read (page load, timer,
+// background record reads) only puts 「已暂停自动读取」 in the hold bar (rt.autoReadHeld): no dialog pops up.
+function realGateHeld(kind,user){
  if(kind!=='read')return;
- if(realUserIntent()){if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}}
+ if(user===true){if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}}
  else if(!rt.autoReadHeld){rt.autoReadHeld=true;livePaint();}
 }
 const realNativeFetch=typeof fetch==='function'?fetch:null;
@@ -75,7 +68,8 @@ if(realNativeFetch)fetch=function(url,init){
  const kind=realGateKind(url,init&&init.method);
  if(kind&&realGateBlocked()){
   const error=new Error(kind==='read'?'read-held-by-long-job':'write-held-by-long-job');error.v1Held=true;
-  queueMicrotask(()=>{try{realGateHeld(kind);}catch(_){}});
+  const user=!!(init&&init.v1User===true);
+  queueMicrotask(()=>{try{realGateHeld(kind,user);}catch(_){}});
   return Promise.reject(error);
  }
  return realNativeFetch.apply(this,arguments);

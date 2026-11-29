@@ -132,9 +132,11 @@ function wsActDone(a) {
 function wsLongPause() { return typeof realLongPauseNote === 'function' ? realLongPauseNote() : null; }
 function wsLongPauseText() { const n = wsLongPause(); return v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。', {n: n.seconds, est: n.estimated ? v1t('（页面估计，服务没有给出作业上限）') : ''}); }
 // The "look now" button. While a source fetch or reading is in flight, a click only asks (rt.refreshConfirm); the read waits for the answer.
+function wsRefreshAsk() {
+ return rt.refreshConfirm ? `<span class="ws-refresh-confirm" role="alertdialog" data-ws-refresh-confirm-box>${esc(v1t('现在读取可能打断正在进行的取源/阅读并使其失败，确定吗？'))} <button type="button" class="hs-button" data-ws-refresh-confirm="yes">${esc(v1t('确定读取'))}</button> <button type="button" class="hs-button" data-ws-refresh-confirm="no">${esc(v1t('取消'))}</button></span>` : '';
+}
 function wsRefreshBtn() {
- const ask = rt.refreshConfirm ? `<span class="ws-refresh-confirm" role="alertdialog" data-ws-refresh-confirm-box>${esc(v1t('现在读取可能打断正在进行的取源/阅读并使其失败，确定吗？'))} <button type="button" class="hs-button" data-ws-refresh-confirm="yes">${esc(v1t('确定读取'))}</button> <button type="button" class="hs-button" data-ws-refresh-confirm="no">${esc(v1t('取消'))}</button></span>` : '';
- return wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '') + ask;
+ return wsBtn(v1t('刷新进度'), 'data-live-action="refresh"', rt.loading ? v1t('正在读取保存记录') : '') + wsRefreshAsk();
 }
 // One bar at the top while a hold is on: what is paused, for how long (it counts down), the look-now button with its confirm, and, when the
 // hold was found by a read the page made itself (page opened or refreshed while a job ran), what that read may have done.
@@ -147,6 +149,12 @@ function realHoldBar(){
  // a read the page started by itself and the gate held: a status line, never a dialog (real-gate.js realGateHeld)
  const auto=rt.autoReadHeld?`<p class="wiki-s1-muted" role="status" data-ws-auto-held>${esc(v1t('已暂停自动读取'))}</p>`:'';
  const unknown=note.unknown?`<p class="wiki-s1-muted" role="status" data-ws-hold-unknown>${esc(v1t('有一个未识别类型的作业在进行'))}</p>`:'';
+ // F5 while a hold record is valid: the page's first read (the project list) was held, so there is no project yet. The bar does not need
+ // one: it says what is paused and for how long, and 「现在查看」 asks before it runs the held first read (runtime.js liveBoot).
+ if(rt.bootHeld){
+  const boot=esc(v1t('有取源/阅读在进行，已暂停读取，预计 {n} 秒后恢复',{n})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
+  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar data-ws-boot-held>${wsTag('run',v1t('正在等结果'))} ${boot} <button type="button" class="hs-button" data-live-action="refresh">${esc(v1t('现在查看'))}</button>${wsRefreshAsk()}${stop}${unknown}</section>`;
+ }
  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar>${wsTag('run',v1t('正在等结果'))} ${text} ${wsRefreshBtn()}${stop}${unknown}${auto}${after}</section>`;
 }
 function realHoldMount(app){
