@@ -4,10 +4,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import threading
+import time
 
 from stage1_ledger.journal import LedgerError, canonical, digest
 from stage1_retrieval.verification_clock import local_verification
@@ -68,18 +70,19 @@ def request_scope():
     expansion); each verification re-reads every file under the runtime roots
     (about 27,000 files for a virtual environment, ~5 s). Inside this scope the
     first verification of a root is reused by the later ones of the *same
-    request only*; the scope ends with the request and nothing is kept across
-    requests. Use it for reads, never around a write that re-verifies before
-    launching a process.
+    request only*; the scope ends with the request. Across read requests a root
+    hash is reused only while its metadata signature is unchanged and for at
+    most READ_CACHE_TTL_SECONDS (see _read_cached). Use it for reads, never
+    around a write that re-verifies before launching a process.
     """
     if getattr(_scope, "trees", None) is not None:
         yield
         return
-    _scope.trees = {}
+    _scope.trees, _scope.pending = {}, {}
     try:
         yield
     finally:
-        _scope.trees = None
+        _scope.trees, _scope.pending = None, None
 
 
 def in_read_scope():
@@ -87,16 +90,181 @@ def in_read_scope():
     return getattr(_scope, "trees", None) is not None
 
 
+# Cross-request reuse for READ requests only (inside request_scope). A root's
+# full hash is reused while its metadata signature is unchanged and the hash is
+# at most READ_CACHE_TTL_SECONDS old. Writes, authorisation and execution never
+# consult or fill this cache and always re-hash every byte. In memory only: not
+# shared across processes, never saved. Set ARA_RUNTIME_READ_CACHE to 0,
+# false, off or no (any case), or a TTL <= 0, to turn it off; reads then hash
+# exactly as without the cache. Any other value leaves it on.
+#
+# Known blind spots, each seen by READ paths only after at most the TTL (a
+# write sees it at once, because it re-hashes): a same-size rewrite that
+# keeps mtime_ns, whether restored on purpose or because two writes fall in
+# one mtime tick (NTFS: 133 of 200 back-to-back same-size rewrites kept it);
+# filesystems with coarse mtime (FAT/exFAT 2 s, some network shares); a
+# permission change that makes a file unreadable; on Windows, a file with a
+# hard link outside the tree changed through that other name (the directory
+# entry inside the tree keeps its old size and mtime until it is opened).
+# Where the listing reports link counts (POSIX), a file with more than one
+# link makes the tree uncacheable; Windows listings report 0, and a per-file
+# stat to learn it would cost about as much as the walk this cache saves.
+# Reparse points (junctions, symlinks, other Windows reparse data) are not
+# reused at all: such a tree is hashed in full on every read. The listing
+# itself (about 0.16 s for 12,000 files) is not a verification pass and counts
+# against the read request's business clock.
+READ_CACHE_TTL_SECONDS = 30.0
+READ_CACHE_MAX_ENTRIES = 64
+_read_cache = {}
+_read_cache_lock = threading.Lock()
+_SKIPPED_DIRS = {
+    ".git",
+    ".pytest_cache",
+    ".ruff_cache",
+    "site-packages",
+    "dist-packages",
+}
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def read_cache_enabled():
+    return (
+        os.environ.get("ARA_RUNTIME_READ_CACHE", "1").strip().lower()
+        not in {"0", "false", "off", "no"}
+        and READ_CACHE_TTL_SECONDS > 0
+    )
+
+
+def _reparse(entry_stat):
+    return bool(getattr(entry_stat, "st_file_attributes", 0) & _REPARSE)
+
+
+def tree_signature(root):
+    """Metadata of every entry tree_files would read, or None when unsure.
+
+    One directory listing per folder (no file is opened), so it costs a small
+    fraction of hashing. Any listing error, a symlink, a junction or any other
+    reparse point anywhere in the tree (tree_files resolves those to their
+    targets, which a listing cannot bind) gives None and the caller hashes in
+    full. The resolved root is part of the signature.
+    """
+    root = Path(root)
+    try:
+        resolved = str(root.resolve())
+        if root.is_file():
+            stat_ = os.lstat(root)
+            if _reparse(stat_) or root.is_symlink() or stat_.st_nlink > 1:
+                return None
+            return (("", resolved, stat_.st_size, stat_.st_mtime_ns),)
+        rows = [("", resolved)]
+        stack = [str(root)]
+        while stack:
+            folder = stack.pop()
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    entry_stat = entry.stat(follow_symlinks=False)
+                    if entry.is_symlink() or _reparse(entry_stat):
+                        return None
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name not in _SKIPPED_DIRS:
+                            stack.append(entry.path)
+                        continue
+                    # Files only: a POSIX directory always has 2+ links.
+                    if getattr(entry_stat, "st_nlink", 0) > 1:
+                        return None
+                    rows.append(
+                        (entry.path, entry_stat.st_size, entry_stat.st_mtime_ns)
+                    )
+        return tuple(sorted(rows))
+    except OSError:
+        return None
+
+
 def tree_files(root, *, code_only=False):
     """Include executable/cache bytes and detect additions, not just old filenames."""
     trees = getattr(_scope, "trees", None)
     key = (str(root), bool(code_only))
-    if trees is not None and key in trees:
+    if trees is None:
+        # Write, authorisation and launch paths: always a full hash, no cache.
+        return dict(_tree_files(root, code_only=code_only))
+    if key in trees:
         return dict(trees[key])
-    result = _tree_files(root, code_only=code_only)
-    if trees is not None:
-        trees[key] = result
+    if not read_cache_enabled():
+        result = _tree_files(root, code_only=code_only)
+    else:
+        result = _read_cached(root, code_only, key)
+    trees[key] = result
     return dict(result)
+
+
+def _cache_hit(root, code_only, key):
+    """(cached result or None, signature, listing time) for a read request."""
+    signature = tree_signature(root)
+    now = time.monotonic()
+    with _read_cache_lock:
+        entry = _read_cache.get(key)
+    if (
+        signature is not None
+        and entry is not None
+        and entry[0] == signature
+        and 0 <= now - entry[1] <= READ_CACHE_TTL_SECONDS
+    ):
+        return entry[2], signature, now
+    return None, signature, now
+
+
+def reuse_into_scope(root, code_only):
+    """Inside a read request, install a still-valid cached hash; True on a hit.
+
+    Lets verify_identity tell before it starts whether it will hash at all, so
+    a hit is not counted as a verification pass.
+    """
+    trees = getattr(_scope, "trees", None)
+    key = (str(root), bool(code_only))
+    if trees is None:
+        return False
+    if key in trees:
+        return True
+    if not read_cache_enabled():
+        return False
+    result, signature, now = _cache_hit(root, code_only, key)
+    if result is None:
+        _scope.pending = getattr(_scope, "pending", None) or {}
+        _scope.pending[key] = (signature, now)
+        return False
+    trees[key] = result
+    return True
+
+
+def _read_cached(root, code_only, key):
+    pending = getattr(_scope, "pending", None) or {}
+    if key in pending:
+        signature, now = pending.pop(key)
+    else:
+        result, signature, now = _cache_hit(root, code_only, key)
+        if result is not None:
+            return result
+    result = _tree_files(root, code_only=code_only)
+    # Keep it only if nothing changed while hashing; the age counts from the
+    # listing taken before the hash. The second listing runs outside the lock.
+    unchanged = signature is not None and tree_signature(root) == signature
+    with _read_cache_lock:
+        if unchanged:
+            _read_cache[key] = (signature, now, result)
+        else:
+            _read_cache.pop(key, None)
+        # Expire by the time of this write, not this hash's start, so an entry
+        # another reader just stored is kept.
+        current = time.monotonic()
+        for stale in [
+            k
+            for k, (_, at, _) in _read_cache.items()
+            if not 0 <= current - at <= READ_CACHE_TTL_SECONDS
+        ]:
+            _read_cache.pop(stale, None)
+        while len(_read_cache) > READ_CACHE_MAX_ENTRIES:
+            _read_cache.pop(min(_read_cache, key=lambda k: _read_cache[k][1]))
+    return result
 
 
 def _tree_files(root, *, code_only=False):
@@ -234,11 +402,14 @@ def verify_identity(pin, *, probe=False, process_options=None):
     # Pure local read/hash of the pinned inventory; no process or network. A
     # read request that already hashed every root (request_scope) reuses them
     # and only re-reads the executable, so that is not counted as a pass.
+    # A cross-request hit (reuse_into_scope) is not a pass either; every
+    # root is evaluated so that later misses reuse its listing.
     trees = getattr(_scope, "trees", None)
-    reused = trees is not None and all(
-        (str(root), bool(code_only)) in trees
+    hits = [
+        reuse_into_scope(root, code_only)
         for root, code_only in identity["roots"].items()
-    )
+    ]
+    reused = trees is not None and all(hits)
     with nullcontext() if reused else local_verification(len(files)):
         actual = {executable: digest(Path(executable).read_bytes())}
         for root, code_only in identity["roots"].items():

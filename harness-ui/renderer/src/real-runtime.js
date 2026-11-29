@@ -118,7 +118,7 @@ livePost = async function(tail,body,ref=rt.ref){
   // livePost keeps rt.pending for an answer it could not tie to the request: that is an unknown result, whatever the status code said
   // a restored owner needs no second tick: the confirmation belongs to this one restore
   if(post.ok&&tail==='stage1/query-restore-owner'&&apps[0]?.wikiS1)apps[0].wikiS1.wsOwnerOk=false;
-  realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
+  realActEnd(act,post.ok?{state:'done',outcome:rt.pending?'unknown':realOutcome(post.value),...(!rt.pending&&realOutcome(post.value)==='unsent'?{code:String(post.value.error?.code??post.value.error??'')}:{}),status:post.value&&typeof post.value==='object'?post.value.status:undefined,note:rt.pending?'':rt.error||''}:{state:'fail',code:post.code,kind:post.kind});
   livePaint();
 };
 liveHeader = app => {
@@ -335,6 +335,8 @@ const REAL_CONFIRMED=new Set(['saved','completed','authorized','plan-validated-n
 function realOutcome(value){
  if(!value||typeof value!=='object')return 'accepted';
  if(value.result_unknown===true||value.outcome==='unknown'||value.outcome==='result-unknown')return 'unknown';
+ // The service says it refused before sending (the query-ledger capacity gate): the work was definitely not sent, so it is neither saved nor unknown.
+ if(value.status==='refused-known-unsent'||value.outcome==='refused-known-unsent')return 'unsent';
  const names=[value.status,value.query_status,value.source_status,value.job_status,value.outcome].filter(x=>typeof x==='string');
  if(value.status==='saved'&&names.includes('dispatch-unobserved'))return 'dispatched';
  if(names.some(x=>REAL_UNKNOWN.has(x)))return 'unknown';
