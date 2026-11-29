@@ -295,6 +295,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
         self._lock, self._poisoned, self._observations = threading.Lock(), False, []
         self._guard_thread = None
         self._poison_kind = self._poison_reason = None
+        self._poison_mutex, self._poison_seq = threading.Lock(), 0
+        self._child_launched = False
 
     @property
     def binding_sha256(self):
@@ -328,23 +330,43 @@ class ContainedSourceJobRunner(SourceJobRunner):
         return True
 
     def _poison(self, kind, reason):
-        """Refuse further jobs; a hard poison is never downgraded or replaced."""
-        if self._poisoned and (self._poison_kind == "hard" or kind == "uncertain"):
-            return
-        self._poisoned, self._poison_kind, self._poison_reason = True, kind, reason
+        """Refuse further jobs; a hard poison is never downgraded or replaced.
 
-    @staticmethod
-    def _poison_for(error):
-        """How an error that ended a run poisons: a timed-out guard is uncertain."""
+        Every call bumps a sequence number, so a recovery that was verifying
+        while this call happened can tell and leaves the poison in place.
+        """
+        with self._poison_mutex:
+            self._poison_seq += 1
+            if self._poisoned and (self._poison_kind == "hard" or kind == "uncertain"):
+                return
+            self._poisoned, self._poison_kind, self._poison_reason = True, kind, reason
+
+    def _guard_poison_kind(self):
+        """A guard that timed out is uncertain only while no child can exist.
+
+        Once the worker child may have been started, a stuck guard may have left
+        a process or output behind; that is never treated as recoverable.
+        """
+        return "hard" if self._child_launched else "uncertain"
+
+    def _poison_for(self, error):
+        """How an error that ended a run poisons the runner."""
         text = str(error)
         if isinstance(error, TimeoutError) and text.startswith("source-worker-guard-"):
-            return "uncertain", text
+            return self._guard_poison_kind(), text
         return "hard", (text if text.startswith("source-") else type(error).__name__)
 
     def _recover_if_possible(self):
-        """Clear an uncertain poison after a finished check and a clean re-verification."""
-        if not self._poisoned or self._poison_kind != "uncertain":
-            return not self._poisoned
+        """Clear an uncertain poison after a finished check and a clean re-verification.
+
+        The poison is cleared only if nothing poisoned the runner again while the
+        re-verification ran (same sequence number), so a hard poison set by a
+        job's cleanup can never be wiped by a concurrent recovery.
+        """
+        with self._poison_mutex:
+            if not self._poisoned or self._poison_kind != "uncertain":
+                return not self._poisoned
+            seq = self._poison_seq
         thread = self._guard_thread
         if thread is not None and thread.is_alive():
             return False  # the stuck check is still running; at most one daemon
@@ -352,10 +374,15 @@ class ContainedSourceJobRunner(SourceJobRunner):
             self._pins()
         except BaseException:
             return False
-        if self._poison_kind == "uncertain":
-            self._poisoned = False
-            self._poison_kind = self._poison_reason = None
-        return not self._poisoned
+        with self._poison_mutex:
+            if (
+                self._poison_seq == seq
+                and self._poisoned
+                and self._poison_kind == "uncertain"
+            ):
+                self._poisoned = False
+                self._poison_kind = self._poison_reason = None
+            return not self._poisoned
 
     def _require_not_poisoned(self):
         if not self._poisoned:
@@ -444,11 +471,15 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 break
             except queue.Empty as empty:
                 if guard_end() - time.monotonic() <= 0:
-                    self._poison("uncertain", "source-worker-guard-deadline")
+                    self._poison(
+                        self._guard_poison_kind(), "source-worker-guard-deadline"
+                    )
                     raise TimeoutError("source-worker-guard-deadline") from empty
         self._guard_thread.join(max(0, guard_end() - time.monotonic()))
         if self._guard_thread.is_alive() or time.monotonic() >= guard_end():
-            self._poison("uncertain", "source-worker-guard-completion-unobserved")
+            self._poison(
+                self._guard_poison_kind(), "source-worker-guard-completion-unobserved"
+            )
             raise TimeoutError("source-worker-guard-completion-unobserved")
         require(time.monotonic() < cutoff, "source-worker-guard-late")
         require(
@@ -578,6 +609,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
         try:
             self._recover_if_possible()
             self._require_not_poisoned()
+            self._child_launched = False  # this job's own launch not yet made
             require(os.name == "nt", "source-worker-platform-unavailable")
             self._pins()
             require(
@@ -823,6 +855,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 Path(config["repo"])
                 / "plugins/auto-research-agent/cli/research_workspace_native/source_worker_bootstrap.py"
             )
+            # From here a child may exist: a stuck guard is no longer recoverable.
+            self._child_launched = True
             process = WindowsJobProcess.launch(
                 config["interpreter"],
                 [

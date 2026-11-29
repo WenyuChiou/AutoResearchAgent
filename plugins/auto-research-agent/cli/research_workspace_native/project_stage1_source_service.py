@@ -50,6 +50,26 @@ MAX_JSON = 1024 * 1024
 TERMINAL = {"source-observation-saved", "failed-observed", "refused-known-unsent"}
 UNSETTLED = {"intent-recorded", "queued", "dispatching", "execution-unknown"}
 
+# A pre-dispatch refusal with one of these codes sent nothing: the job is known unsent.
+KNOWN_UNSENT_CODES = {
+    "source-job-deadline-expired",
+    "source-grant-expired",
+    "source-grant-scope-stale",
+    "source-job-ledger-frontier-changed",
+    "source-core-not-ready",
+    "source-runner-unconnected",
+    "source-runner-instance-changed",
+    "source-runner-binding-differs",
+    "source-job-resolver-changed",
+    "source-execution-configuration-unverified",
+    "source-execution-verifier-changed",
+    "source-server-configuration-changed",
+    "source-admission-state-changed",
+    # The runner refused before any dispatch: nothing was sent.
+    "source-worker-retry-after-verification",
+    "source-worker-poisoned-restart-required",
+}
+
 # Codes the registered runner may raise from its pre-reservation check that the
 # page can act on; every other verification error stays one generic code.
 PUBLIC_VERIFICATION_CODES = {
@@ -947,21 +967,9 @@ class ProjectStage1SourceService:
                 code = getattr(error, "code", "source-pre-dispatch-refused")
                 # A stale/expired scope under the same live owner is known unsent.
                 # An uncertain owner or action publication is always unknown.
-                known = isinstance(error, SessionApiError) and code in {
-                    "source-job-deadline-expired",
-                    "source-grant-expired",
-                    "source-grant-scope-stale",
-                    "source-job-ledger-frontier-changed",
-                    "source-core-not-ready",
-                    "source-runner-unconnected",
-                    "source-runner-instance-changed",
-                    "source-runner-binding-differs",
-                    "source-job-resolver-changed",
-                    "source-execution-configuration-unverified",
-                    "source-execution-verifier-changed",
-                    "source-server-configuration-changed",
-                    "source-admission-state-changed",
-                }
+                known = (
+                    isinstance(error, SessionApiError) and code in KNOWN_UNSENT_CODES
+                )
                 if known:
                     try:
                         latest = self.intake._load(principal, ref)

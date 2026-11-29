@@ -7,6 +7,7 @@ owner check takes the project lock, which an ``/overview`` read holds for tens
 of seconds; the guard allowed it 2 s and poisoned the runner for good.
 """
 
+import ast
 from pathlib import Path
 import sys
 import threading
@@ -20,6 +21,7 @@ sys.path.insert(0, str(PLUGIN / "cli"))
 from research_workspace_native import source_guard_wait, source_worker_runner
 from research_workspace_native.atlas_local_source import LauncherError
 from research_workspace_native.project_stage1_source_service import (
+    KNOWN_UNSENT_CODES,
     failure_record,
     public_verification_code,
 )
@@ -44,6 +46,9 @@ def make_runner(guard_timeout=0.3):
     runner._guard_thread = None
     runner._poison_kind = None
     runner._poison_reason = None
+    runner._poison_mutex = threading.Lock()
+    runner._poison_seq = 0
+    runner._child_launched = False
     return runner
 
 
@@ -241,6 +246,154 @@ class PoisonRecoveryTests(unittest.TestCase):
         self.assertEqual(
             str(caught.exception), "source-worker-retry-after-verification"
         )
+
+
+class PoisonRaceAndKindTests(unittest.TestCase):
+    """Review findings P1, P2-1, P2-2 and P2-3."""
+
+    def setUp(self):
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", identity
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_hard_poison_set_during_a_recovery_is_not_wiped(self):
+        # Forced interleave: the recovery is inside its re-verification when a
+        # job's cleanup sets a hard poison.
+        runner = make_runner()
+        runner._poison("uncertain", "source-worker-guard-deadline")
+        verifying, resume = threading.Event(), threading.Event()
+
+        def slow_pins():
+            verifying.set()
+            self.assertTrue(resume.wait(5))
+
+        outcome = []
+        with mock.patch.object(runner, "_pins", slow_pins):
+            worker = threading.Thread(
+                target=lambda: outcome.append(runner._recover_if_possible())
+            )
+            worker.start()
+            self.assertTrue(verifying.wait(5))
+            runner._poison("hard", "source-worker-cleanup-or-deadline-unobserved")
+            resume.set()
+            worker.join(10)
+        self.assertEqual(outcome, [False])
+        self.assertTrue(runner._poisoned)
+        self.assertEqual(runner._poison_kind, "hard")
+
+    def test_an_uncertain_poison_set_during_a_recovery_aborts_it_too(self):
+        runner = make_runner()
+        runner._poison("uncertain", "first")
+        verifying, resume = threading.Event(), threading.Event()
+
+        def slow_pins():
+            verifying.set()
+            resume.wait(5)
+
+        outcome = []
+        with mock.patch.object(runner, "_pins", slow_pins):
+            worker = threading.Thread(
+                target=lambda: outcome.append(runner._recover_if_possible())
+            )
+            worker.start()
+            verifying.wait(5)
+            runner._poison("uncertain", "again")
+            resume.set()
+            worker.join(10)
+        self.assertEqual(outcome, [False])
+        self.assertTrue(runner._poisoned)
+
+    def test_a_guard_timeout_after_the_child_was_launched_is_hard(self):
+        runner = make_runner(guard_timeout=0.2)
+        runner._child_launched = True
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with self.assertRaises(TimeoutError):
+            runner._guard(lambda: release.wait(5), time.monotonic() + 30)
+        self.assertEqual(runner._poison_kind, "hard")
+
+    def test_a_guard_timeout_before_any_child_is_uncertain(self):
+        runner = make_runner(guard_timeout=0.2)
+        runner._child_launched = False
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with self.assertRaises(TimeoutError):
+            runner._guard(lambda: release.wait(5), time.monotonic() + 30)
+        self.assertEqual(runner._poison_kind, "uncertain")
+
+    def test_poison_for_classifies_each_ending_error(self):
+        runner = make_runner()
+        guard = TimeoutError("source-worker-guard-deadline")
+        self.assertEqual(
+            runner._poison_for(guard), ("uncertain", "source-worker-guard-deadline")
+        )
+        runner._child_launched = True
+        self.assertEqual(runner._poison_for(guard)[0], "hard")
+        runner._child_launched = False
+        for error in (
+            TimeoutError("source-worker-outcome-late"),
+            LauncherError("source-worker-inventory-bytes-differ"),
+            LauncherError("source-worker-config-changed"),
+            ValueError("free text"),
+            OSError("disk"),
+        ):
+            with self.subTest(error=repr(error)):
+                self.assertEqual(runner._poison_for(error)[0], "hard")
+
+    def test_no_call_site_may_poison_as_uncertain_except_the_guard_helpers(self):
+        # Mutation guard: classifying every ending as "uncertain" must fail here.
+        source = Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        uncertain_literals, hard_literals, helper_calls = [], [], []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_poison"
+            ):
+                continue
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Constant) and first.value == "uncertain":
+                uncertain_literals.append(node.lineno)
+            elif isinstance(first, ast.Constant) and first.value == "hard":
+                hard_literals.append(node.lineno)
+            else:
+                helper_calls.append(node.lineno)
+        self.assertEqual(uncertain_literals, [], "an uncertain literal slipped in")
+        # cleanup invalid, late outcome, observation not persisted
+        self.assertGreaterEqual(len(hard_literals), 3)
+        # two guard sites plus the _poison_for sites
+        self.assertGreaterEqual(len(helper_calls), 5)
+
+    def test_the_runner_never_clears_a_poison_outside_the_recovery(self):
+        source = Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        clears = []
+        for function in ast.walk(tree):
+            if isinstance(function, ast.FunctionDef):
+                for node in ast.walk(function):
+                    if (
+                        isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(t, ast.Attribute) and t.attr == "_poisoned"
+                            for t in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is False
+                    ):
+                        clears.append(function.name)
+        self.assertEqual(sorted(set(clears)), ["_recover_if_possible"])
+
+    def test_the_pre_dispatch_refusals_of_a_poisoned_runner_are_known_unsent(self):
+        for code in (
+            "source-worker-retry-after-verification",
+            "source-worker-poisoned-restart-required",
+        ):
+            self.assertIn(code, KNOWN_UNSENT_CODES)
+        self.assertIn("source-grant-expired", KNOWN_UNSENT_CODES)  # unchanged
+        self.assertNotIn("source-worker-guard-deadline", KNOWN_UNSENT_CODES)
 
 
 class PublicCodeTests(unittest.TestCase):
