@@ -20,4 +20,5 @@ python household_spending_case_study.py --export-pages
 The report bundles the Edtrace player, the case-study figures, and the
 recorded prompt from Table S11. The build uses the saved study outputs.
 
-[Quarterly data for Figures 4 and 5](data/quarterly-spending-percentages.csv).
+[Quarterly data for Figures 4 and 5](data/sq2-sq3-five-path-gaps.csv).
+Both figures use the temperature-0 results and show medians and ranges across five paired economic paths.
