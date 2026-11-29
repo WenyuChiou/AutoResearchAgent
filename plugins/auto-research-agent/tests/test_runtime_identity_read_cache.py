@@ -234,6 +234,52 @@ class ReadCacheTests(unittest.TestCase):
             ri.reuse_into_scope(self.root, False)
         self.assertIsNone(getattr(ri._scope, "pending", None))
 
+    def test_switch_accepts_common_off_words_and_anything_else_is_on(self):
+        for value, enabled in (
+            ("0", False),
+            ("false", False),
+            ("OFF", False),
+            (" No ", False),
+            ("1", True),
+            ("yes", True),
+            ("", True),
+        ):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"ARA_RUNTIME_READ_CACHE": value}):
+                    self.assertIs(ri.read_cache_enabled(), enabled)
+
+    def test_a_hard_linked_file_makes_the_tree_uncacheable_where_listed(self):
+        outside = self.root.parent / (self.root.name + "-outside.py")
+        outside.write_text("shared", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        try:
+            os.link(outside, self.root / "pkg" / "linked.py")
+        except OSError:
+            self.skipTest("cannot create a hard link here")
+        with os.scandir(self.root / "pkg") as entries:
+            listed = {e.name: e.stat(follow_symlinks=False).st_nlink for e in entries}
+        if listed["linked.py"] == 0:
+            self.skipTest(
+                "directory listings report no link count here (Windows): "
+                "documented blind spot"
+            )
+        self.assertIsNone(ri.tree_signature(self.root))
+
+    def test_expiry_on_write_keeps_an_entry_another_reader_just_stored(self):
+        other = self.root / "pkg"
+        real = ri._tree_files
+
+        def slow_hash(root, *, code_only=False):
+            if Path(root) == self.root:
+                self.clock[0] += TTL + 10  # this hash outlives the TTL
+                ri.tree_files(other)  # meanwhile a fresh entry is stored
+            return real(root, code_only=code_only)
+
+        with patch.object(ri, "_tree_files", slow_hash):
+            with ri.request_scope():
+                ri.tree_files(self.root)
+        self.assertIn((str(other), False), ri._read_cache)
+
 
 class VerifyIdentityTests(unittest.TestCase):
     """The real verify_identity: reads may reuse, writes always re-hash."""

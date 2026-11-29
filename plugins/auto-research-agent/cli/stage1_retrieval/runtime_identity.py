@@ -94,17 +94,25 @@ def in_read_scope():
 # full hash is reused while its metadata signature is unchanged and the hash is
 # at most READ_CACHE_TTL_SECONDS old. Writes, authorisation and execution never
 # consult or fill this cache and always re-hash every byte. In memory only: not
-# shared across processes, never saved. Set ARA_RUNTIME_READ_CACHE=0 (or a TTL
-# <= 0) to turn it off; reads then hash exactly as without the cache.
+# shared across processes, never saved. Set ARA_RUNTIME_READ_CACHE to 0,
+# false, off or no (any case), or a TTL <= 0, to turn it off; reads then hash
+# exactly as without the cache. Any other value leaves it on.
 #
 # Known blind spots, each seen by READ paths only after at most the TTL (a
 # write sees it at once, because it re-hashes): a same-size rewrite that
 # keeps mtime_ns, whether restored on purpose or because two writes fall in
 # one mtime tick (NTFS: 133 of 200 back-to-back same-size rewrites kept it);
 # filesystems with coarse mtime (FAT/exFAT 2 s, some network shares); a
-# permission change that makes a file unreadable. Reparse points (junctions,
-# symlinks, other Windows reparse data) are not reused at all: such a tree
-# is hashed in full on every read.
+# permission change that makes a file unreadable; on Windows, a file with a
+# hard link outside the tree changed through that other name (the directory
+# entry inside the tree keeps its old size and mtime until it is opened).
+# Where the listing reports link counts (POSIX), a file with more than one
+# link makes the tree uncacheable; Windows listings report 0, and a per-file
+# stat to learn it would cost about as much as the walk this cache saves.
+# Reparse points (junctions, symlinks, other Windows reparse data) are not
+# reused at all: such a tree is hashed in full on every read. The listing
+# itself (about 0.16 s for 12,000 files) is not a verification pass and counts
+# against the read request's business clock.
 READ_CACHE_TTL_SECONDS = 30.0
 READ_CACHE_MAX_ENTRIES = 64
 _read_cache = {}
@@ -121,7 +129,8 @@ _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 def read_cache_enabled():
     return (
-        os.environ.get("ARA_RUNTIME_READ_CACHE", "1") != "0"
+        os.environ.get("ARA_RUNTIME_READ_CACHE", "1").strip().lower()
+        not in {"0", "false", "off", "no"}
         and READ_CACHE_TTL_SECONDS > 0
     )
 
@@ -144,7 +153,7 @@ def tree_signature(root):
         resolved = str(root.resolve())
         if root.is_file():
             stat_ = os.lstat(root)
-            if _reparse(stat_) or root.is_symlink():
+            if _reparse(stat_) or root.is_symlink() or stat_.st_nlink > 1:
                 return None
             return (("", resolved, stat_.st_size, stat_.st_mtime_ns),)
         rows = [("", resolved)]
@@ -154,7 +163,11 @@ def tree_signature(root):
             with os.scandir(folder) as entries:
                 for entry in entries:
                     entry_stat = entry.stat(follow_symlinks=False)
-                    if entry.is_symlink() or _reparse(entry_stat):
+                    if (
+                        entry.is_symlink()
+                        or _reparse(entry_stat)
+                        or getattr(entry_stat, "st_nlink", 0) > 1
+                    ):
                         return None
                     if entry.is_dir(follow_symlinks=False):
                         if entry.name not in _SKIPPED_DIRS:
@@ -241,10 +254,13 @@ def _read_cached(root, code_only, key):
             _read_cache[key] = (signature, now, result)
         else:
             _read_cache.pop(key, None)
+        # Expire by the time of this write, not this hash's start, so an entry
+        # another reader just stored is kept.
+        current = time.monotonic()
         for stale in [
             k
             for k, (_, at, _) in _read_cache.items()
-            if not 0 <= now - at <= READ_CACHE_TTL_SECONDS
+            if not 0 <= current - at <= READ_CACHE_TTL_SECONDS
         ]:
             _read_cache.pop(stale, None)
         while len(_read_cache) > READ_CACHE_MAX_ENTRIES:
