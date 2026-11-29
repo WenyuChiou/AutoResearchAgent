@@ -19,7 +19,7 @@ function harness(lang = 'en') {
  const clock = {now: 1000000};
  const context = vm.createContext({apps: [{lang}], console: {warn: (...a) => { if (String(a[0]).startsWith('v1: write request')) warnings.push(a.join(' ')); }, error: (...a) => errors.push(a.join(' '))},
   document: {createElement: () => ({attrs: {}, setAttribute(n, v) { this.attrs[n] = v; }, textContent: ''})},
-  v1Notice: text => notices.push(text),
+  v1Notice: (text, recover, guard) => { notices.push(text); notices.guardFlag = guard; },
   window: {addEventListener: (type, fn) => handlers.push({type, fn}), RESEARCH_PROJECTS: {credential: 'c'}},
   Date: {now: () => clock.now}, JSON, Error, Promise,
   fetch: async (url, init) => { fetchCalls.push({url, method: init.method}); return {ok: true, json: async () => ({})}; }});
@@ -171,12 +171,12 @@ for (const lang of ['en', 'tw']) {
   h.fire(button);
   await assert.rejects(h.write(), /v1-write-without-card-gate/);
   assert.equal(h.fetchCalls.length, 0);
-  const note = h.cards.find(c => c.note)?.note;
-  assert.ok(note, 'the note is in the card of the control');
-  assert.equal(note.attrs.role, 'alert');
-  assert.ok(note.textContent.includes(button.innerText), 'it names the step that was stopped');
-  assert.ok(lang === 'en' ? /Simplified Chinese/.test(note.textContent) : /簡體中文/.test(note.textContent), 'it says what to do');
-  assert.ok(!/⁠/.test(note.textContent) && !/[一-鿿]{3}/.test(lang === 'en' ? note.textContent : ''), 'a real translation, not the fallback');
+  const note = h.notices[0];
+  assert.equal(h.notices.length, 1, 'the note goes to the page notice (render state), not into the card DOM');
+  assert.ok(note.includes(button.innerText), 'it names the step that was stopped');
+  assert.ok(lang === 'en' ? /Simplified Chinese/.test(note) : /簡體中文/.test(note), 'it says what to do');
+  assert.ok(!/⁠/.test(note) && !/[一-鿿]{3}/.test(lang === 'en' ? note : ''), 'a real translation, not the fallback');
+  assert.equal(h.notices.guardFlag, true, 'it is a guard note, so it is cleared by the next click and by a language change');
   // no card at all: the page-level notice is used
   const bare = harness(lang);
   bare.fire(bare.control('button', {'data-fake-post': ''}, {card: false}));

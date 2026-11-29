@@ -32,19 +32,27 @@ const VALUE_ATTRS = [...new Set(NOT_A_WRITE_LIST.filter(e => e.includes('=')).ma
 const tagIsNotWrite = tag => NOT_A_WRITE_LIST.some(e => { const at = e.indexOf('='); return at < 0 ? new RegExp('[\\s<]' + e + '(?![\\w-])').test(tag) : tag.includes(e.slice(0, at) + '="' + e.slice(at + 1) + '"'); });
 
 // ---------- Part 1: static ----------
-const MODULES = fs.readdirSync(__dirname).filter(n => /^(wiki-.*|v9-.*|stage2_display)\.js$/.test(n) && n !== 'wiki-v1-text.js').concat(['renderer/src/expansion-ui.js', 'renderer/src/retirement-ui.js']);
-test('static: templates that draw a file input, a submit button or a form carry data-v1-write', () => {
+// Controls of the pre-V1 live panel in renderer/src (real-runtime.js, runtime.js, canonical-*.js, native-case-ui.js, ...).
+// V1 pages never mount that panel: the live part of this test (below) fails on any visible control of these families that is
+// neither marked nor classified, and the run-time guard covers them anyway. A button or form in those files whose attribute
+// family is NOT listed here is new and must be marked data-v1-write (or classified) before this test passes.
+const LEGACY_PANEL = ['data-live-action', 'data-live-question', 'data-real-action', 'data-real-output', 'data-v7-workflow', 'data-v7-interrupt-binding',
+ 'data-native-case-start', 'data-native-case-refresh', 'data-stage2-more', 'data-stage2-wb-tab', 'data-live-fit', 'data-live-focus', 'data-live-native'];
+const legacy = (file, text) => file.startsWith('renderer/src/') && LEGACY_PANEL.some(name => text.includes(name));
+const MODULES = fs.readdirSync(__dirname).filter(n => /^(wiki-.*|v9-.*|stage2_display)\.js$/.test(n) && n !== 'wiki-v1-text.js').concat(fs.readdirSync(path.join(__dirname, 'renderer/src')).filter(n => n.endsWith('.js') && n !== 'base.js').map(n => 'renderer/src/' + n)); // every renderer module, real-runtime.js included; base.js is the offline demo shell (local-only forms, no requests)
+function unmarkedInputsAndForms(src, file) {
  const problems = [];
- for (const file of MODULES) {
-  const src = read(file);
-  for (const m of src.matchAll(/<(input)\b[^>]*type="file"[^>]*>|<button\b[^>]*type="submit"[^>]*>/g)) {
-   if (!/data-v1-write/.test(m[0])) problems.push(`${file}: ${m[0].slice(0, 90)}`);
-  }
-  for (const m of src.matchAll(/<form\b[^>]*>/g)) {
-   const after = src.slice(m.index, src.indexOf('</form>', m.index) + 7);
-   if (!/data-v1-write/.test(after)) problems.push(`${file}: <form> without a marked control: ${m[0].slice(0, 70)}`);
-  }
+ for (const m of src.matchAll(/<(input)\b[^>]*type="(?:file|button|submit)"[^>]*>|<button\b[^>]*type="submit"[^>]*>/g)) {
+  if (!/data-v1-write/.test(m[0]) && !legacy(file, m[0])) problems.push(`${file}: ${m[0].slice(0, 90)}`);
  }
+ for (const m of src.matchAll(/<form\b[^>]*>/g)) {
+  const after = src.slice(m.index, src.indexOf('</form>', m.index) + 7);
+  if (!/data-v1-write/.test(after) && !legacy(file, m[0])) problems.push(`${file}: <form> without a marked control: ${m[0].slice(0, 70)}`);
+ }
+ return problems;
+}
+test('static: templates that draw a file input, a submit button or a form carry data-v1-write', () => {
+ const problems = MODULES.flatMap(file => unmarkedInputsAndForms(read(file), file));
  assert.deepEqual(problems, [], 'unmarked write-capable templates:\n' + problems.join('\n'));
 });
 
@@ -73,7 +81,7 @@ function unmarkedWriteTemplates(src, file) {
    if (c === '{' && depth) depth++; else if (c === '}' && depth) depth--; else if (c === '>' && depth === 0) break;
   }
   const tag = src.slice(m.index, i + 1);
-  if (/data-v1-write/.test(tag) || tagIsNotWrite(tag) || exempt(m.index, tag)) continue;
+  if (/data-v1-write/.test(tag) || tagIsNotWrite(tag) || exempt(m.index, tag) || legacy(file, tag)) continue;
   if (/\$\{/.test(tag) && /data-v1-write/.test(src.slice(Math.max(0, m.index - 1500), m.index + 300))) continue;
   if (!/data-/.test(tag) && !/\$\{/.test(tag)) continue;
   problems.push(`${file}:${src.slice(0, m.index).split('\n').length} ${tag.slice(0, 100)}`);
@@ -174,4 +182,17 @@ live('rendered V1 pages (zh, en, tw): every control that can write is inside a g
  } finally { await browser.close(); }
  if (process.env.V1_INVENTORY_OUT) fs.writeFileSync(process.env.V1_INVENTORY_OUT, JSON.stringify(inventory, null, 1), 'utf8');
  assert.deepEqual([...new Set(problems)], [], 'unguarded controls:\n' + [...new Set(problems)].join('\n'));
+});
+
+test('static: new controls in renderer/src/real-runtime.js and an <input type="button"> are found (review P3)', () => {
+ const real = read('renderer/src/real-runtime.js');
+ assert.deepEqual(unmarkedWriteTemplates(real, 'renderer/src/real-runtime.js'), [], 'the real module is clean');
+ const button = "const extra = `<button type=\"button\" class=\"hs-button\" data-fake-post>x</button>`;\n";
+ const found = unmarkedWriteTemplates(real + '\n' + button, 'renderer/src/real-runtime.js');
+ assert.equal(found.length, 1);
+ assert.match(found[0], /data-fake-post/);
+ assert.deepEqual(unmarkedWriteTemplates(real + '\n' + button.replace('data-fake-post>', 'data-fake-post data-v1-write>'), 'renderer/src/real-runtime.js'), []);
+ const input = "const box = `<input type=\"button\" data-fake-post value=\"x\">`;\n";
+ assert.equal(unmarkedInputsAndForms(real + '\n' + input, 'renderer/src/real-runtime.js').length, 1);
+ assert.deepEqual(unmarkedInputsAndForms(real + '\n' + input.replace('data-fake-post', 'data-fake-post data-v1-write'), 'renderer/src/real-runtime.js'), []);
 });
