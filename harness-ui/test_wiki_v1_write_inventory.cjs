@@ -132,6 +132,7 @@ live('rendered V1 pages (zh, en, tw): every control that can write is inside a g
  try {
   for (const lang of ['zh', 'en', 'tw']) {
    const page = await (await browser.newContext({viewport: {width: 1440, height: 900}})).newPage();
+   page.on('console', message => { if (message.text().includes('v1: write request refused')) problems.push(`${lang}: the write guard refused a request: ${message.text()}`); });
    const record = async label => {
     const {rows, marker} = await page.evaluate(collect, VALUE_ATTRS);
     inventory[`${lang} | ${label}`] = rows;
