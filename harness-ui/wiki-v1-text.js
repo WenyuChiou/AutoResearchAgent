@@ -2141,11 +2141,17 @@ function v1Interaction(event) {
  const writer = tag === 'BUTTON' || (tag === 'INPUT' && ['file', 'submit', 'button'].includes(control.type)) || event.type === 'submit';
  if (!writer) return;
  if (v1IsNotWrite(control)) return;
- const marked = control.hasAttribute?.('data-v1-write') || !!control.closest('[data-v1-write]');
+ // A form is judged by its submit control: the click on the marked button is followed by a submit event on the form.
+ const marked = control.hasAttribute?.('data-v1-write') || !!control.closest('[data-v1-write]') || (tag === 'FORM' && !!control.querySelector?.('[data-v1-write]'));
  const hasCard = !!(control.closest('[data-v1-card]') || control.closest('section') || path.find(node => node?.dataset?.v1Component));
  v1Last = {at: Date.now(), marked, hasCard, label: tag.toLowerCase() + ' ' + (control.getAttributeNames ? control.getAttributeNames().filter(n => n.startsWith('data-')).join(' ') : '')};
 }
+// Requests that are POSTs but are not a new write started by a click, so the last click says nothing about them:
+// the chunks and the finish of an upload whose start already passed the guard (the user may click a tab meanwhile),
+// and the read-only Stage 3 inspect. Everything else with a body (new write intents) is judged by the last click.
+const V1_GUARD_EXEMPT = [/^\/api\/v9\/upload\/(chunk|finish)$/, /\/stage3\/planning\/inspect$/];
 function v1WriteGuard(where) {
+ if (V1_GUARD_EXEMPT.some(re => re.test(String(where).split('?')[0]))) return;
  if (!v1Last || Date.now() - v1Last.at > V1_WRITE_WINDOW_MS) return;
  if (v1Last.marked && v1Last.hasCard) return;
  const why = v1Last.marked ? 'its control has no card root' : 'its control is not marked data-v1-write';

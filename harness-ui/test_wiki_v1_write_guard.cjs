@@ -23,9 +23,10 @@ function harness(lang = 'en') {
   fetch: async (url, init) => { fetchCalls.push({url, method: init.method}); return {ok: true, json: async () => ({})}; }});
  vm.runInContext(TEXT, context);
  vm.runInContext(LIVE_REQUEST, context);
- const control = (tag, attrs = {}, {card = false, type} = {}) => {
+ const control = (tag, attrs = {}, {card = false, type, kids} = {}) => {
   const self = {tagName: tag.toUpperCase(), type, attrs, dataset: {},
    hasAttribute: name => Object.hasOwn(attrs, name), getAttributeNames: () => Object.keys(attrs),
+   querySelector: selector => selector === '[data-v1-write]' && (kids || []).some(k => Object.hasOwn(k.attrs, 'data-v1-write')) ? kids[0] : null,
    closest(selector) {
     if (selector === 'button, input, form, select, textarea') return self;
     if (selector === '[data-v1-write]') return Object.hasOwn(attrs, 'data-v1-write') ? self : null;
@@ -114,4 +115,30 @@ test('greyed buttons are not lit again when their card is gated (chat stop and r
  assert.match(chat, /send\.disabled = bad \|\| send\.dataset\.v1Gated === '1'/);
  assert.match(grant, /button\.disabled = !!reason \|\| button\.dataset\.v1Gated === '1';\n const why/);
  assert.match(decision, /button\.disabled = !!gate \|\| button\.dataset\.v1Gated === '1';/);
+});
+
+test('continuations and read-only POSTs are not judged by the last click (upload chunks, finish, Stage 3 inspect)', async () => {
+ const h = harness();
+ const call = (path, body) => vm.runInContext('liveRequest', h.context)(path, body);
+ h.fire(h.control('button', {'data-fake-post': ''}, {card: true})); // an unmarked click right before: a tab, an expand ...
+ await call('/api/v9/upload/chunk', {id: 'u', offset: 0});
+ await call('/api/v9/upload/finish', {id: 'u'});
+ await call('/api/projects/p/stage3/planning/inspect', {request_sha256: 'x'});
+ assert.equal(h.fetchCalls.length, 3);
+ assert.equal(h.errors.length, 0);
+ await assert.rejects(call('/api/v9/upload/start', {name: 'f'}), /v1-write-without-card-gate/, 'a new write is still judged');
+ await assert.rejects(call('/api/projects/p/stage3/planning/decide', {a: 1}), /v1-write-without-card-gate/);
+});
+
+test('a form is judged by its marked submit button (the click is followed by a submit event on the form)', async () => {
+ const h = harness();
+ const form = h.control('form', {}, {card: true, kids: [{attrs: {'data-v1-write': ''}}]});
+ h.fire(h.control('button', {'data-v1-write': ''}, {card: true, type: 'submit'}));
+ h.fire(form, 'submit');
+ await h.write();
+ assert.equal(h.fetchCalls.length, 1);
+ assert.equal(h.errors.length, 0);
+ const bare = harness();
+ bare.fire(bare.control('form', {}, {card: true, kids: [{attrs: {}}]}), 'submit');
+ await assert.rejects(bare.write(), /v1-write-without-card-gate/, 'a form without a marked control is still refused');
 });
