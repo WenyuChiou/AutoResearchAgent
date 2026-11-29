@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from stage1_ledger.store import Ledger
 from stage1_ledger.journal import decode, mutation, contained
 from .plan import validate_bundle
-from .rounds import CoverageReplay, require
+from .rounds import PROVIDER_TOTAL_RULE, CoverageReplay, require
 from .writer_lock import hold_writer_lock, owner_record
 
 
@@ -36,7 +36,15 @@ class CoverageLedger(Ledger):
         return self.append(payload)
 
     @mutation
-    def bind_plan(self, directory, *, backends, limit, citation_backends=None):
+    def bind_plan(
+        self,
+        directory,
+        *,
+        backends,
+        limit,
+        citation_backends=None,
+        truncation_rule=PROVIDER_TOTAL_RULE,
+    ):
         require(self.coverage_state().plan is None, "plan-already-bound")
         report = validate_bundle(directory)
         require(report["valid"], "invalid-plan-bundle: " + "; ".join(report["errors"]))
@@ -49,11 +57,16 @@ class CoverageLedger(Ledger):
         require(not self.coverage_state().starts, "plan-must-precede-search")
         ref = self._save(raw, producer="stage1-plan", artifact_type="coverage-input")
         payload = dict(
-            kind="CoveragePlanBound", plan_ref=ref, backends=backends, limit=limit
+            kind="CoveragePlanBound",
+            plan_ref=ref,
+            backends=backends,
+            limit=limit,
+            # Always written so replay never depends on the code default.
+            truncation_rule=truncation_rule,
         )
         if citation_backends is not None:
             payload["citation_backends"] = citation_backends
-        return self.append(payload)
+        return self._coverage_append(payload)
 
     @mutation
     def open_round(self):
@@ -109,18 +122,21 @@ class CoverageLedger(Ledger):
         )
 
     @mutation
-    def receipt(self, query_event_id, *, truncated, note):
+    def receipt(
+        self, query_event_id, *, truncated, note, truncation_acknowledgment=None
+    ):
         state = self.coverage_state()
         previous = state.receipts.get(query_event_id)
-        return self._coverage_append(
-            dict(
-                kind="CoverageReceipt",
-                query_event_id=query_event_id,
-                truncated=truncated,
-                note=note,
-                replaces_event_id=previous["event_id"] if previous else None,
-            )
+        payload = dict(
+            kind="CoverageReceipt",
+            query_event_id=query_event_id,
+            truncated=truncated,
+            note=note,
+            replaces_event_id=previous["event_id"] if previous else None,
         )
+        if truncation_acknowledgment is not None:
+            payload["truncation_acknowledgment"] = truncation_acknowledgment
+        return self._coverage_append(payload)
 
     @mutation
     def close_round(self):

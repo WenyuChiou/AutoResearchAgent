@@ -33,7 +33,13 @@ from stage1_export.bundle import (
 def synthetic_audit(root, backend, mode, argv):
     root.mkdir()
     (root / "artifacts").mkdir()
-    rows = [SYNTHETIC] if mode in {"rows", "partial"} else []
+    totals = {
+        "total-complete": 1,
+        "total-truncated": 7,
+        "total-inconsistent": 0,
+        "total-sampled": 1,
+    }
+    rows = [SYNTHETIC] if mode in {"rows", "partial", *totals} else []
     status = 429 if mode in {"limited", "partial"} else 410 if mode == "gone" else 200
     outcome = (
         "rate_limited"
@@ -53,9 +59,13 @@ def synthetic_audit(root, backend, mode, argv):
     }.get(argv[0], argv[0])
     absent = object()
 
-    def event(i, parent, op, kind, result=None, http=None, artifact=absent):
+    def event(i, parent, op, kind, result=None, http=None, artifact=absent, body=None):
         identifier = str(i) * 32
         refs = []
+        if body is not None:
+            path = "artifacts/" + identifier + ".bin"
+            (root / path).write_bytes(body)
+            refs = [dict(path=path, bytes=len(body), sha256=digest(body))]
         if artifact is not absent:
             raw = canonical(artifact)
             path = "artifacts/" + identifier + ".json"
@@ -71,7 +81,11 @@ def synthetic_audit(root, backend, mode, argv):
             operation=op,
             backend=backend if i != 1 else None,
             timestamp="2026-01-01T00:00:00Z",
-            parameters={"argv": argv} if i == 1 else {},
+            parameters={"argv": argv}
+            if i == 1
+            else {"params": {"sample": 1}}
+            if op == "http" and mode == "total-sampled"
+            else {},
             outcome=result,
             error_code=None,
             http_status=http,
@@ -89,7 +103,20 @@ def synthetic_audit(root, backend, mode, argv):
     event(1, None, "command", "started")
     event(2, 1, operation, "started")
     event(3, 2, "http", "started")
-    event(3, 2, "http", "finished", "success" if status == 200 else outcome, status)
+    body = (
+        canonical(dict(meta=dict(count=totals[mode]), results=rows))
+        if mode in totals
+        else None
+    )
+    event(
+        3,
+        2,
+        "http",
+        "finished",
+        "success" if status == 200 else outcome,
+        status,
+        body=body,
+    )
     if status == 200 or rows:
         event(4, 2, "parse", "started")
         event(4, 2, "parse", "finished", "success")
@@ -143,9 +170,15 @@ def runtime(root, mode="rows"):
         + "\n"
         + "argv=sys.argv[1:]\n"
         + "backend=argv[argv.index('--backend')+1] if '--backend' in argv else 'doi.org' if '--doi' in argv else 'semantic-scholar'\n"
-        + "synthetic_audit(Path(argv[argv.index('--audit-output')+1]), backend, "
+        # A test may choose the next invocation's mode through this file.
+        + "_mode=Path("
+        + repr(str(root / "mode.txt"))
+        + ")\n"
+        + "mode=_mode.read_text() if _mode.exists() else "
         + repr(mode)
-        + ", argv)\nprint('[]')\n",
+        + "\n"
+        + "synthetic_audit(Path(argv[argv.index('--audit-output')+1]), backend, "
+        + "mode, argv)\nprint('[]')\n",
         encoding="utf-8",
     )
     config = root / "config.json"
