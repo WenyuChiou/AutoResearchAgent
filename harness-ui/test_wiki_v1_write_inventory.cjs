@@ -19,24 +19,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const read = name => fs.readFileSync(path.join(__dirname, name), 'utf8');
 const MARK = '⁠';
 
-// Controls that never write. Navigation, tabs, filters, local-only and read-only (GET) actions, by data-* attribute.
-const NOT_A_WRITE = new Set([
- 'data-page', 'data-stage', 'data-v1-menu', 'data-v1-goto', 'data-v1-home', 'data-v1-open', 'data-v1-reload', 'data-v1g-guide', 'data-v1g-open',
- 'data-v1g-close', 'data-v1g-filter', 'data-v1g-raw', 'data-v1g-download', 'data-v1-leave', 'data-v1-alert-close', 'data-v1-recover', 'data-v1-later',
- 'data-wiki-home-open', 'data-wiki-home-filter', 'data-wiki-home-focus', 'data-wiki-home-guide-close', 'data-wiki-home-codex', 'data-wiki-home-recover', 'data-wiki-home-retry', 'data-wiki-home-pending-open',
- 'data-s1-tab', 'data-s1-graph', 'data-s1-group', 'data-s1-mode', 'data-s1-paper', 'data-s1-claim', 'data-s1-check', 'data-s1-relation', 'data-s1-sort',
- 'data-s2-tab', 'data-s2-card', 'data-s2-card-open', 'data-s2-flag', 'data-s2-lit', 'data-s2-save', 'data-s2-compare', 'data-s2-pick',
- 'data-s3-tab', 'data-s3-dec-read',
- 'data-ws-go', 'data-ws-load-paper', 'data-ws-draft', 'data-ws-edit-scope', 'data-wsg-reason-confirm',
- 'data-node-key', 'data-spatial-navigation', 'data-live-mode', 'data-live-paper', 'data-live-tab', 'data-live-phase', 'data-live-file',
- 'data-wc-open', 'data-wc-close', 'data-wc-new', 'data-wc-refresh', 'data-wc-recheck', 'data-wc-settings', 'data-wc-chip', 'data-wc-tech', 'data-wc-other',
- 'data-n9-file', 'data-n9-export', 'data-n9-open-packet', 'data-n9-jump', 'data-n9-focus', 'data-n9-route', 'data-n2-view', 'data-v93-read', 'data-v94-read', 'data-v96-read',
- 'data-v94f-focus', 'data-v94f-edit-refused', 'data-v95-material-download'
-]);
+// Controls that never write: V1_NOT_A_WRITE in wiki-v1-text.js is the single list (the run-time guard uses it too).
+// An entry 'name=value' only matches that value, for attributes that also carry write actions.
+const NOT_A_WRITE_LIST = vm.runInContext(read('wiki-v1-text.js') + '\nV1_NOT_A_WRITE', vm.createContext({apps: [{lang: 'zh'}]}));
+const NOT_A_WRITE = new Set(NOT_A_WRITE_LIST);
+const VALUE_ATTRS = [...new Set(NOT_A_WRITE_LIST.filter(e => e.includes('=')).map(e => e.split('=')[0]))];
+const tagIsNotWrite = tag => NOT_A_WRITE_LIST.some(e => { const at = e.indexOf('='); return at < 0 ? new RegExp('[\\s<]' + e + '(?![\\w-])').test(tag) : tag.includes(e.slice(0, at) + '="' + e.slice(at + 1) + '"'); });
 
 // ---------- Part 1: static ----------
 const MODULES = fs.readdirSync(__dirname).filter(n => /^(wiki-.*|v9-.*|stage2_display)\.js$/.test(n) && n !== 'wiki-v1-text.js').concat(['renderer/src/expansion-ui.js', 'renderer/src/retirement-ui.js']);
@@ -55,6 +48,59 @@ test('static: templates that draw a file input, a submit button or a form carry 
  assert.deepEqual(problems, [], 'unmarked write-capable templates:\n' + problems.join('\n'));
 });
 
+// Default deny for buttons in templates: every <button …> (and document.createElement('button')) in a V1 module must carry
+// data-v1-write or an attribute from V1_NOT_A_WRITE. A tag whose attributes are interpolated (${attrs}, ${write}) passes
+// when the same function marks writes explicitly (data-v1-write within 1500 characters before it), or it is one of the
+// reviewed EXEMPT entries below (their callers only pass navigation or read attributes; each reason is written next to it).
+// A plain <button> with neither a data-* attribute nor an interpolation has no hook the page could react to and is allowed.
+const EXEMPT = [
+ ['wiki-home.js', 'class="wiki-home-link" ${attrs}', 'home links: data-page, data-wiki-home-focus only'],
+ ['wiki-v1.js', "class=\"v1-btn sm ${i === 0 && a.primary ? 'primary' : ''}\" ${attrs}", 'alert buttons: data-v1-recover, data-v1-leave, data-v1-alert-close (all in V1_NOT_A_WRITE)'],
+ ['wiki-v1.js', 'class="v1-btn ${v.button.primary === false', 'status-bar buttons: data-stage, data-v1-reload, data-v1-goto, data-v93-read'],
+ ['v9-stage3-bridge.js', "rl('检查未确认提交'", 'recovery control: reads the saved state back (GET)'],
+ ['v9-stage3-bridge.js', "rl('确认并解除此项等待'", 'acknowledge a settled pending item: clears the local marker, no request'],
+ ['wiki-stage1-ops.js', 'probe.dataset.realPaper', 'hidden probe that loads a paper record (GET)'],
+ ['wiki-v1-global.js', 'data-v1g-download', 'saved-file download: GET of the delivery file (the attribute sits inside an interpolation)']
+];
+function unmarkedWriteTemplates(src, file) {
+ const problems = [];
+ const exempt = (at, tag) => EXEMPT.some(([f, needle]) => f === file && (tag.includes(needle) || src.slice(at, at + 700).includes(needle)));
+ for (const m of src.matchAll(/<button\b/g)) {
+  let i = m.index + 7, depth = 0;
+  for (; i < src.length; i++) { // the end of the tag: the first '>' outside ${ … }
+   const c = src[i];
+   if (c === '$' && src[i + 1] === '{') { depth++; i++; continue; }
+   if (c === '{' && depth) depth++; else if (c === '}' && depth) depth--; else if (c === '>' && depth === 0) break;
+  }
+  const tag = src.slice(m.index, i + 1);
+  if (/data-v1-write/.test(tag) || tagIsNotWrite(tag) || exempt(m.index, tag)) continue;
+  if (/\$\{/.test(tag) && /data-v1-write/.test(src.slice(Math.max(0, m.index - 1500), m.index + 300))) continue;
+  if (!/data-/.test(tag) && !/\$\{/.test(tag)) continue;
+  problems.push(`${file}:${src.slice(0, m.index).split('\n').length} ${tag.slice(0, 100)}`);
+ }
+ for (const m of src.matchAll(/createElement\('button'\)/g)) {
+  const near = src.slice(m.index, m.index + 600);
+  if (/data-v1-write|v1Write/.test(near) || tagIsNotWrite(near) || exempt(m.index, near)) continue;
+  problems.push(`${file}:${src.slice(0, m.index).split('\n').length} createElement('button') without a mark`);
+ }
+ return problems;
+}
+test('static: every button template in the V1 modules is marked data-v1-write or classified as not writing', () => {
+ const problems = MODULES.flatMap(file => unmarkedWriteTemplates(read(file), file));
+ assert.deepEqual(problems, [], 'buttons that are neither marked nor classified:\n' + problems.join('\n'));
+});
+test('static: a new button with a write call but no mark is found (the check is not blind to type="button")', () => {
+ const added = "const addedButton = `<button type=\"button\" class=\"hs-button\" data-fake-post>${v1t('保存')}</button>`;\ndocument.addEventListener('click', event => { if (event.target.closest('[data-fake-post]')) liveRequest('/api/x', {a: 1}); });\n";
+ const real = read('wiki-stage1-ops.js');
+ assert.deepEqual(unmarkedWriteTemplates(real, 'wiki-stage1-ops.js'), [], 'the real module is clean');
+ const found = unmarkedWriteTemplates(real + '\n' + added, 'wiki-stage1-ops.js');
+ assert.equal(found.length, 1, 'the unmarked button is reported');
+ assert.match(found[0], /data-fake-post/);
+ assert.deepEqual(unmarkedWriteTemplates(real + '\n' + added.replace('data-fake-post>', 'data-fake-post data-v1-write>'), 'wiki-stage1-ops.js'), [], 'marking it clears the finding');
+ const created = "const b = document.createElement('button');\nb.onclick = () => livePost('x', {a: 1});\n";
+ assert.equal(unmarkedWriteTemplates(real + '\n' + created, 'wiki-stage1-ops.js').length, 1, 'a created button is found too');
+});
+
 // ---------- Part 2: rendered pages ----------
 const PLAYWRIGHT = process.env.V1_PLAYWRIGHT, ORIGIN = process.env.V1_ORIGIN;
 const live = PLAYWRIGHT && ORIGIN ? test : test.skip;
@@ -62,15 +108,17 @@ live('rendered V1 pages (zh, en, tw): every control that can write is inside a g
  const {chromium} = require(PLAYWRIGHT);
  const browser = await chromium.launch({channel: 'chrome', headless: true});
  const inventory = {}, problems = [];
- const collect = () => {
+ const collect = valueAttrs => {
   const visible = el => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
   const rows = [], seen = new Set();
   const visit = (el, inShadow) => {
    if (seen.has(el)) return; seen.add(el);
    if (!visible(el)) return;
-   const attrs = el.getAttributeNames().filter(n => n.startsWith('data-') && !/^data-(v1-gated|v1-write|v1-card|connection-basis|v7-index|v7-expansion-index|v7-expansion-basis|v7-control-ref|v7-control-key|v7-control-basis|v7-archive-basis|v7-job|ws-gate|ws-needs.*|ws-blocked|wsg-prepared|wsg-base|n9-.*-basis|node-kind|node-shape|spatial-navigation-mode|s1-paper-index)$/.test(n));
+   const attrs = el.getAttributeNames().filter(n => n.startsWith('data-') && !/^data-(v1-gated|v1-write|v1-card|connection-basis|v7-index|v7-expansion-index|v7-expansion-basis|v7-control-ref|v7-control-key|v7-control-basis|v7-archive-basis|v7-job|ws-gate|ws-needs.*|ws-blocked|wsg-prepared|wsg-base|n9-.*-basis|node-kind|node-shape|spatial-navigation-mode|s1-paper-index)$/.test(n)).map(n => valueAttrs.includes(n) ? n + '=' + el.getAttribute(n) : n);
    const card = el.closest('[data-v1-card]') || el.closest('section');
-   rows.push({tag: el.tagName.toLowerCase() + (el.type ? '[' + el.type + ']' : ''), attrs, marked: el.hasAttribute('data-v1-write'), hasCard: !!card || inShadow, inShadow,
+   let ownText = -1; // the card's own text: everything except the cards nested inside it
+   if (card && !inShadow) { const copy = card.cloneNode(true); for (const inner of copy.querySelectorAll('[data-v1-card]')) inner.remove(); ownText = (copy.textContent || '').replace(/\s+/g, ' ').trim().length; }
+   rows.push({tag: el.tagName.toLowerCase() + (el.type ? '[' + el.type + ']' : ''), attrs, marked: el.hasAttribute('data-v1-write'), hasCard: !!card || inShadow, inShadow, ownText,
     text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40), hasMarkedChild: el.tagName === 'FORM' ? !!el.querySelector('[data-v1-write]') : false});
   };
   const scan = (root, inShadow) => {
@@ -85,13 +133,17 @@ live('rendered V1 pages (zh, en, tw): every control that can write is inside a g
   for (const lang of ['zh', 'en', 'tw']) {
    const page = await (await browser.newContext({viewport: {width: 1440, height: 900}})).newPage();
    const record = async label => {
-    const {rows, marker} = await page.evaluate(collect);
+    const {rows, marker} = await page.evaluate(collect, VALUE_ATTRS);
     inventory[`${lang} | ${label}`] = rows;
     if (lang !== 'zh' && marker) problems.push(`${lang} | ${label}: text fell back to Simplified Chinese (fallback marker on the page)`);
     for (const r of rows) {
      const key = r.attrs.join(' ') || r.tag;
      if (r.tag === 'form') { if (!r.hasMarkedChild && !r.attrs.some(a => NOT_A_WRITE.has(a))) problems.push(`${lang} | ${label}: form ${key} has no marked control`); continue; }
-     if (r.marked) { if (!r.hasCard) problems.push(`${lang} | ${label}: marked control ${key} "${r.text}" has no card root`); continue; }
+     if (r.marked) {
+      if (!r.hasCard) problems.push(`${lang} | ${label}: marked control ${key} "${r.text}" has no card root`);
+      else if (r.ownText >= 0 && r.ownText < 8) problems.push(`${lang} | ${label}: the card of ${key} "${r.text}" has no text of its own; the consequence text of a write button must sit in the same card as the button (v1CardMarkup ignores nested cards)`);
+      continue;
+     }
      if (r.attrs.some(a => NOT_A_WRITE.has(a))) continue;
      if (!r.attrs.length && ['button', 'button[button]'].includes(r.tag)) continue; // plain buttons without any action attribute do nothing on their own
      problems.push(`${lang} | ${label}: unclassified control ${r.tag} ${key} "${r.text}": mark it data-v1-write (and give it a card) or classify it in NOT_A_WRITE`);

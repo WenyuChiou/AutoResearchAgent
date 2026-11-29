@@ -28,6 +28,7 @@ class Fake {
   return null;
  }
  insertAdjacentHTML(where, html) { const note = new Fake('p', {'data-v1-gate-note': ''}, [html]); note.parent = this; this.children.unshift(note); }
+ get textContent() { return this.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); }
  composedPath() { const p = []; for (let n = this; n; n = n.parent) p.push(n); return p; }
 }
 
@@ -80,4 +81,24 @@ test('both cards gated when both have a fallback; neither when clean', () => {
  assert.ok(both.buttonIn.disabled && both.buttonOut.disabled && !both.reachedIn && !both.reachedOut);
  const clean = scenario({});
  assert.ok(!clean.buttonIn.disabled && !clean.buttonOut.disabled && clean.reachedIn && clean.reachedOut);
+});
+
+// Constraint (also in wiki-v1-text.js above v1CardMarkup and in i18n-write-cards-1128.md): a card judges only its own
+// text, so the text that explains what a write button does must sit in the SAME card root as the button. Nothing in the
+// real pages breaks this today (the three nested cards - coverage form, citation expansion, job controls - keep their own
+// explanations); this rule, also applied to the rendered pages in test_wiki_v1_write_inventory.cjs, fails if a card with
+// write buttons has no text of its own, which is what an outer button explained only by an inner card would look like.
+function ownTextLength(card) {
+ const copy = card.cloneNode(true);
+ for (const inner of copy.querySelectorAll('[data-v1-card]')) inner.remove();
+ return copy.textContent.replace(/\s+/g, ' ').trim().length;
+}
+test('rule: a card with write buttons must carry its own explanation text', () => {
+ const button = () => new Fake('button', {'data-v1-write': ''}, ['Go']);
+ const good = new Fake('section', {'data-v1-card': ''}, ['Authorizes one search; it will not read sources.', button(), new Fake('details', {'data-v1-card': ''}, ['Inner explanation', button()])]);
+ assert.ok(ownTextLength(good) >= 8, 'outer card has its own text');
+ assert.ok(ownTextLength(good.all().find(n => n.tagName === 'DETAILS')) >= 8, 'inner card has its own text');
+ // the structure the rule forbids: the outer button is explained only inside the inner card
+ const bad = new Fake('section', {'data-v1-card': ''}, [button(), new Fake('details', {'data-v1-card': ''}, ['The consequences of the outer button are described here.'])]);
+ assert.ok(ownTextLength(bad) < 8, 'the outer card has no text of its own: the rule reports it');
 });
