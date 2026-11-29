@@ -171,7 +171,9 @@ def _unresolved(records, unavailable, included):
     from stage2_common.core_source import stage2_literature
 
     # Recomputed from the packet literature, so ideation replacement keeps them.
-    rows.extend(review_notices(stage2_literature(records, included)))
+    # Callers that summarize only coverage/claims pass no paper catalog.
+    if "papers" in records:
+        rows.extend(review_notices(stage2_literature(records, included)))
     return rows
 
 

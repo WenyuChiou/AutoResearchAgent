@@ -6,7 +6,8 @@ import unittest
 import test_coverage_truncation as core_cases
 from research_workspace_native.project_harness_record import _stage1
 from research_workspace_native.project_stage1 import ProjectStage1Service
-from research_workspace_native.project_stage1_coverage import offers, prepare
+from research_workspace_native.project_stage1_coverage import offers
+from research_workspace_native.project_stage1_coverage import prepare as _prepare
 from research_workspace_native.project_stage1_records import coverage_needs
 from research_workspace_native.session_api import SessionApiError
 from stage1_coverage.policy import evaluate
@@ -14,6 +15,12 @@ from stage1_coverage.rounds import LEGACY_RULE, PROVIDER_TOTAL_RULE
 from stage1_ledger.coverage_view import round_complete_cell
 from stage1_ledger.journal import LedgerError
 from stage2_workflow.import_stage1 import _unresolved
+
+
+def prepare(*args, **kwargs):
+    """These tests drive the confirmed human review form (actor_type=human)."""
+    return _prepare(*args, actor_type="human", **kwargs)
+
 
 BINDING = dict(
     project_id="synthetic-project",
