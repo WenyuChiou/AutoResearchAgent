@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 
 from stage1_coverage.evidence import IDENTITY_FIELDS
+from stage1_coverage.rounds import MIN_RATIONALE_CHARS, PROVIDER_TOTAL_RULE
 from stage1_deliverable.common import canonical, sha
 from stage1_ledger.validation import validate_run
 
@@ -13,6 +14,19 @@ from .session_api import _check
 FIELDS = {"operation", "offer_ref", "offer_sha256", "review"}
 MAX_OFFERS = 256
 MAX_OFFER_BYTES = 512 * 1024
+
+
+def meaningful_reason(text):
+    """Minimal quality floor for an acceptance reason, not a judgement of it.
+
+    Rejects padding such as "aaaa..." or "ok ok ok ...": the reason needs at
+    least three different words, or at least six CJK characters, and at
+    least four different non-space characters.
+    """
+    words = {word.strip(".,;:!?()[]\"'").casefold() for word in text.split()} - {""}
+    cjk = sum("㐀" <= ch <= "鿿" for ch in text)
+    distinct = {ch for ch in text if not ch.isspace()}
+    return len(distinct) >= 4 and (len(words) >= 3 or cjk >= 6)
 
 
 def _review_fields(review, expected):
@@ -108,16 +122,25 @@ def offers(ledger, binding, run, report):
         add("open-round", dict(round_number=next_round, max_rounds=max_rounds))
     for row in state.completed.values():
         if row["arguments"].get("coverage", {}).get("round_number") == state.active:
-            add(
-                "receipt",
-                dict(
-                    query_event_id=row["event_id"],
-                    query=row["arguments"].get("query", "Unknown"),
-                    result_count=row["result_count"],
-                    outcome=row["outcome"],
-                    current_receipt=state.receipts.get(row["event_id"]),
-                ),
+            receipt_offer = dict(
+                query_event_id=row["event_id"],
+                query=row["arguments"].get("query", "Unknown"),
+                result_count=row["result_count"],
+                outcome=row["outcome"],
+                current_receipt=state.receipts.get(row["event_id"]),
             )
+            if state.rule() == PROVIDER_TOTAL_RULE:
+                known, unknown_count = state.truncated_backends(row)
+                receipt_offer["truncation"] = dict(
+                    rule=PROVIDER_TOTAL_RULE,
+                    limit=state.binding["limit"],
+                    status=state.truncation(row),
+                    provider_facts=state.provider_facts(row),
+                    known_truncated_backends=known,
+                    unknown_total_result_count=unknown_count,
+                    rationale_min_chars=MIN_RATIONALE_CHARS,
+                )
+            add("receipt", receipt_offer)
     eligible = 0
     for work, candidate in state.evidence.candidates.items():
         decision = state.evidence.decisions.get(work)
@@ -260,7 +283,12 @@ def prepare(ledger, binding, run, report, body, actor, *, actor_type):
         )
         method = "review_work"
     elif operation == "receipt":
-        _review_fields(review, {"truncated", "note"})
+        acknowledged = type(review) is dict and "truncation_acknowledgment" in review
+        _review_fields(
+            review,
+            {"truncated", "note"}
+            | ({"truncation_acknowledgment"} if acknowledged else set()),
+        )
         _check(
             review["truncated"] is None or type(review["truncated"]) is bool,
             "stage1-coverage-truncated-invalid",
@@ -271,6 +299,29 @@ def prepare(ledger, binding, run, report, body, actor, *, actor_type):
             truncated=review["truncated"],
             note=_text(review["note"]),
         )
+        if acknowledged:
+            value = review["truncation_acknowledgment"]
+            _check(
+                type(value) is dict
+                and set(value) == {"truncated_backends", "rationale"}
+                and type(value["truncated_backends"]) is list
+                and type(value["rationale"]) is str,
+                "stage1-coverage-acknowledgment-invalid",
+                400,
+            )
+            _check(
+                meaningful_reason(value["rationale"]),
+                "stage1-coverage-acknowledgment-reason-invalid",
+                400,
+            )
+            # The person and the reviewed state come from the session, never
+            # from the request; Core checks the totals against the facts.
+            args["truncation_acknowledgment"] = dict(
+                truncated_backends=deepcopy(value["truncated_backends"]),
+                rationale=_text(value["rationale"]),
+                acknowledged_by=actor,
+                reviewed_state_sha256=report["state_sha256"],
+            )
         payload = dict(
             kind="CoverageReceipt",
             **args,

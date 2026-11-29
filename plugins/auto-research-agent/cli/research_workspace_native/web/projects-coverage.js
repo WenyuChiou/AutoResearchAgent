@@ -29,6 +29,9 @@
   Object.assign(words.en, {omitted: "The response limit omits some offers. This action list is partial.", omittedActions: "Omitted actions", omittedWorks: "Omitted paper reviews", invalidText: "Use valid Unicode text within 4096 UTF-8 bytes."});
   Object.assign(words["zh-Hans"], {omitted: "响应数量上限省略了部分选项；当前操作列表并不完整。", omittedActions: "省略的操作数", omittedWorks: "省略的论文审阅数", invalidText: "请使用完整的 Unicode 字符，且不超过 4096 个 UTF-8 字节。"});
   Object.assign(words["zh-Hant"], {omitted: "回應數量上限省略了部分選項；目前操作列表並不完整。", omittedActions: "省略的操作數", omittedWorks: "省略的論文審閱數", invalidText: "請使用完整的 Unicode 字元，且不超過 4096 個 UTF-8 位元組。"});
+  Object.assign(words.en, {limitStatus: "Result limit status", "not-truncated": "Read in full (provider total confirms)", "truncated-status": "Truncated: only the first results were read", acknowledged: "Truncation accepted by a researcher", providerTotal: "Provider total", retrieved: "Rows read", noTotal: "No provider total (counted against the result cap)", acceptLimit: "I accept reading only these first results", acceptHelp: "Accepting records your name, the totals above and your reason. The delivery and Stage 2 will state that only the first results were read.", acceptReason: "Why is reading only the first results acceptable? (saved verbatim)", reasonTooShort: "Explain in at least {n} characters why the first results are enough.", reasonPadding: "Write a real reason in several words, not repeated characters."});
+  Object.assign(words["zh-Hans"], {limitStatus: "结果上限状态", "not-truncated": "已全部读取（provider 总数可证明）", "truncated-status": "已截断：只读了前面的结果", acknowledged: "研究者已确认接受截断", providerTotal: "provider 报告的总数", retrieved: "实际读取条数", noTotal: "没有 provider 总数（按结果上限判断）", acceptLimit: "我接受只读这些前面的结果", acceptHelp: "确认会记录你的身份、上面的总数和你的理由；交付和 Stage 2 会写明只读了前面的结果。", acceptReason: "为什么只看前面的结果就够了？（保留原文）", reasonTooShort: "请用至少 {n} 个字符说明为什么前面的结果就够了。", reasonPadding: "请用几个词或几句话写清理由，不要重复同一个字符。"});
+  Object.assign(words["zh-Hant"], {limitStatus: "結果上限狀態", "not-truncated": "已全部讀取（provider 總數可證明）", "truncated-status": "已截斷：只讀了前面的結果", acknowledged: "研究者已確認接受截斷", providerTotal: "provider 回報的總數", retrieved: "實際讀取筆數", noTotal: "沒有 provider 總數（按結果上限判斷）", acceptLimit: "我接受只讀這些前面的結果", acceptHelp: "確認會記錄你的身分、上面的總數和你的理由；交付和 Stage 2 會寫明只讀了前面的結果。", acceptReason: "為什麼只看前面的結果就夠了？（保留原文）", reasonTooShort: "請用至少 {n} 個字元說明為什麼前面的結果就夠了。", reasonPadding: "請用幾個詞或幾句話寫清理由，不要重複同一個字元。"});
   Object.assign(words.en, {
     noActiveRound: "No active round", targetRound: "Target round", maxRounds: "Maximum rounds", sourceRules: "Original Core rule codes", references: "Reference list", "cited-by": "Citing papers",
     "development-dependency-unmerged": "A research dependency is still on an unmerged development version.",
@@ -115,6 +118,13 @@
     const input = field(parent, t(key), "textarea"); input.rows = 2; input.maxLength = 4096; input.required = true;
     return input;
   }
+  // Mirrors project_stage1_coverage.meaningful_reason; the server decides.
+  function meaningfulReason(text) {
+    const words = new Set(text.split(/\s+/).map(word => word.replace(/^[.,;:!?()\[\]"']+|[.,;:!?()\[\]"']+$/g, "").toLowerCase()).filter(Boolean));
+    const cjk = Array.from(text).filter(ch => ch >= "㐀" && ch <= "鿿").length;
+    const distinct = new Set(Array.from(text).filter(ch => !/\s/.test(ch)));
+    return distinct.size >= 4 && (words.size >= 3 || cjk >= 6);
+  }
   function bounded(value) {
     for (let i = 0; i < value.length; ++i) {
       const code = value.charCodeAt(i);
@@ -166,7 +176,27 @@
       const truncated = field(form, t("truncated"));
       option(truncated, "", t("unknown")); option(truncated, "true", t("yes")); option(truncated, "false", t("no"));
       const note = explanation(form, "note");
-      review = () => ({truncated: truncated.value === "" ? null : truncated.value === "true", note: note.value});
+      const facts = document.truncation, known = facts ? list(facts.known_truncated_backends) : [];
+      let accept = null, reason = null;
+      if (facts) {
+        const status = facts.status === "truncated" ? "truncated-status" : facts.status;
+        append(form, "p", t("limitStatus") + ": " + t(status || "unknown"), "subtle");
+        for (const row of list(facts.provider_facts)) {
+          const total = row.provider_total || {};
+          append(form, "p", row.backend + " · " + t("retrieved") + ": " + row.retrieved_count + " · " + (total.status === "reported" ? t("providerTotal") + ": " + total.count : t("noTotal")), "subtle");
+        }
+        if (known.length) {
+          const wrapper = append(form, "label", undefined, "check"); accept = append(wrapper, "input"); accept.type = "checkbox"; append(wrapper, "span", t("acceptLimit"));
+          append(form, "p", t("acceptHelp"), "subtle");
+          reason = field(form, t("acceptReason"), "textarea"); reason.rows = 3; reason.maxLength = 1024; reason.parentElement.hidden = true;
+          accept.onchange = () => { reason.parentElement.hidden = !accept.checked; reason.required = accept.checked; if (accept.checked) truncated.value = "true"; };
+        }
+      }
+      review = () => {
+        const value = {truncated: truncated.value === "" ? null : truncated.value === "true", note: note.value};
+        if (accept && accept.checked) value.truncation_acknowledgment = {truncated_backends: known, rationale: reason.value};
+        return value;
+      };
     } else if (offer.operation === "human-action") {
       const action = field(form, t("decision")); option(action, "", t("choose"));
       option(action, "accept-stop", t("accept-stop")); option(action, "request-cluster", t("request-cluster")); action.required = true;
@@ -186,7 +216,14 @@
       event.preventDefault(); if (blocked() || selected !== offer || !form.reportValidity()) return;
       const value = review(), originalBasis = basis;
       if (offer.operation === "review-work" && !Object.keys(value.cluster_claims).length) { message.textContent = t("clusterHelp"); return; }
-      const texts = [value.rationale, value.note, value.user_input].filter(text => typeof text === "string");
+      const acknowledgment = value.truncation_acknowledgment;
+      if (acknowledgment) {
+        const minimum = (document.truncation && document.truncation.rationale_min_chars) || 20;
+        if (value.truncated !== true) { message.textContent = t("required"); return; }
+        if (acknowledgment.rationale.trim().length < minimum) { message.textContent = t("reasonTooShort").replace("{n}", minimum); return; }
+        if (!meaningfulReason(acknowledgment.rationale)) { message.textContent = t("reasonPadding"); return; }
+      }
+      const texts = [value.rationale, value.note, value.user_input, acknowledgment && acknowledgment.rationale].filter(text => typeof text === "string");
       if (texts.some(text => !text.trim())) { message.textContent = t("required"); return; }
       if (texts.some(text => !bounded(text))) { message.textContent = t("invalidText"); return; }
       const submit = state.submit;
