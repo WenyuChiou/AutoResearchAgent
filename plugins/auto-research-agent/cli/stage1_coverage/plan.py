@@ -43,9 +43,19 @@ def schema_validator(name):
 
 
 def check(value, name):
-    errors = list(schema_validator(name).iter_errors(value))
-    if errors:
+    errors = sorted(
+        schema_validator(name).iter_errors(value),
+        key=lambda error: [str(part) for part in error.absolute_path],
+    )
+    if len(errors) == 1:
         raise LedgerError(f"coverage-schema:{name}: {errors[0].message}")
+    if errors:
+        # Report every violation at once so the operator fixes them in one pass.
+        detail = "; ".join(
+            f"{error.message} [{'/'.join(str(p) for p in error.absolute_path) or '/'}]"
+            for error in errors
+        )
+        raise LedgerError(f"coverage-schema:{name}: {detail}")
 
 
 def unique(items, label):
