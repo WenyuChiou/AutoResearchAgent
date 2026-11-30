@@ -39,8 +39,17 @@ class ProjectModelReadingReuseTests(unittest.TestCase):
             CASES + "test_same_size_ledger_rewrite_is_refused_at_turn_start", self
         )
 
-    def test_same_size_materials_rewrite_refused_at_finish(self):
-        run_cases(CASES + "test_same_size_materials_rewrite_is_refused_at_finish", self)
+    def test_ordinary_ledger_rewrite_refused_at_the_next_reuse_point(self):
+        run_cases(
+            CASES + "test_ordinary_ledger_rewrite_is_refused_at_the_next_reuse_point",
+            self,
+        )
+
+    def test_same_size_materials_rewrite_refused_before_draft_files(self):
+        run_cases(
+            CASES + "test_same_size_materials_rewrite_is_refused_before_draft_files",
+            self,
+        )
 
 
 if __name__ == "__main__":

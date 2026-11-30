@@ -2050,15 +2050,19 @@ class ProjectModelService:
             and event.get("permit_sha256") == offer["permit_sha256"],
             "model-admission-binding-differs",
         )
-        # Every action (turn/start sends the prompt to the external model) takes
-        # a full snapshot. Provider reservation, process spawn, the lifecycle
-        # handshake (thread/start carries only cwd/model/policy/sandbox/deny
-        # config) and attach may reuse an unchanged one from this job.
+        # Invariant: a full snapshot precedes any contact with the model
+        # service and every authoritative persistent write. Spawn starts the
+        # codex process, whose handshake (thread/start: model list, startup
+        # prewarm or auth) may already contact the model service without the
+        # prompt, so spawn is full; every action (turn/start sends the prompt)
+        # is full. Provider reservation (local bookkeeping and the runtime
+        # spec) and the lifecycle/attach steps after the full spawn snapshot
+        # may reuse an unchanged one from this job.
         self._guard(
             ref,
             offer,
             scope=("job", key),
-            reuse=event["phase"] in {"reserve", "spawn", "lifecycle", "attach"},
+            reuse=event["phase"] in {"reserve", "lifecycle", "attach"},
         )
         run_adapter.check_job(self, principal, ref, key)
 
@@ -2192,9 +2196,11 @@ class ProjectModelService:
             evidence = _write_new(
                 folder / "provider-receipt.json", canonical(receipt) + b"\n"
             )
-            # After the model returned; the finish transaction below rechecks
-            # in full before anything persistent is written.
-            self._guard(ref, offer, scope=("job", key), reuse=True)
+            # After the model returned: full, before output and draft files are
+            # written. The finish transaction rechecks in full again before the
+            # result is registered; run-folder files are authoritative only
+            # through the hashes in that job record.
+            self._guard(ref, offer, scope=("job", key))
             _check(
                 self._job_now(ref, key) < job["deadline_at"],
                 "model-completion-expired",

@@ -13,22 +13,36 @@ SOURCE = (
     Path(__file__).resolve().parents[1]
     / "cli/research_workspace_native/project_model.py"
 )
-CALLS = {"_guard", "_operation_reading_snapshot", "_reading_guard"}
+CALLS = {
+    "_guard",
+    "_operation_reading_snapshot",
+    "_reading_guard",
+    "_snapshot_evidence",
+}
 HELP = (
     "a reading snapshot point changed. Full points (authorize work, execute "
-    "reservation, background job start, every action admission incl. "
-    "turn/start, finish transaction) must stay full; changing one, or the "
-    "reuse rule, needs this signature and the PR to state the security reason."
+    "reservation, background job start, provider spawn, every action "
+    "admission incl. turn/start, after the model returns, finish transaction) "
+    "must stay full; the reuse branch must consult _snapshot_evidence(ref, pin) "
+    "and the job end must drop its key. Changing one needs this signature and "
+    "the PR to state the security reason."
 )
 
 # (enclosing function, called name, kind). Kind for _guard: "full" (no reuse
 # keyword), "reuse" (reuse=True) or the literal admission phase expression;
 # plus the job scope when one is passed.
 SIGNATURE = [
+    # _reading_guard: reuse branch, before and after evidence of a full one.
+    ("ProjectModelService._reading_guard", "_snapshot_evidence", "ref, pin"),
+    ("ProjectModelService._reading_guard", "_snapshot_evidence", "ref, pin"),
     ("ProjectModelService._reading_guard", "_operation_reading_snapshot", ""),
+    ("ProjectModelService._reading_guard", "_snapshot_evidence", "ref, pin"),
     ("ProjectModelService._full_source_offer", "_operation_reading_snapshot", ""),
+    ("ProjectModelService.register", "_snapshot_evidence", "project_ref"),
     ("ProjectModelService.register", "_operation_reading_snapshot", ""),
+    ("authorize.work", "_snapshot_evidence", "project_ref"),
     ("authorize.work", "_operation_reading_snapshot", ""),
+    ("authorize.work", "_snapshot_evidence", "project_ref"),
     ("ProjectModelService._guard", "_reading_guard", "args"),
     ("ProjectModelService.offers", "_guard", "full"),
     ("_native_action.pre_admission", "_guard", "full"),
@@ -36,17 +50,23 @@ SIGNATURE = [
     (
         "ProjectModelService._admit",
         "_guard",
-        "phase:event['phase'] in {'reserve', 'spawn', 'lifecycle', 'attach'}"
-        " scope=('job', key)",
+        "phase:event['phase'] in {'reserve', 'lifecycle', 'attach'} scope=('job', key)",
+    ),
+    (
+        "ProjectModelService._run",
+        "pop",
+        "(ref, offer['offer_ref'], ('job', key)), None",
     ),
     ("ProjectModelService._run_job", "_guard", "full scope=('job', key)"),
     ("ProjectModelService._run_job", "_guard", "reuse scope=('job', key)"),
-    ("ProjectModelService._run_job", "_guard", "reuse scope=('job', key)"),
+    ("ProjectModelService._run_job", "_guard", "full scope=('job', key)"),
     ("_run_job.finish", "_guard", "full scope=('job', key)"),
 ]
 
 
 def _kind(call):
+    if call.func.attr in {"_snapshot_evidence", "pop"}:
+        return ", ".join(ast.unparse(arg) for arg in call.args)
     if call.func.attr != "_guard":
         return "args" if call.func.attr == "_reading_guard" else ""
     keywords = {keyword.arg: keyword.value for keyword in call.keywords}
@@ -77,8 +97,16 @@ def signature(tree):
             stack.pop()
 
         def visit_Call(self, node):
-            if isinstance(node.func, ast.Attribute) and node.func.attr in CALLS:
-                rows.append((".".join(stack[-2:]), node.func.attr, _kind(node)))
+            func = node.func
+            cache_drop = (
+                isinstance(func, ast.Attribute)
+                and func.attr == "pop"
+                and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "_snapshot_evidence_cache"
+                and stack[-1:] == ["_run"]
+            )
+            if isinstance(func, ast.Attribute) and (func.attr in CALLS or cache_drop):
+                rows.append((".".join(stack[-2:]), func.attr, _kind(node)))
             self.generic_visit(node)
 
     Visitor().visit(tree)

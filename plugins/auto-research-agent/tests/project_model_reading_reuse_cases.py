@@ -162,16 +162,22 @@ def draft(snapshot):
     )
 
 
-def same_size_rewrite(path):
-    """Rewrite one byte in place and restore the size and mtime (adversarial)."""
+def same_size_rewrite(path, *, restore_mtime=True):
+    """Rewrite one byte in place, keeping the size.
+
+    ``restore_mtime=True`` also restores the mtime (adversarial: invisible to
+    the change evidence). Otherwise the mtime moves forward one second, like
+    any ordinary write (visible to the change evidence).
+    """
     info = os.stat(path)
     raw = bytearray(path.read_bytes())
     index = len(raw) // 2
     raw[index] = ord("x") if raw[index] != ord("x") else ord("y")
     path.write_bytes(bytes(raw))
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    mtime = info.st_mtime_ns + (0 if restore_mtime else 1_000_000_000)
+    os.utime(path, ns=(info.st_atime_ns, mtime))
     after = os.stat(path)
-    assert (after.st_size, after.st_mtime_ns) == (info.st_size, info.st_mtime_ns)
+    assert (after.st_size, after.st_mtime_ns) == (info.st_size, mtime)
 
 
 class ReadingReuseCases(ProjectQueryCases):
@@ -296,9 +302,16 @@ class ReadingReuseCases(ProjectQueryCases):
         guards=None,
     ):
         """Authorize + execute one read-paper job; returns (job, observations)."""
-        seen = dict(handshake_passes=None, lifecycle_admitted=0, replays=0)
+        seen = dict(
+            handshake_passes=None,
+            lifecycle_admitted=0,
+            replays=0,
+            after_turn_start=False,
+        )
 
         def factory(*, context, admit, output_root):
+            seen["run_folder"] = Path(output_root).parent
+
             class Provider:
                 def run(inner, unit_key, prompt, deadline):
                     base = dict(
@@ -327,6 +340,10 @@ class ReadingReuseCases(ProjectQueryCases):
                     gate("spawn")
                     if tamper == "ledger-after-spawn":
                         same_size_rewrite(self.text_artifact(context))
+                    elif tamper == "ledger-after-spawn-ordinary":
+                        same_size_rewrite(
+                            self.text_artifact(context), restore_mtime=False
+                        )
                     lifecycle("new-session")
                     meter = verification_clock.Meter() if enforce_handshake else None
                     with (
@@ -349,6 +366,7 @@ class ReadingReuseCases(ProjectQueryCases):
                         **turn_input(prompt, context.get("input_profile")),
                     )
                     gate("action", dict(method="turn/start", payload=payload))
+                    seen["after_turn_start"] = True
                     if tamper == "materials-after-turn-start":
                         same_size_rewrite(self.receipt_path)
                     return dict(
@@ -506,12 +524,12 @@ class ReadingReuseCases(ProjectQueryCases):
                 ("_run_job", "full"),  # background job start
                 ("_run_job", "reused"),
                 ("_admit:reserve", "reused"),
-                ("_admit:spawn", "reused"),
+                ("_admit:spawn", "full"),  # codex starts; may reach the service
                 *lifecycle,
                 ("_admit:attach", "reused"),
-                ("_admit:action:turn/start", "full"),  # external model request
-                ("_run_job", "reused"),  # after the model returned
-                ("finish", "full"),  # persistent result write
+                ("_admit:action:turn/start", "full"),  # prompt to the model
+                ("_run_job", "full"),  # before output/draft files are written
+                ("finish", "full"),  # persistent result registration
             ],
         )
 
@@ -542,18 +560,39 @@ class ReadingReuseCases(ProjectQueryCases):
         record = []
         job, seen = self.run_job(tamper="ledger-after-spawn", guards=record)
         self.assertEqual(job["status"], "failed-or-unknown", (job, seen))
-        # Reuse points may miss a same-size rewrite with a restored mtime; the
-        # next full point (the turn/start admission) refuses it.
+        self.assertIn("query-saved-ledger-invalid", job["failure"])
+        # Adversarial (restored mtime): every reuse point after the full spawn
+        # snapshot misses it and the next full point, turn/start, refuses.
+        # Main refused at the first lifecycle admission instead.
         self.assertEqual(seen["lifecycle_admitted"], len(HANDSHAKE) + 2)
-        self.assertNotIn(("_admit:action:turn/start", "full"), record)
+        self.assertEqual(record[-1], ("_admit:attach", "reused"))
+        self.assertNotIn("_admit:action:turn/start", [row[0] for row in record])
+        self.assertFalse(seen["after_turn_start"])
         self.assertNotIn("reading_draft", job)
 
-    def test_same_size_materials_rewrite_is_refused_at_finish(self):
+    def test_ordinary_ledger_rewrite_is_refused_at_the_next_reuse_point(self):
+        record = []
+        job, seen = self.run_job(tamper="ledger-after-spawn-ordinary", guards=record)
+        self.assertEqual(job["status"], "failed-or-unknown", (job, seen))
+        self.assertIn("query-saved-ledger-invalid", job["failure"])
+        # Ordinary write (mtime moves): the change evidence differs, so the
+        # first reuse point after it (new-session lifecycle) takes a full
+        # snapshot and refuses; no lifecycle admission passes.
+        self.assertEqual(seen["lifecycle_admitted"], 0)
+        self.assertEqual(record[-1], ("_admit:spawn", "full"))
+        self.assertFalse(seen["after_turn_start"])
+
+    def test_same_size_materials_rewrite_is_refused_before_draft_files(self):
         record = []
         job, seen = self.run_job(tamper="materials-after-turn-start", guards=record)
         self.assertEqual(job["status"], "failed-or-unknown", (job, seen))
-        self.assertIn(("_admit:action:turn/start", "full"), record)
-        self.assertIn(("_run_job", "reused"), record[-1:])
+        self.assertIn("stage1-records-bytes-differ", job["failure"])
+        # The full guard after the model returned refuses before output.txt
+        # or the draft is written; finish never runs.
+        self.assertEqual(record[-1], ("_admit:action:turn/start", "full"))
+        self.assertTrue((seen["run_folder"] / "provider-receipt.json").is_file())
+        for name in ("output.txt", "reading-draft.json"):
+            self.assertFalse((seen["run_folder"] / name).exists(), name)
         self.assertNotIn("reading_draft", job)
 
 
