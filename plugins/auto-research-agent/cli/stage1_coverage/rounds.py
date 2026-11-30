@@ -374,7 +374,29 @@ class CoverageReplay:
             from .policy import record_round
 
             require(payload["round_number"] == self.active, "round-sequence")
-            require(payload["summary"] == self.summary(), "coverage-round-replay")
+            summary = self.summary()
+            if payload["summary"] != summary:
+                legacy = [
+                    event_id
+                    for event_id in payload["summary"].get(
+                        "acknowledged_truncated_query_ids", []
+                    )
+                    if event_id in self.completed
+                    and self.truncation(self.completed[event_id])
+                    == "agent-acknowledged"
+                ]
+                if legacy:
+                    # Fail closed: this round was closed counting an automated
+                    # acceptance, which no longer counts. Never pass silently.
+                    raise LedgerError(
+                        "coverage-legacy-agent-truncation-ack: round "
+                        f"{payload['round_number']} was closed counting a "
+                        "truncation acceptance recorded by an automated actor "
+                        f"({', '.join(legacy)}); only the researcher can accept a "
+                        "truncation. Have the researcher re-accept or re-plan "
+                        "these searches in a new run."
+                    )
+            require(payload["summary"] == summary, "coverage-round-replay")
             self.closed.append(payload)
             record_round(self, payload)
             self.active = None
