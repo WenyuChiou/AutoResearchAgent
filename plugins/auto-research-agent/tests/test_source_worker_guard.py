@@ -884,6 +884,268 @@ class GateStructureTests(unittest.TestCase):
         self.assertEqual(len(cheap_uses), 3)  # definition + two post-run checks
 
 
+def _guard_kind(call):
+    """'full' (default or full=True), 'cheap' (full=False) or 'other'."""
+    given = [keyword for keyword in call.keywords if keyword.arg == "full"]
+    if not given:
+        return "full"
+    value = given[0].value
+    if isinstance(value, ast.Constant) and value.value in (True, False):
+        return "full" if value.value else "cheap"
+    return "other"
+
+
+def _is_guard_call(node):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "_guard"
+    )
+
+
+def _stage_label(stmts, index):
+    """Stage of a guard: the next statement that is not a bare pins() call."""
+    rest = [item for item in stmts[index + 1 :] if ast.unparse(item) != "pins()"]
+    if rest:
+        return "before " + " ".join(ast.unparse(rest[0]).splitlines()[0].split())[:88]
+    return (
+        "after " + " ".join(ast.unparse(stmts[index - 1]).splitlines()[0].split())[:88]
+    )
+
+
+def runner_guard_signature(function):
+    """Ordered (stage, kind) of every ``_guard`` call in a runner function."""
+    found = []
+    for node in ast.walk(function):
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if not isinstance(stmts, list):
+                continue
+            for index, stmt in enumerate(stmts):
+                if isinstance(stmt, ast.Expr) and _is_guard_call(stmt.value):
+                    found.append(
+                        (
+                            stmt.lineno,
+                            _stage_label(stmts, index),
+                            _guard_kind(stmt.value),
+                        )
+                    )
+    every = sum(1 for node in ast.walk(function) if _is_guard_call(node))
+    assert every == len(found), (
+        "a _guard call outside a plain statement: " + function.name
+    )
+    return [(stage, kind) for _, stage, kind in sorted(found)]
+
+
+CHECK_NAMES = {
+    "verify",
+    "current",
+    "_job_current",
+    "_saved_job_current",
+    "_runner_guard",
+}
+
+
+def service_check_signature(function):
+    """Ordered (scope, call) of every verification call in a service function.
+
+    The scope is the innermost enclosing function (or ``lambda``); the call is
+    its source text, so ``verify(False)`` -> ``verify(True)`` or ``cheap=True``
+    anywhere shows up.
+    """
+    found = []
+
+    def visit(node, scope):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = node.name
+        elif isinstance(node, ast.Lambda):
+            scope = "lambda"
+        if isinstance(node, ast.Call):
+            func = node.func
+            text = None
+            if isinstance(func, ast.Name) and func.id in CHECK_NAMES:
+                text = ast.unparse(node)
+            elif isinstance(func, ast.Attribute) and func.attr in CHECK_NAMES:
+                text = ast.unparse(node)
+            elif ast.unparse(func) == "current.cheap":
+                text = "current.cheap()"
+            elif ast.unparse(func) == "runner.run":
+                keywords = ",".join(
+                    keyword.arg + "=" + ast.unparse(keyword.value)
+                    for keyword in node.keywords
+                )
+                text = "runner.run(" + keywords + ")"
+            if text is not None:
+                found.append((node.lineno, node.col_offset, scope, text))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(function, function.name)
+    return [(scope, text) for _, _, scope, text in sorted(found)]
+
+
+SIGNATURE_HELP = (
+    "The order and the full/cheap kind of the source worker guards changed. "
+    "Changing the guard order or a full/cheap attribute must update this "
+    "signature in the same commit, and the PR must state the security reason."
+)
+
+RUN_SIGNATURE = [
+    # before the control directory is created
+    (
+        "before control = private_output(output.parent / ('w' + sha(canonical(request))[:20]))",
+        "full",
+    ),
+]
+RUN_SDK_SIGNATURE = [
+    ("before deadline.check()", "full"),
+]
+RUN_LOOP_SIGNATURE = [
+    # before the child is launched
+    (
+        "before require(time.monotonic() < cutoff, 'source-worker-startup-deadline')",
+        "full",
+    ),
+    # before process.resume()
+    (
+        "before require(time.monotonic() < cutoff, 'source-worker-resume-deadline')",
+        "full",
+    ),
+    # every loop turn
+    ("before try:", "cheap"),
+    # sdk-parse gate: two full passes around the pins
+    ("before self._guard(callback, cutoff)", "full"),
+    ("before event('gate-admitted', sequence=sequence, phase=frame['phase'])", "full"),
+    # transport gate (before-transport, before-dns, after-dns): full, then cheap
+    (
+        "before require(time.monotonic() < cutoff, 'source-worker-admission-late')",
+        "full",
+    ),
+    ("after event('gate-admitted', sequence=sequence, phase=frame['phase'])", "cheap"),
+    # waiting for the child to exit
+    ("before time.sleep(min(0.01, max(0, cutoff - time.monotonic())))", "cheap"),
+    # after the child exited, before its receipt is read
+    ("before if sdk_parse:", "full"),
+    # after the receipt was validated, before the result is marked complete
+    (
+        "before row.update(status='complete-observed', source_acquisition_observed=not sdk_parse, sdk_pa",
+        "full",
+    ),
+    # after cleanup, before the outcome is written (two final passes)
+    ("before if sdk_parse:", "full"),
+    ("after verify_sdk(parse_saved_manifest['runtime'])", "full"),
+]
+SERVICE_DISPATCH_SIGNATURE = [
+    # before dispatch: full (twice inside _job_current)
+    ("dispatch_pending", "self._job_current(principal, ref, key, verify=True)"),
+    # the claim
+    ("claim", "self._job_current(principal, ref, key)"),
+    # the owner callback: current() is the full pass, current.cheap the cheap one
+    ("verify", "self._saved_job_current(principal, ref, key, cheap=cheap)"),
+    ("current", "verify(False)"),
+    ("lambda", "verify(True)"),
+    # before runner.run
+    ("dispatch_pending", "current()"),
+    ("dispatch_pending", "self._runner_guard(verify=False)"),
+    ("dispatch_pending", "runner.run(check_current=current)"),
+    # after runner.run: two cheap confirmations (its last guard was full)
+    ("dispatch_pending", "current.cheap()"),
+    ("dispatch_pending", "current.cheap()"),
+    # the durable write: finish verifies in full, saved_current is the commit check
+    ("finish", "current()"),
+    ("saved_current", "self._job_current(principal, ref, key)"),
+]
+SERVICE_JOB_CURRENT_SIGNATURE = [
+    ("_job_current", "self._saved_job_current(principal, ref, key)"),
+    ("_job_current", "self._runner_guard()"),
+    ("_job_current", "self._saved_job_current(principal, ref, key)"),
+]
+
+
+class GuardSignatureTests(unittest.TestCase):
+    """Lock the whole guard order with one literal signature per function."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runner_tree = ast.parse(
+            Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        )
+        from research_workspace_native import project_stage1_source_service as mod
+
+        cls.service_tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+
+    @staticmethod
+    def function(tree, name):
+        found = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        ]
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def assert_signature(self, actual, expected, what):
+        self.assertEqual(
+            [list(row) for row in actual],
+            [list(row) for row in expected],
+            what + ": " + SIGNATURE_HELP,
+        )
+
+    def test_run_guard_signature(self):
+        self.assert_signature(
+            runner_guard_signature(self.function(self.runner_tree, "run")),
+            RUN_SIGNATURE,
+            "run()",
+        )
+
+    def test_run_sdk_guard_signature(self):
+        self.assert_signature(
+            runner_guard_signature(self.function(self.runner_tree, "run_sdk")),
+            RUN_SDK_SIGNATURE,
+            "run_sdk()",
+        )
+
+    def test_run_loop_guard_signature(self):
+        self.assert_signature(
+            runner_guard_signature(self.function(self.runner_tree, "_run")),
+            RUN_LOOP_SIGNATURE,
+            "_run()",
+        )
+
+    def test_service_dispatch_check_signature(self):
+        self.assert_signature(
+            service_check_signature(
+                self.function(self.service_tree, "dispatch_pending")
+            ),
+            SERVICE_DISPATCH_SIGNATURE,
+            "dispatch_pending(): current(), saved_current, finish",
+        )
+
+    def test_service_job_current_signature(self):
+        self.assert_signature(
+            service_check_signature(self.function(self.service_tree, "_job_current")),
+            SERVICE_JOB_CURRENT_SIGNATURE,
+            "_job_current()",
+        )
+
+    def test_only_the_cheap_form_of_current_is_cheap(self):
+        # Structural cross-check of the signature: `current` calls verify with
+        # False, only the `current.cheap` lambda calls it with True, and
+        # saved_current / finish never use a cheap form.
+        rows = service_check_signature(
+            self.function(self.service_tree, "dispatch_pending")
+        )
+        self.assertIn(("current", "verify(False)"), rows)
+        self.assertEqual(
+            [scope for scope, text in rows if text == "verify(True)"], ["lambda"]
+        )
+        for scope in ("saved_current", "finish"):
+            texts = [text for name, text in rows if name == scope]
+            self.assertEqual(len(texts), 1, scope)
+            self.assertNotIn("cheap", texts[0])
+            self.assertNotIn("True", texts[0])
+
+
 class PublicCodeTests(unittest.TestCase):
     def test_the_poison_codes_reach_the_page(self):
         for code in (
