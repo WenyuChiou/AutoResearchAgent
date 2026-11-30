@@ -8,6 +8,7 @@ is deliberately not used for reading).
 """
 
 from contextlib import closing
+import json
 import re
 import sqlite3
 
@@ -22,7 +23,7 @@ from research_workspace_native.transport import _decode
 from stage1_deliverable.common import identifier
 from stage1_ledger.journal import decode
 
-from wiki_project_progression_http import run_grant_issuer
+from wiki_project_progression_http import run_grant_issuer, time_estimate
 
 
 ROUTE = re.compile(r"/api/projects/([A-Za-z0-9_-]{1,64})/stage1-run-grant")
@@ -75,6 +76,16 @@ REASONS = {
     "stage1-run-grant-unavailable": "没有可用的运行许可。",
     "stage1-run-grant-stale": "这个请求键对应的许可绑的是旧版本，当前版本没有可用的许可（以 GET 摘要为准）；响应里的 current_binding 是课题当前的绑定。",
 }
+
+
+def derived_history_actions(current_count, max_actions):
+    """History capacity proportional to what the researcher approved, capped.
+
+    Each derived action keeps two intake rows (derive + the action itself); 32
+    rows cover refused derives and a few manual actions. 256..2048 is the grant
+    contract's own range.
+    """
+    return max(256, min(2048, current_count + 2 * max_actions + 32))
 
 
 def _launch_limits(limits):
@@ -186,6 +197,17 @@ class Stage1RunGrantApi:
             "stage1-run-grant-over-launch-limits",
             409,
         )
+        principal = self.intake._principal(credential)
+        saved = self.intake.db.execute(
+            "SELECT receipt FROM intake_actions WHERE principal=? AND project=? AND key=?",
+            (principal, ref, request["key"]),
+        ).fetchone()
+        history = None
+        if saved is not None:
+            # A replay must resend the originally derived value, not a new one.
+            history = (json.loads(saved[0]).get("request") or {}).get(
+                "max_history_actions"
+            )
         if not self._replay(credential, ref, request["key"]):
             project = self.intake.read(credential, ref)
             _check(
@@ -217,6 +239,12 @@ class Stage1RunGrantApi:
                 "stage1-run-budget-exceeded",
             )
             revision = project["revision"]
+            with self.intake._lock:
+                count = self.intake.db.execute(
+                    "SELECT COUNT(*) FROM intake_actions WHERE principal=? AND project=?",
+                    (principal, ref),
+                ).fetchone()[0]
+            history = derived_history_actions(count, request["max_actions"])
         else:
             revision = 0  # Replays return the saved receipt before any revision check.
         try:
@@ -234,7 +262,8 @@ class Stage1RunGrantApi:
                     "operations": request["operations"],
                     "max_seconds": request["max_seconds"],
                     "max_actions": request["max_actions"],
-                },
+                }
+                | ({} if history is None else {"max_history_actions": history}),
             )
         except SessionApiError as error:
             # The service keeps a failed record for a refusal inside its transaction
@@ -275,7 +304,38 @@ class Stage1RunGrantApi:
             "execution_authorized": False,
             "creates_lane_permits": False,
             "resets_resources": False,
+            "max_history_actions": history,
+            "time_estimate": self._estimate(credential, ref, request["max_seconds"]),
         }
+
+    def _estimate(self, credential, ref, available):
+        """Inform only: known works not yet registered as read, at ~5 min each."""
+        papers = None
+        stage1 = getattr(self._host, "project_stage1", None)
+        try:
+            if stage1 is not None:
+                ledger = stage1.read(credential, ref).get("ledger") or {}
+                works = (ledger.get("counts") or {}).get("works")
+                if type(works) is int and works >= 0:
+                    principal = self.intake._principal(credential)
+                    with self.intake._lock:
+                        state = self.intake._load(principal, ref)
+                    version = state["input_version"]
+                    done = {
+                        entry["payload"].get("work_id")
+                        for name, entry in (
+                            state.get("stage1_saved_registries") or {}
+                        ).items()
+                        if name.startswith("stage1-reading-registry-")
+                        and (entry.get("basis") or {})
+                        .get("binding", {})
+                        .get("input_version")
+                        == version
+                    }
+                    papers = max(0, works - len(done))
+        except (SessionApiError, OSError, ValueError, KeyError, TypeError):
+            papers = None
+        return time_estimate(papers, available, basis="known-works-at-grant-creation")
 
     def _current(self, credential, ref, grant_ref):
         """Does the saved grant still bind the project's current version and plan?"""
@@ -370,6 +430,7 @@ class Stage1RunGrantApi:
             "operations": document["operations"],
             "limits": {name: document["budgets"][name] for name in LIMIT_KEYS},
             "max_actions": document["max_actions"],
+            "max_history_actions": document.get("max_history_actions", 256),
             "actions_used": used,
             "issued_at": document["issued_at"],
             "expires_at": document["expires_at"],
