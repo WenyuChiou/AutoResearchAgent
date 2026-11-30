@@ -244,6 +244,7 @@ class AgentCoverageTests(unittest.TestCase):
             )
             event = run.ledger.event(review["event_id"], "CoverageWorkReview")
             self.assertEqual(event["assessor"], "agent:alice")
+            self.assertEqual(event["assessor_type"], "agent")
             self.assertEqual(event["replaces_event_id"], previous_review["event_id"])
             self.assertEqual(review["reading"]["review_event_id"], event["event_id"])
             self.assertEqual(event["identity_status"], "unverifiable")
@@ -275,7 +276,8 @@ class AgentCoverageTests(unittest.TestCase):
                 run_authorization=register_token,
             )
             payload = registered["registry_entry"]["payload"]
-            self.assertEqual(payload, review["reading"])
+            # The registry adds the structured actor to the hash-bound reading.
+            self.assertEqual(payload, dict(review["reading"], registered_by="agent"))
             self.assertEqual(payload["review_event_id"], event["event_id"])
             self.assertEqual(
                 run.coverage.register(

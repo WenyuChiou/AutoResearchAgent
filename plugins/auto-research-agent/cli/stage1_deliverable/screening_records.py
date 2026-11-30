@@ -514,6 +514,16 @@ def validate_extension(records):
     _require(len(ranks) == len(discoveries), "duplicate discoveries")
     rows = {r["work_id"]: r for r in library["rows"]}
     papers = {p["work_id"]: p for p in records["papers"]}
+    from .review_provenance import (
+        LEGACY_READING_STATUS,
+        READING_STATUS,
+        RECORDED,
+        REGISTERED_BY,
+        paper_provenance,
+        recorded,
+    )
+
+    with_provenance = recorded(records)
     _require(
         len(rows) == len(library["rows"])
         and set(rows) == set(candidates) == set(papers),
@@ -577,7 +587,22 @@ def validate_extension(records):
             and set(paper["claim_ids"]) == set(selected_claims),
             "selected source or claim observations omitted",
         )
-        if paper["reading_status"] == "discovery-only":
+        unread = paper["reading_status"] == "discovery-only"
+        if with_provenance:
+            provenance = paper["review_provenance"]
+            _require(type(provenance) is dict, "review provenance requires object")
+            registered = provenance.get("reading_registered_by")
+            _require(
+                registered in REGISTERED_BY and (registered is None) == unread,
+                "reading registration actor invalid",
+            )
+            # Every other value is replayed from the bound Core snapshots.
+            _require(
+                provenance
+                == paper_provenance(row, paper["claim_ids"], registered, RECORDED),
+                "review provenance differs from recorded events",
+            )
+        if unread:
             _require(
                 not selected_sources
                 and not selected_claims
@@ -595,9 +620,16 @@ def validate_extension(records):
                 "discovery DOI or venue differs",
             )
         else:
+            # A historical package can only carry the old label; readers must
+            # recompute it with review_provenance.normalized_paper.
+            expected = (
+                READING_STATUS.get(paper["review_provenance"]["screening_review"])
+                if with_provenance
+                else LEGACY_READING_STATUS
+            )
             _require(
-                paper["reading_status"] == "human-reviewed" and bool(selected_sources),
-                "saved annotation requires actual source",
+                paper["reading_status"] == expected and bool(selected_sources),
+                "saved annotation requires actual source and recorded screening actor",
             )
     expected_counts = dict(
         total_candidates=len(rows),

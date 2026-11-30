@@ -462,6 +462,7 @@ class ProjectStage1AnalysisService:
                 reading=saved["reading"],
                 expected_ledger_state_sha256=body["ledger_state_sha256"],
                 check_current=recheck,
+                registered_by="agent",
             )
             return dict(
                 registry_entry=result,
