@@ -476,6 +476,7 @@ class Stage1OutputSchedulerTests(unittest.TestCase):
         output = Path(plan["jobs"][0]["output"])
         plan["jobs"][0]["replay"] = [
             sys.executable,
+            "-B",
             "-c",
             "from pathlib import Path; import sys; "
             "Path(sys.argv[1], 'result.json').write_text('{}')",
