@@ -15,6 +15,7 @@
   ],
   "status_values": ["not-truncated", "truncated", "acknowledged"],
   "unknown_total_reasons": ["operation-has-no-total-contract", "backend-total-not-read", "provider-request-not-plain-search", "provider-total-inconsistent", "provider-total-not-readable", "not-recorded"],
+  "cases_about": {"multi_backend": "two backends (limit 2): openalex reports a total and was cut off, semantic-scholar gives no total (1 row read, below the cap): can be confirmed; real two-backend ledger, only openalex totals are read (stage1_retrieval/totals.py:28,30)", "known_and_capped": "the same with limit 1: the source with no total filled the cap, so it cannot be confirmed (stage1_coverage/rounds.py:249-252)", "unknown_below_cap": "one backend with no total, below the cap, no receipt: nothing proves a truncation, nothing to confirm; a receipt with truncated false resolves it (rounds.py:268-270)"},
   "cases": {
    "truncated": {
     "operation": "receipt",
@@ -131,6 +132,126 @@
       "status": "truncated",
       "provider_facts": [
        {"backend": "openalex", "retrieved_count": 1, "provider_total": {"reason": "provider-total-not-readable", "status": "unknown"}}
+      ],
+      "known_truncated_backends": [],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "multi_backend": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000007",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+    "document": {
+     "query_event_id": "e000022",
+     "query": "synthetic query text",
+     "result_count": 2,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 2,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "openalex",
+        "retrieved_count": 1,
+        "provider_total": {
+         "count": 7,
+         "source": "openalex:meta.count",
+         "status": "reported"
+        }
+       },
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
+      ],
+      "known_truncated_backends": [
+       {
+        "backend": "openalex",
+        "provider_total": 7,
+        "retrieved_count": 1
+       }
+      ],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "known_and_capped": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000008",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+    "document": {
+     "query_event_id": "e000022",
+     "query": "synthetic query text",
+     "result_count": 2,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "openalex",
+        "retrieved_count": 1,
+        "provider_total": {
+         "count": 7,
+         "source": "openalex:meta.count",
+         "status": "reported"
+        }
+       },
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
+      ],
+      "known_truncated_backends": [
+       {
+        "backend": "openalex",
+        "provider_total": 7,
+        "retrieved_count": 1
+       }
+      ],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "unknown_below_cap": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000009",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+    "document": {
+     "query_event_id": "e000013",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 2,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
       ],
       "known_truncated_backends": [],
       "unknown_total_result_count": 1,

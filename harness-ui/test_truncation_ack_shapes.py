@@ -16,6 +16,7 @@ import ast
 import inspect
 import json
 import re
+import tempfile
 import textwrap
 import unittest
 from copy import deepcopy
@@ -27,8 +28,14 @@ from research_workspace_native.project_harness_record import _stage1
 from research_workspace_native.project_stage1_coverage import offers, prepare
 from research_workspace_native.session_api import SessionApiError
 from stage1_coverage import rounds
+from stage1_coverage.plan import compile_plan
 from stage1_coverage.policy import evaluate
+from stage1_coverage.run import CoverageLedger
 from stage1_ledger.journal import LedgerError
+from stage1_retrieval.runner import execute
+from test_retrieval_execution import runtime
+from test_stage1_coverage import proposal
+import test_coverage_truncation as core_cases
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = json.loads((HERE / "fixtures/truncation_ack_shapes.json").read_text(encoding="utf-8"))
@@ -119,6 +126,76 @@ class Offers(Built):
         self.assertEqual(real["document"]["truncation"]["status"], "acknowledged")
 
 
+class MultiBackend(unittest.TestCase):
+    """Real two-backend ledgers: the backend reads a provider total only from openalex (totals.py:28,30), so a query that
+    ran on more than one backend always has a source with no total next to the one that has it."""
+
+    CASES = {
+        "multi_backend": (["openalex", "semantic-scholar"], 2, [("openalex", "total-truncated"), ("semantic-scholar", "rows")]),
+        "known_and_capped": (["openalex", "semantic-scholar"], 1, [("openalex", "total-truncated"), ("semantic-scholar", "rows")]),
+        "unknown_below_cap": (["semantic-scholar"], 2, [("semantic-scholar", "rows")]),
+    }
+
+    def build(self, name):
+        backends, limit, modes = self.CASES[name]
+        core = core_cases.TruncationRuleTests("test_default_binding_records_provider_total_rule")
+        core.setUp()  # the fixed ledger clock
+        self.addCleanup(core.doCleanups)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        value = proposal()
+        value["clusters"] = value["clusters"][:1]
+        compile_plan(value, root / "plan", as_of="2026-09-20", actor="synthetic")
+        ledger = CoverageLedger.create(root / "run", run_id="synthetic", objective=value["topic"], research_hub_pin=runtime(root))
+        ledger.bind_plan(root / "plan", backends=backends, limit=limit)
+        ledger.open_round()
+        query = ledger.start_planned(list(ledger.coverage_state().queries)[0])
+        for backend, mode in modes:
+            (root / "mode.txt").write_text(mode)
+            execute(ledger.root, query, backend)
+        done = ledger.complete_query(query)
+        ledger.extract()
+        return ledger, done
+
+    def offer(self, ledger, query):
+        report = dict(state_sha256=ledger.state_hash())
+        row = next(r for r in offers(ledger, BINDING, RUN, report)["offers"] if r["operation"] == "receipt" and r["document"]["query_event_id"] == query)
+        return row, report
+
+    def review(self, row, **changes):
+        review = dict(truncated=True, note="synthetic note", truncation_acknowledgment=dict(
+            truncated_backends=row["document"]["truncation"]["known_truncated_backends"], rationale="synthetic reason with several different words"))
+        review.update(changes)
+        return dict(operation="receipt", offer_ref=row["offer_ref"], offer_sha256=row["offer_sha256"], review=review)
+
+    def test_the_cases_equal_the_real_offers_and_the_page_rules_are_the_backend_ones(self):
+        outcomes = {}
+        for name in self.CASES:
+            ledger, query = self.build(name)
+            row, report = self.offer(ledger, query)
+            fixture = FIXTURE["receipt_offer"]["cases"][name]
+            self.assertEqual(skeleton(row["document"]), skeleton(fixture["document"]), name)
+            facts = row["document"]["truncation"]
+            self.assertEqual(facts["status"], "truncated", name)
+            if name == "multi_backend":
+                # a source with a total that was cut off and a source with none below the cap: Core accepts the confirmation
+                _, args, payload = prepare(ledger, BINDING, RUN, report, self.review(row), "synthetic-reviewer")
+                self.assertEqual([r["backend"] for r in payload["truncation_acknowledgment"]["truncated_backends"]], ["openalex"])
+                outcomes[name] = "accepted"
+                continue
+            # the page offers no confirmation here; the backend refuses it too (rounds.py:297)
+            with self.assertRaises(LedgerError) as caught:
+                prepare(ledger, BINDING, RUN, report, self.review(row), "synthetic-reviewer")
+            self.assertEqual(str(caught.exception), "acknowledgment-needs-known-truncation", name)
+            ledger.receipt(query, truncated=False, note="synthetic note")
+            after, _ = self.offer(ledger, query)
+            outcomes[name] = after["document"]["truncation"]["status"]
+        # the next steps the page names: a receipt saying "no" resolves a query with no evidence of a cut (rounds.py:268-270)
+        # and does nothing for one where a source with no total filled the cap (rounds.py:249-252)
+        self.assertEqual(outcomes, {"multi_backend": "accepted", "known_and_capped": "truncated", "unknown_below_cap": "not-truncated"})
+
+
 class Statics(unittest.TestCase):
     def test_the_fixture_statuses_are_what_the_backend_returns_and_the_page_lists(self):
         tree = function_node(rounds.CoverageReplay.truncation)
@@ -139,6 +216,14 @@ class Statics(unittest.TestCase):
         self.assertEqual(reasons, set(FIXTURE["receipt_offer"]["unknown_total_reasons"]))
         shown = FIXTURE["receipt_offer"]["cases"]["unknown_total"]["document"]["truncation"]["provider_facts"][0]["provider_total"]
         self.assertIn(shown["reason"], reasons)
+
+    def test_the_trusted_sources_and_placeholder_words_in_the_page_are_the_backend_ones(self):
+        trusted = re.search(r"const wsTrustedTotalSources = \[(.*?)\];", OPS, re.S)
+        self.assertTrue(trusted, "the page lists the sources whose totals the backend trusts")
+        self.assertEqual(set(re.findall(r"'([^']*)'", trusted.group(1))), set(rounds.TRUSTED_TOTAL_SOURCES))
+        words = re.search(r"const wsAckPlaceholders = \[(.*?)\];", OPS, re.S)
+        self.assertTrue(words, "the page lists the placeholder words Core refuses")
+        self.assertEqual(set(re.findall(r"'([^']*)'", words.group(1))), set(rounds.PLACEHOLDERS))
 
     def test_the_minimum_length_is_the_backend_constant(self):
         for case in FIXTURE["receipt_offer"]["cases"].values():

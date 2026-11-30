@@ -2136,7 +2136,6 @@ const v1Text = {
  "各检索来源的读取条数和总数": {en:"Rows read and provider totals per source", tw:"各檢索來源的讀取條數和總數"},
  "没有 provider 总数的来源共读到 {n} 条（结果上限 {limit}）": {en:"Sources with no provider total returned {n} rows (cap {limit})", tw:"沒有 provider 總數的來源共讀到 {n} 條（結果上限 {limit}）"},
  "后台没有给出这条查询的结果上限统计，这里不能确认接受截断。": {en:"The backend gave no result-limit figures for this query, so a truncation cannot be accepted here.", tw:"後台沒有給出這條查詢的結果上限統計，這裡不能確認接受截斷。"},
- "这条查询不能靠确认通过：确认只适用于 provider 总数证明被截断的查询。": {en:"This query cannot pass by acknowledgment: it applies only to a query the provider total proves was cut off.", tw:"這條查詢不能靠確認通過：確認只適用於 provider 總數證明被截斷的查詢。"},
  "确认会记录你的身份、上面的总数和读取条数、你的理由；交付和 Stage 2 会写明这一轮靠确认通过、不完整。": {en:"Confirming records who you are, the totals and rows read above, and your reason. The delivery and Stage 2 will say this round passed by acknowledgment and is incomplete.", tw:"確認會記錄你的身分、上面的總數和讀取條數、你的理由；交付和 Stage 2 會寫明這一輪靠確認通過、不完整。"},
  "为什么只看前面的结果就够了？（保留原文）": {en:"Why are only the first results enough? (saved verbatim)", tw:"為什麼只看前面的結果就夠了？（保留原文）"},
  "确认时「观察说明」也要填。": {en:"The observation note is needed to confirm.", tw:"確認時「觀察說明」也要填。"},
@@ -2159,7 +2158,17 @@ const v1Text = {
  "靠确认通过的轮数（不完整）": {en:"Rounds passed by acknowledgment (incomplete)", tw:"靠確認通過的輪數（不完整）"},
  "已确认接受的截断": {en:"Accepted result limits", tw:"已確認接受的截斷"},
  "最近一轮的结果": {en:"Latest round result", tw:"最近一輪的結果"},
- "否：靠研究者确认的截断通过，不完整": {en:"No: passed only by a researcher-confirmed result limit, incomplete", tw:"否：靠研究者確認的截斷通過，不完整"}
+ "否：靠研究者确认的截断通过，不完整": {en:"No: passed only by a researcher-confirmed result limit, incomplete", tw:"否：靠研究者確認的截斷通過，不完整"},
+ "只读了前面的结果（不能靠确认通过）": {en:"Only the first results were read (cannot pass by acknowledgment)", tw:"只讀了前面的結果（不能靠確認通過）"},
+ "还不能判断是否读全（不能靠确认通过）": {en:"Cannot tell yet whether it was read to the end (cannot pass by acknowledgment)", tw:"還不能判斷是否讀全（不能靠確認通過）"},
+ "有来源没给 provider 总数，读满了结果上限（{limit} 条），后台无法判断还剩多少，所以不能靠确认通过；这条查询会让本轮保持未完成。": {en:"A source gave no provider total and filled the cap of {limit}, so the backend cannot tell how many are left; this cannot pass by acknowledgment, and the round stays incomplete.", tw:"有來源沒給 provider 總數，讀滿了結果上限（{limit} 條），後台無法判斷還剩多少，所以不能靠確認通過；這條查詢會讓本輪保持未完成。"},
+ "把回执改成「否」没有用，后台仍按读满上限算。能走的路：关闭本轮，开启下一轮（受轮数上限限制），再执行这条已规划的检索，以最新一次的结果为准。": {en:"Setting the receipt to No does not help: the backend still counts it as capped. What is possible: close this round, open the next one (within the round limit), then run this planned query again; the latest result counts.", tw:"把回執改成「否」沒有用，後台仍按讀滿上限算。能走的路：關閉本輪，開啟下一輪（受輪數上限限制），再執行這條已規劃的檢索，以最新一次的結果為準。"},
+ "没有 provider 总数证明这条被截断，所以没有可确认的截断。": {en:"No provider total proves this query was cut off, so there is no truncation to confirm.", tw:"沒有 provider 總數證明這條被截斷，所以沒有可確認的截斷。"},
+ "如果确认已读全，用上面的「查询结果是否截断」选「否」并保存。": {en:"If you are sure it was read to the end, choose No under Were results truncated above and save.", tw:"如果確認已讀全，用上面的「查詢結果是否截斷」選「否」並儲存。"},
+ "这条查询现在没有需要确认的截断。": {en:"This query has no truncation to confirm now.", tw:"這條查詢現在沒有需要確認的截斷。"},
+ "将确认以下截断": {en:"You will confirm these truncations", tw:"將確認以下截斷"},
+ "未知（来源不可信：{source}）": {en:"Unknown (untrusted source: {source})", tw:"未知（來源不可信：{source}）"},
+ "这个理由是占位词（比如 tbd、same），请写具体的原因。": {en:"This reason is a placeholder (such as tbd or same); write the actual reason.", tw:"這個理由是占位詞（比如 tbd、same），請寫具體的原因。"}
 };
 
 const V1_MARK = '⁠'; // word joiner: zero width, appended to every text that fell back to Simplified

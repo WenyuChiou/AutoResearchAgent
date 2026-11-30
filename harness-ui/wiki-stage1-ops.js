@@ -649,6 +649,11 @@ const wsTruncationStatus = v1Lazy({
  'truncated': '只读了前面的结果，还没有确认',
  'acknowledged': '靠确认通过、不完整'
 });
+// The totals the backend trusts (stage1_coverage/rounds.py:15 TRUSTED_TOTAL_SOURCES) and the words Core refuses as a reason once the
+// reason is lower-cased and reduced to letters and digits (rounds.py:19-39 PLACEHOLDERS, :300-306). test_truncation_ack_shapes.py keeps
+// both lists equal to the backend's.
+const wsTrustedTotalSources = ['openalex:meta.count'];
+const wsAckPlaceholders = ['', 'unknown', 'pending', 'unclear', 'na', 'none', 'todo', 'tbd', 'tbc', 'x', 'ok', 'okay', 'yes', 'fine', 'accepted', 'accept', 'seenote', 'asabove', 'same'];
 // The Host page default when the backend sends no minimum (web/projects-coverage.js: rationale_min_chars || 20).
 function wsAckMinimum(truncation) {
  const n = truncation && truncation.rationale_min_chars;
@@ -669,6 +674,7 @@ function wsAckProblem(reason, minimum) {
  if (!trimmed) return v1t('请先写理由：为什么只看前面的结果就够了。');
  if (Array.from(trimmed).length < minimum) return v1t('请用至少 {n} 个字符说明为什么前面的结果就够了。', {n: minimum});
  if (!wsAckMeaningful(text)) return v1t('请用几个词或几句话写清理由，不要重复同一个字符。');
+ if (wsAckPlaceholders.includes(Array.from(trimmed.toLowerCase()).filter(ch => /[\p{L}\p{N}]/u.test(ch)).join(''))) return v1t('这个理由是占位词（比如 tbd、same），请写具体的原因。');
  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) return v1t('理由里有不能保存的字符，请改一下。');
  const bytes = new TextEncoder().encode(trimmed).length;
  if (bytes > 1024) return v1t('理由最多 {max} 字节（一个汉字占 3 字节），现在是 {bytes} 字节。', {max: 1024, bytes});
@@ -680,14 +686,42 @@ function wsAckKnown(truncation) {
  if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated') return null;
  const known = truncation.known_truncated_backends;
  if (!Array.isArray(known) || !known.length) return null;
- if (Number.isSafeInteger(truncation.limit) && Number.isSafeInteger(truncation.unknown_total_result_count) && truncation.unknown_total_result_count >= truncation.limit) return null;
+ if (wsAckCapped(truncation)) return null;
  return known;
+}
+// A source with no total read up to the cap: the backend counts the query as truncated before it looks at any receipt (rounds.py:249-252).
+function wsAckCapped(truncation) {
+ return Number.isSafeInteger(truncation.limit) && Number.isSafeInteger(truncation.unknown_total_result_count) && truncation.unknown_total_result_count >= truncation.limit;
+}
+// Why a query the backend calls truncated cannot be confirmed, and what is possible instead; null when it can be, or is not truncated.
+//  cap  - a source with no total filled the cap. A receipt saying "no" changes nothing (rounds.py:249-252), the round stays incomplete
+//         (rounds.py:178, policy.py:179). What the backend allows: close the round and open the next one (project_stage1_coverage.py:114-115,
+//         121-122, within max_rounds), then run the planned query again; the latest result of a planned query is the one that counts
+//         (policy.py:123-126, 135-136).
+//  none - nothing proves a cut and nothing reached the cap: there is nothing to confirm. A receipt saying "no" makes it not-truncated
+//         (rounds.py:259-270; the receipt branch accepts truncated false, project_stage1_coverage.py:283-297).
+function wsAckWhy(truncation) {
+ if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated' || wsAckKnown(truncation)) return null;
+ if (wsAckCapped(truncation)) return {
+  status: v1t('只读了前面的结果（不能靠确认通过）'),
+  reason: v1t('有来源没给 provider 总数，读满了结果上限（{limit} 条），后台无法判断还剩多少，所以不能靠确认通过；这条查询会让本轮保持未完成。', {limit: truncation.limit}),
+  next: v1t('把回执改成「否」没有用，后台仍按读满上限算。能走的路：关闭本轮，开启下一轮（受轮数上限限制），再执行这条已规划的检索，以最新一次的结果为准。')};
+ return {
+  status: v1t('还不能判断是否读全（不能靠确认通过）'),
+  reason: v1t('没有 provider 总数证明这条被截断，所以没有可确认的截断。'),
+  next: v1t('如果确认已读全，用上面的「查询结果是否截断」选「否」并保存。')};
+}
+// The state word of a query: the table, except for a truncated one that cannot be confirmed, which must not read as "not yet confirmed".
+function wsReceiptStatusText(truncation) {
+ const why = wsAckWhy(truncation);
+ if (why) return why.status;
+ return truncation && Object.hasOwn(wsTruncationStatus, truncation.status) ? wsTruncationStatus[truncation.status] : v1t('未知');
 }
 // The review the Host page sends for this acknowledgment (web/projects-coverage.js:196-197): the backend's list as given, the reason
 // as typed. Throws the refusal in words when nothing should be sent. `text` is the page's own text check (realText).
 function wsReceiptAckReview(offer, input, text) {
  const truncation = offer && offer.truncation, known = wsAckKnown(truncation);
- if (!known) throw new Error(v1t('这条查询不能靠确认通过：确认只适用于 provider 总数证明被截断的查询。'));
+ if (!known) throw new Error((wsAckWhy(truncation) || {}).reason || v1t('这条查询现在没有需要确认的截断。'));
  const problem = wsAckProblem(input.reason, wsAckMinimum(truncation));
  if (problem) throw new Error(problem);
  if (typeof input.note !== 'string' || !input.note.trim()) throw new Error(v1t('确认时请先填写上面的观察说明。'));
@@ -695,17 +729,19 @@ function wsReceiptAckReview(offer, input, text) {
 }
 // What the offer list says about a query next to its name, so the state is visible while no offer is open (a write closes the open one).
 function wsReceiptStatusNote(offer) {
- const status = offer && offer.operation === 'receipt' && offer.document && offer.document.truncation && offer.document.truncation.status;
- return typeof status === 'string' && Object.hasOwn(wsTruncationStatus, status) ? ' · ' + esc(wsTruncationStatus[status]) : '';
+ const t = offer && offer.operation === 'receipt' && offer.document && offer.document.truncation;
+ return t && typeof t.status === 'string' && Object.hasOwn(wsTruncationStatus, t.status) ? ' · ' + esc(wsReceiptStatusText(t)) : '';
 }
 function wsReceiptLimits(offer) {
  const t = offer && offer.truncation, colon = v1Colon();
  if (!t || typeof t !== 'object') return `<p class="wiki-s1-muted">${v1t('后台没有给出这条查询的结果上限统计，这里不能确认接受截断。')}</p>`;
- const status = Object.hasOwn(wsTruncationStatus, t.status) ? wsTruncationStatus[t.status] : v1t('未知');
+ const status = wsReceiptStatusText(t);
  const count = n => Number.isSafeInteger(n) ? String(n) : v1t('未知');
  const facts = (Array.isArray(t.provider_facts) ? t.provider_facts : []).map(fact => {
   const total = fact && typeof fact.provider_total === 'object' && fact.provider_total ? fact.provider_total : {};
-  const shown = total.status === 'reported' && Number.isSafeInteger(total.count) ? v1t('{n} 条命中', {n: total.count}) : total.reason ? v1t('未知（原因：{reason}）', {reason: total.reason}) : v1t('未知');
+  // a total the backend does not trust counts as unknown there (rounds.py:210-215), so it is not shown as a number here
+  const trusted = total.status === 'reported' && Number.isSafeInteger(total.count) && wsTrustedTotalSources.includes(total.source);
+  const shown = trusted ? v1t('{n} 条命中', {n: total.count}) : total.status === 'reported' ? v1t('未知（来源不可信：{source}）', {source: total.source ?? v1t('未知')}) : total.reason ? v1t('未知（原因：{reason}）', {reason: total.reason}) : v1t('未知');
   return `<li>${esc(v1t('{backend}：实际读取 {retrieved} 条，provider 总数 {total}', {backend: fact?.backend ?? v1t('未知'), retrieved: count(fact?.retrieved_count), total: shown}))}</li>`;
  });
  let html = `<div class="ws-limits" data-ws-limits><p><strong>${esc(v1t('结果上限状态'))}</strong>${esc(colon)}${esc(status)}</p>`;
@@ -716,14 +752,18 @@ function wsReceiptLimits(offer) {
   const lines = (Array.isArray(accepted.truncated_backends) ? accepted.truncated_backends : []).map(row => esc(v1t('{backend} 共 {total} 条，只读了前 {read} 条', {backend: row?.backend ?? v1t('未知'), total: count(row?.provider_total), read: count(row?.retrieved_count)})));
   html += `<p>${lines.join('<br>')}</p><p>${esc(v1t('确认理由'))}${esc(colon)}${esc(accepted.rationale ?? v1t('未知'))}</p><p>${esc(v1t('确认者'))}${esc(colon)}${esc(accepted.acknowledged_by ?? v1t('未知'))}${typeof offer.current_receipt.created_at === 'string' ? ` · ${esc(v1t('确认时间'))}${esc(colon)}${esc(offer.current_receipt.created_at)}` : ''}</p>`;
  } else if (wsAckKnown(t)) {
+  const known = wsAckKnown(t);
   const held = rt.overview?.stage1?.coverage_actions?.held === true;
   const lock = wsLock() || (held ? v1t('上一次覆盖写入的结果还不确定，先到操作历史里核对') : '');
-  html += `<p class="wiki-s1-muted">${esc(v1t('确认会记录你的身份、上面的总数和读取条数、你的理由；交付和 Stage 2 会写明这一轮靠确认通过、不完整。'))}</p>
+  const list = known.map(row => `<li>${esc(v1t('{backend} 共 {total} 条，只读了前 {read} 条', {backend: row?.backend ?? v1t('未知'), total: count(row?.provider_total), read: count(row?.retrieved_count)}))}</li>`);
+  html += `<p><strong>${esc(v1t('将确认以下截断'))}</strong></p><ul data-ws-ack-list>${list.join('')}</ul>
+  <p class="wiki-s1-muted">${esc(v1t('确认会记录你的身份、上面的总数和读取条数、你的理由；交付和 Stage 2 会写明这一轮靠确认通过、不完整。'))}</p>
   <label><span>${esc(v1t('为什么只看前面的结果就够了？（保留原文）'))}</span><textarea data-v7-ack-reason rows="3" maxlength="1024" required></textarea></label>
   <p class="wiki-s1-muted">${esc(v1t('确认时「观察说明」也要填。'))}</p>
   ${wsBtn(v1t('确认接受只读前面的结果'), 'data-v7-workflow="coverage-ack"', lock, 'hs-button-primary')}`;
- } else if (t.status === 'truncated') {
-  html += `<p class="wiki-s1-muted">${esc(v1t('这条查询不能靠确认通过：确认只适用于 provider 总数证明被截断的查询。'))}</p>`;
+ } else if (wsAckWhy(t)) {
+  const why = wsAckWhy(t);
+  html += `<p data-ws-why-ack>${esc(why.reason)}</p><p class="wiki-s1-muted">${esc(v1t('下一步：{next}', {next: why.next}))}</p>`;
  }
  return html + '</div>';
 }

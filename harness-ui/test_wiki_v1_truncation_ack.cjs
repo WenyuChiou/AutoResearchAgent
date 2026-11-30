@@ -18,7 +18,7 @@ const END = '// ---------- end coverage result limits';
 const REASON = BODY.review.truncation_acknowledgment.rationale;
 const NOTE = BODY.review.note;
 // The words that would claim the round is complete, once the honest "not complete" is taken out.
-const claimsComplete = text => /完整|已完成|\bcomplete(d)?\b/i.test(text.replace(/不完整|incomplete/gi, ''));
+const claimsComplete = text => /完整|已完成|充分|已通过|\b(complete(d)?|sufficient|exhaustive)\b/i.test(text.replace(/不完整|incomplete/gi, ''));
 
 async function page({lang = 'zh', offer = CASES.truncated, ledger = BODY.ledger_state_sha256, held = false} = {}) {
  const h = build({lang});
@@ -214,6 +214,116 @@ test('request: a button forged onto a query that cannot be confirmed sends nothi
   assert.equal(posts(h).length, 0, name);
   assert.equal(h.rt.act.state, 'not-sent', name);
  }
+});
+
+// ---------- why a query cannot be confirmed, and what to do (review 1129 P2-1) ----------
+const WHY = {
+ cap: {
+  status: {zh: '只读了前面的结果（不能靠确认通过）', en: 'Only the first results were read (cannot pass by acknowledgment)', tw: '只讀了前面的結果（不能靠確認通過）'},
+  reason: {zh: /读满了结果上限（1 条）.*不能靠确认通过.*本轮保持未完成/, en: /filled the cap of 1.*cannot pass by acknowledgment.*round stays incomplete/, tw: /讀滿了結果上限（1 條）.*不能靠確認通過.*本輪保持未完成/},
+  next: {zh: /把回执改成「否」没有用.*关闭本轮，开启下一轮.*再执行这条已规划的检索，以最新一次的结果为准/, en: /Setting the receipt to No does not help.*close this round, open the next one.*run this planned query again; the latest result counts/, tw: /把回執改成「否」沒有用.*關閉本輪，開啟下一輪.*再執行這條已規劃的檢索，以最新一次的結果為準/}
+ },
+ none: {
+  status: {zh: '还不能判断是否读全（不能靠确认通过）', en: 'Cannot tell yet whether it was read to the end (cannot pass by acknowledgment)', tw: '還不能判斷是否讀全（不能靠確認通過）'},
+  reason: {zh: /没有 provider 总数证明这条被截断，所以没有可确认的截断/, en: /No provider total proves this query was cut off, so there is no truncation to confirm/, tw: /沒有 provider 總數證明這條被截斷，所以沒有可確認的截斷/},
+  next: {zh: /选「否」并保存/, en: /choose No under Were results truncated above and save/, tw: /選「否」並儲存/}
+ }
+};
+test('cannot confirm: the state, the reason and the next step are written per reason, in all three languages', async () => {
+ const wrong = {zh: '还没有确认', en: 'not yet confirmed', tw: '尚未確認'};
+ for (const lang of ['zh', 'en', 'tw']) {
+  for (const [name, kind] of [['unknown_total', 'cap'], ['known_and_capped', 'cap'], ['unknown_below_cap', 'none']]) {
+   const h = await page({lang, offer: CASES[name]});
+   const html = h.html(), text = strip(html), want = WHY[kind];
+   assert.ok(text.includes(want.status[lang]), `${lang}/${name}: status\n${text}`);
+   assert.ok(!text.includes(wrong[lang]), `${lang}/${name}: it does not say "not yet confirmed", which reads as if it still can be`);
+   assert.match(text, want.reason[lang], `${lang}/${name}: reason\n${text}`);
+   assert.match(text, want.next[lang], `${lang}/${name}: next step\n${text}`);
+   assert.ok(!html.includes('coverage-ack'), `${lang}/${name}: no confirm control`);
+   assert.ok(!html.includes(MARK), `${lang}/${name}: no fallback text`);
+   // the offer list carries the same wording
+   assert.ok(strip(h.run('realCoverage')()).includes(want.status[lang]), `${lang}/${name}: the offer list`);
+  }
+ }
+ // a query that can be confirmed keeps the plain status
+ const open = strip((await page({offer: CASES.multi_backend})).html());
+ assert.ok(open.includes('只读了前面的结果，还没有确认') && !open.includes('不能靠确认通过：'));
+});
+
+test('cannot confirm: a forged click says the same reason instead of a general rule', async () => {
+ const want = {unknown_total: /读满了结果上限/, known_and_capped: /读满了结果上限/, unknown_below_cap: /没有 provider 总数证明这条被截断/, not_truncated: /没有需要确认的截断/, acknowledged: /没有需要确认的截断/};
+ for (const [name, pattern] of Object.entries(want)) {
+  const h = await page({offer: CASES[name]});
+  h.form();
+  await h.click(ack(h));
+  await h.settle();
+  assert.equal(posts(h).length, 0, name);
+  assert.match(h.rt.act.detail, pattern, `${name}: ${h.rt.act.detail}`);
+ }
+});
+
+// ---------- more than one backend (review 1129 P2-2) ----------
+test('several backends: before confirming, the page lists exactly the truncations that will be confirmed', async () => {
+ const lines = {zh: 'openalex 共 7 条，只读了前 1 条', en: 'openalex: 7 hits in total, only the first 1 read', tw: 'openalex 共 7 條，只讀了前 1 條'};
+ const heading = {zh: '将确认以下截断', en: 'You will confirm these truncations', tw: '將確認以下截斷'};
+ for (const lang of ['zh', 'en', 'tw']) {
+  const h = await page({lang, offer: CASES.multi_backend});
+  const html = h.html(), before = strip(html.slice(0, html.indexOf('data-v7-ack-reason')));
+  assert.ok(before.includes(heading[lang]), `${lang}: ${before}`);
+  assert.equal(before.split(lines[lang]).length - 1, 1, `${lang}: the confirmed line, once, before the reason box`);
+  assert.ok(!before.split(heading[lang])[1].includes('semantic-scholar 共'), `${lang}: a source with no total is not in the list`);
+  // both sources are shown in the facts: the one with a total and the one without
+  assert.ok(strip(html).includes({zh: 'semantic-scholar：实际读取 1 条，provider 总数 未知（原因：backend-total-not-read）', en: 'semantic-scholar: rows fetched 1, provider total Unknown (reason: backend-total-not-read)', tw: 'semantic-scholar：實際讀取 1 條，provider 總數 未知（原因：backend-total-not-read）'}[lang]), lang);
+  assert.ok(html.includes('data-v7-workflow="coverage-ack"'), `${lang}: it can be confirmed (one source below the cap)`);
+ }
+ const h = await page({offer: CASES.multi_backend});
+ h.form();
+ await h.click(ack(h));
+ await h.settle();
+ assert.deepEqual(posts(h)[0].body.review.truncation_acknowledgment.truncated_backends, CASES.multi_backend.document.truncation.known_truncated_backends, 'only the known truncation is sent');
+});
+
+test('several known truncations (a composed offer: the real backend reads totals from openalex only): every one is listed and sent', async () => {
+ const offer = JSON.parse(JSON.stringify(CASES.multi_backend));
+ const t = offer.document.truncation;
+ t.provider_facts[1] = {backend: 'other-source', retrieved_count: 2, provider_total: {count: 9, source: 'openalex:meta.count', status: 'reported'}};
+ t.known_truncated_backends = [{backend: 'openalex', provider_total: 7, retrieved_count: 1}, {backend: 'other-source', provider_total: 9, retrieved_count: 2}];
+ t.unknown_total_result_count = 0;
+ const h = await page({offer});
+ const html = h.html(), before = strip(html.slice(0, html.indexOf('data-v7-ack-reason')));
+ assert.ok(before.includes('openalex 共 7 条，只读了前 1 条') && before.includes('other-source 共 9 条，只读了前 2 条'));
+ h.form();
+ await h.click(ack(h));
+ await h.settle();
+ assert.deepEqual(posts(h)[0].body.review.truncation_acknowledgment.truncated_backends, t.known_truncated_backends);
+});
+
+// ---------- P3-1 and P3-2 ----------
+test('a reported total from a source the backend does not trust is shown as unknown, like the backend counts it', async () => {
+ const offer = JSON.parse(JSON.stringify(CASES.truncated));
+ offer.document.truncation.provider_facts[0].provider_total.source = 'caller:stated';
+ for (const [lang, want] of [['zh', 'provider 总数 未知（来源不可信：caller:stated）'], ['en', 'provider total Unknown (untrusted source: caller:stated)'], ['tw', 'provider 總數 未知（來源不可信：caller:stated）']]) {
+  const h = await page({lang, offer});
+  const html = h.html();
+  assert.ok(strip(html).includes(want), `${lang}: ${strip(html)}`);
+  assert.ok(!/总数 7|total 7|總數 7/.test(strip(html)), lang);
+  assert.ok(!html.includes(MARK));
+ }
+});
+
+test('a padded reason that normalizes to a placeholder word is refused before sending, like Core does', async () => {
+ const want = {zh: /这个理由是占位词/, en: /This reason is a placeholder/, tw: /這個理由是占位詞/};
+ for (const lang of ['zh', 'en', 'tw']) {
+  for (const reason of ['t........ b........ d........', 'S a m e . . . . . . . . . . . . . .']) {
+   const h = await page({lang});
+   h.form({'[data-v7-ack-reason]': reason});
+   await h.click(ack(h));
+   await h.settle();
+   assert.equal(posts(h).length, 0, `${lang}: ${reason}`);
+   assert.match(h.rt.act.detail, want[lang], `${lang}: ${h.rt.act.detail}`);
+  }
+ }
+ assert.equal((await page()).run('wsAckProblem')('The tbd list is long: alpha beta gamma', 20), '', 'a placeholder inside a real sentence is fine');
 });
 
 test('the reason check is the Host page check, character for character', async () => {
