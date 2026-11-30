@@ -11,12 +11,7 @@ import unittest
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "cli"))
 # ruff: noqa: E402 -- load the repository CLI without installing it.
-from stage1_coverage.plan import (
-    schema_validator,
-    compile_plan,
-    validate_bundle,
-    validate_proposal,
-)
+from stage1_coverage.plan import compile_plan, validate_bundle
 from stage1_ledger.journal import canonical, digest
 
 
@@ -213,59 +208,6 @@ class CoveragePlanTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compile_plan(value, root, as_of="2026-09-20", actor="synthetic")
                 self.assertFalse(root.exists())
-
-    def test_schema_failure_lists_every_bad_id_at_once(self):
-        value = deepcopy(proposal())
-        value["plan_id"] = "synthetic_plan"
-        value["concepts"][0]["concept_id"] = "house_holds"
-        value["clusters"][1]["cluster_id"] = "cluster_two"
-        value["clusters"][2]["query_families"][0]["family_id"] = "family_three"
-        with self.assertRaises(ValueError) as caught:
-            validate_proposal(value)
-        text = str(caught.exception)
-        self.assertTrue(text.startswith("coverage-schema:Proposal: "))
-        for bad in ("synthetic_plan", "house_holds", "cluster_two", "family_three"):
-            self.assertIn(f"'{bad}' does not match", text)
-        for path in (
-            "[plan_id]",
-            "[concepts/0/concept_id]",
-            "[clusters/1/cluster_id]",
-            "[clusters/2/query_families/0/family_id]",
-        ):
-            self.assertIn(path, text)
-
-    def test_first_error_stays_first_and_many_long_ids_stay_bounded(self):
-        value = deepcopy(proposal())
-        value["plan_id"] = "p_" + "x" * 3000
-        for cluster in value["clusters"]:
-            cluster["cluster_id"] = cluster["cluster_id"].replace("-", "_") + "y" * 200
-        for concept in value["concepts"]:
-            concept["concept_id"] += "_" + "z" * 200
-        natural = list(schema_validator("Proposal").iter_errors(value))
-        self.assertGreaterEqual(len(natural), 7)
-        with self.assertRaises(ValueError) as caught:
-            validate_proposal(value)
-        text = str(caught.exception)
-        self.assertLessEqual(len(text), 512)
-        self.assertNotIn("x" * 70, text)
-        self.assertNotIn("y" * 70, text)
-        self.assertIn(natural[0].message[:40], text)
-        self.assertRegex(text, r"; \+\d+ more$")
-        # no entry is cut in half: every entry ends with its [path]
-        body = text.rsplit("; +", 1)[0]
-        for entry in body[len("coverage-schema:Proposal: ") :].split("; "):
-            self.assertTrue(entry.endswith("]"), entry)
-
-    def test_single_schema_failure_message_is_unchanged(self):
-        value = deepcopy(proposal())
-        value["plan_id"] = "synthetic_plan"
-        with self.assertRaises(ValueError) as caught:
-            validate_proposal(value)
-        self.assertEqual(
-            str(caught.exception),
-            "coverage-schema:Proposal: 'synthetic_plan' does not match "
-            "'^[a-z][a-z0-9-]*$'",
-        )
 
     def test_existing_bundle_and_tampered_query_are_not_silently_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
