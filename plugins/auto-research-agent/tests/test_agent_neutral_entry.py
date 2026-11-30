@@ -271,7 +271,8 @@ class OfflineChainTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
-        self.root = Path(self.scratch.name)
+        # Several tools refuse linked paths; macOS temp lives under a /var symlink.
+        self.root = Path(os.path.realpath(self.scratch.name))
 
     def write(self, name, value):
         path = self.root / name

@@ -81,6 +81,10 @@ uv run --no-project --python 3.11 --with-requirements plugins/auto-research-agen
   or call `research_hub` need the rest of the lock as well.
 - Keep run directories and private outputs outside the Git checkout. Several
   tools refuse an output inside Git.
+- Give the tools real paths. Several refuse a path that crosses a symbolic
+  link or a Windows reparse point, with errors such as `linked/reparse evidence
+  path`. On macOS the default temporary directory sits under `/var`, which is
+  a link to `/private/var`; resolve it first (for example `realpath "$TMPDIR"`).
 
 ### 2.2 Claude Code
 
