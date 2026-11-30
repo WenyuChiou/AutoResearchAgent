@@ -707,7 +707,7 @@ class RunnerWorkerChargeStructureTests(unittest.TestCase):
                         end,
                     )
         used = 300 - credit.worker_left()
-        self.assertGreaterEqual(used, 0.19)
+        self.assertGreaterEqual(used, 0.15)  # Windows clock tick is ~15.6 ms
         self.assertLess(used, 5)
         self.assertEqual(credit.seconds(), 0.0)  # worker time is never credit
 
