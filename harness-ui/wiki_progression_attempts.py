@@ -22,8 +22,16 @@ ENDED = "stage-progression-attempt-ended"
 MAX_ATTEMPTS = 32
 SAME_STOP_LIMIT = 3
 JOIN_SECONDS = 10
-# Stops that say nothing about the paper being processed.
-NEUTRAL_STOPS = {"host-stopped", "host-restarted", "host-stopped-before-step-boundary"}
+# Stops that say nothing about the paper being processed. A user stop is the
+# researcher's own choice, never a sign that the paper is stuck.
+NEUTRAL_STOPS = {
+    "host-stopped",
+    "host-restarted",
+    "host-stopped-before-step-boundary",
+    "user-stopped",
+}
+USER_STOPPED = "user-stopped"
+STOP_MESSAGE = "stop-requested-at-next-step-boundary"
 OUTCOME_FIELDS = (
     "status",
     "reason",
@@ -134,12 +142,16 @@ def public(row, *, live):
         started_at=row["started_at"],
         ended_at=None,
         elapsed_seconds=None,
+        # When the researcher asked this attempt to stop (end record only; a
+        # pending request is run.stop_request). Who asked is not sent.
+        stop_requested_at=None,
         **{field: None for field in OUTCOME_FIELDS},
     )
     if ended is not None:
         out.update(
             ended_at=ended.get("ended_at"),
             elapsed_seconds=ended.get("elapsed_seconds"),
+            stop_requested_at=ended.get("stop_requested_at"),
             **{field: ended.get(field) for field in OUTCOME_FIELDS},
         )
     elif live:
@@ -160,6 +172,20 @@ class BackgroundAttempts:
         self._abandoned = set()
         self._stop = threading.Event()
         self.closed = False
+        # Researcher stop requests, in memory only, one per running attempt:
+        # {ref: {run_id, attempt, principal, version, requested_at, requested_by,
+        # repeats, step_started}}. Guarded by its own lock, held only for dict
+        # reads and writes: never nested with self._lock or intake._lock, so a
+        # stop request never waits for a running step (which holds the intake
+        # lock) or for another project's start(). The request is written into
+        # the attempt's end record (no separate durable write); a Host crash
+        # before the next step boundary leaves no record of it.
+        self._flag_lock = threading.Lock()
+        self._flags = {}
+        # The last attempt this process ended, per project: {run_id, principal,
+        # version, reason, requested_at}. Lets a late or repeated stop click on
+        # an attempt that already ended get a truthful answer.
+        self._recent = {}
 
     def alive(self, ref, key=None):
         """A live attempt thread for the project (and this slot, if given)."""
@@ -185,7 +211,7 @@ class BackgroundAttempts:
                 self.intake.db.rollback()
                 raise
 
-    def _end(self, ref, key, row, outcome, elapsed):
+    def _end(self, ref, key, row, outcome, elapsed, request=None):
         value = dict(
             kind="StageProgressionAttemptEnd",
             schema_version="1.0.0",
@@ -204,10 +230,140 @@ class BackgroundAttempts:
             )
         if outcome.get("recorded_by"):
             value["recorded_by"] = _short(outcome["recorded_by"])
+        if request is not None and request.get("requested_at"):
+            # Whatever ended the attempt, a stop request it received is kept.
+            value.update(
+                stop_requested_at=_short(request["requested_at"]),
+                stop_requested_by=_short(request["requested_by"]),
+                stop_request_repeats=request["repeats"],
+            )
         self._append(ref, ENDED, value)
 
-    def start(self, ref, key, attempts, run, *, stage, current_state=None):
-        """Record a new attempt and run ``run(run_id, should_stop)`` off-request."""
+    def _request(self, ref, run_id):
+        """A copy of the stop request of this running attempt, or None."""
+        with self._flag_lock:
+            flag = self._flags.get(ref)
+            if flag is None or flag["run_id"] != run_id:
+                return None
+            return dict(flag)
+
+    def stop_reason(self, ref, run_id):
+        """``should_stop`` at a step boundary: None, user-stopped or host-stopped.
+
+        Returning None means the next step starts now, so its start time is
+        noted for the progress readback.
+        """
+        with self._flag_lock:
+            flag = self._flags.get(ref)
+            mine = flag is not None and flag["run_id"] == run_id
+            if mine and flag["requested_at"] is not None:
+                return USER_STOPPED
+            if self._stop.is_set():
+                return "host-stopped"
+            if mine:
+                flag["step_started"] = time.monotonic()
+        return None
+
+    def pending(self, ref, key=None):
+        """The researcher's stop request waiting for the next step boundary
+        (of this slot's attempt, if ``key`` is given)."""
+        with self._flag_lock:
+            flag = self._flags.get(ref)
+            if (
+                flag is None
+                or flag["requested_at"] is None
+                or (key is not None and not flag["run_id"].startswith(key + "-a"))
+            ):
+                return None
+            return dict(
+                status="pending",
+                requested_at=flag["requested_at"],
+                run_id=flag["run_id"],
+            )
+
+    def step_elapsed(self, ref, key):
+        """Seconds since the running attempt's current step started, or None."""
+        with self._flag_lock:
+            flag = self._flags.get(ref)
+            if (
+                flag is None
+                or flag["step_started"] is None
+                or not flag["run_id"].startswith(key + "-a")
+            ):
+                return None
+            return round(max(0.0, time.monotonic() - flag["step_started"]), 1)
+
+    def request_stop(self, ref, run_id, principal, version):
+        """Ask one running attempt to stop at its next step boundary.
+
+        Memory only: no intake read, no intake lock, no SQLite write. Never
+        interrupts the step in flight. The reply does not mean it has stopped.
+        """
+        with self._flag_lock:
+            if self.closed:
+                raise refusal("stage-progression-host-stopping")
+            flag = self._flags.get(ref)
+            recent = self._recent.get(ref)
+            known = flag if flag is not None else recent
+            if known is None:
+                raise refusal("stage-progression-no-attempt-running")
+            if known["principal"] != principal:
+                raise SessionApiError("project-unavailable", 404)
+            if known["version"] != version:
+                raise refusal("stage-progression-project-differs")
+            out = dict(project_ref=ref, run_id=run_id, message=STOP_MESSAGE)
+            if flag is not None and flag["run_id"] == run_id:
+                already = flag["requested_at"] is not None
+                if already:
+                    flag["repeats"] += 1
+                else:
+                    flag.update(requested_at=_now(), requested_by=principal, repeats=1)
+                return dict(
+                    out,
+                    attempt=flag["attempt"],
+                    stop_status="pending",
+                    requested_at=flag["requested_at"],
+                    already_requested=already,
+                )
+            if recent is not None and recent["run_id"] == run_id:
+                if recent["requested_at"] is None:
+                    raise refusal(
+                        "stage-progression-attempt-ended", reason=recent["reason"]
+                    )
+                return dict(
+                    out,
+                    attempt=recent["attempt"],
+                    stop_status="honored"
+                    if recent["reason"] == USER_STOPPED
+                    else "superseded",
+                    reason=recent["reason"],
+                    requested_at=recent["requested_at"],
+                    already_requested=True,
+                )
+            if flag is not None:
+                raise refusal(
+                    "stage-progression-attempt-differs", running_run_id=flag["run_id"]
+                )
+            raise refusal("stage-progression-no-attempt-running")
+
+    def start(
+        self,
+        ref,
+        key,
+        attempts,
+        run,
+        *,
+        stage,
+        current_state=None,
+        principal=None,
+        version=None,
+    ):
+        """Record a new attempt and run ``run(run_id, should_stop)`` off-request.
+
+        ``principal`` and ``version`` (input_version, brief_sha256) are what a
+        later stop request must match. A resume after a user stop is a new
+        attempt and counts toward MAX_ATTEMPTS like any other.
+        """
         with self._lock:
             if self.closed:
                 raise refusal("stage-progression-host-stopping")
@@ -251,13 +407,26 @@ class BackgroundAttempts:
                 daemon=True,
             )
             self._threads[ref] = (key, thread, dict(row, ended=None))
+            with self._flag_lock:
+                self._recent.pop(ref, None)
+                self._flags[ref] = dict(
+                    run_id=row["run_id"],
+                    attempt=number,
+                    principal=principal,
+                    version=version,
+                    requested_at=None,
+                    requested_by=None,
+                    repeats=0,
+                    step_started=None,
+                )
             thread.start()
             return number
 
     def _body(self, ref, key, row, run):
         begin = time.monotonic()
+        run_id = row["run_id"]
         try:
-            outcome = run(row["run_id"], self._stop.is_set)
+            outcome = run(run_id, lambda: self.stop_reason(ref, run_id))
         except SessionApiError as error:
             outcome = dict(status="stopped", reason=error.code)
         except Exception as error:  # noqa: BLE001 -- the end record names it
@@ -266,11 +435,32 @@ class BackgroundAttempts:
                 reason="attempt-failed",
                 error_code=type(error).__name__,
             )
+        with self._flag_lock:
+            flag = self._flags.get(ref)
+            if flag is not None and flag["run_id"] == run_id:
+                del self._flags[ref]
+                self._recent[ref] = dict(
+                    run_id=run_id,
+                    attempt=flag["attempt"],
+                    principal=flag["principal"],
+                    version=flag["version"],
+                    reason=outcome.get("reason"),
+                    requested_at=flag["requested_at"],
+                )
+            else:
+                flag = None
         try:
             with self._lock:
                 abandoned = row["run_id"] in self._abandoned
             if not abandoned:
-                self._end(ref, key, row, outcome, round(time.monotonic() - begin, 3))
+                self._end(
+                    ref,
+                    key,
+                    row,
+                    outcome,
+                    round(time.monotonic() - begin, 3),
+                    request=flag,
+                )
         except Exception:  # noqa: BLE001,S110 -- e.g. intake closed at shutdown
             # Without an end record the readback reports host-restarted.
             pass
@@ -317,6 +507,7 @@ class BackgroundAttempts:
                         recorded_by="host-shutdown",
                     ),
                     None,
+                    request=self._request(ref, row["run_id"]),
                 )
             except Exception:  # noqa: BLE001,S110 -- intake already unusable
                 pass

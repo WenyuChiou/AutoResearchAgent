@@ -20,7 +20,8 @@
     "wiki_project_progression.py:197 output keys project_ref, execution_authorized, stages; :205 input_version; :229 stage and key",
     "wiki_progression_attempts.py:128-151 public (live, not ended): status running, OUTCOME_FIELDS :27-38 are None",
     "wiki_project_progression.py:372 resume_blocked {code: stage-progression-attempt-running} while live",
-    "wiki_project_progression_http.py:659-670 inspect run: papers :633-641, current_step :595-600, budget :614-632, time_estimate :44-65"
+    "wiki_project_progression_http.py:659-670 inspect run: papers :633-641, current_step :595-600, budget :614-632, time_estimate :44-65",
+    "wiki_project_progression.py _view run: stop_request (a researcher stop request not yet honored, {status: pending, requested_at, run_id}, else null) and step_elapsed_seconds (seconds the step in flight has run, live attempts only, else null), both from memory (wiki_progression_attempts.py BackgroundAttempts.pending, step_elapsed); public: stop_requested_at from the end record (null while running). Added with the stop route (POST .../progression/stop); the page does not read them yet"
    ],
    "times": [["run.attempt.started_at", "iso", -120], ["run.budget.grant.issued_at", "unix", -120], ["run.budget.grant.expires_at", "unix", 3480]],
    "answer": {
@@ -28,10 +29,11 @@
     "key": "auto-0000000000000000000000000000000000000000000000000000000000000001",
     "status": "running", "status_version": "1-41-87-1", "started": false,
     "run": {
-     "attempt": {"number": 1, "run_id": "auto-0000000000000000000000000000000000000000000000000000000000000001-a1", "started_at": "2000-01-01T00:00:00+00:00", "ended_at": null, "elapsed_seconds": null,
+     "attempt": {"number": 1, "run_id": "auto-0000000000000000000000000000000000000000000000000000000000000001-a1", "started_at": "2000-01-01T00:00:00+00:00", "ended_at": null, "elapsed_seconds": null, "stop_requested_at": null,
       "status": "running", "reason": null, "work_ref": null, "operation": null, "error_code": null, "action_count": null, "slices": null, "state_sha256": null},
      "attempts_used": 1, "attempts_max": 32, "stop": null, "resumable": false,
      "resume_blocked": {"code": "stage-progression-attempt-running"},
+     "stop_request": null, "step_elapsed_seconds": 30.0,
      "papers": {"done": 1, "readings_registered": 1, "total_known": 3, "agent_screening_decisions": 1, "agent_pending_decisions": 0, "agent_evidence_claims": 2},
      "current_step": {"operation": "model-operation", "key": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "status": "running", "work_ref": "w2"},
      "budget": {"actions": {"used": 6, "max": 64}, "model_calls": {"used": 2, "max": 4}, "source_reads": {"used": 1, "max": 4}, "search_calls": {"used": 1, "max": 3}, "seconds": {"used": 600, "max": 1200},
@@ -59,6 +61,7 @@
     "run": {
      "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null, "action_count": 6, "slices": 6, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
      "stop": {"reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null},
+     "step_elapsed_seconds": null,
      "resumable": false,
      "resume_blocked": {"code": "stage1-run-resume-outcome-unknown", "lane": "model", "job_ref": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "work_ref": "w2", "job_status": "failed-or-unknown", "outcome": "unknown"},
      "current_step": {"operation": "model-operation", "key": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "status": "failed-or-unknown", "work_ref": "w2"}
@@ -74,7 +77,7 @@
     "run": {
      "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null, "action_count": 3, "slices": 3, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
      "stop": {"reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null},
-     "resumable": true, "resume_blocked": null
+     "resumable": true, "resume_blocked": null, "step_elapsed_seconds": null
     }}
   },
   "saved": {
