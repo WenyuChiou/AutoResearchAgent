@@ -232,7 +232,8 @@ class CoverageReplay:
         return sorted(known, key=lambda row: row["backend"]), unknown_count
 
     def truncation(self, result):
-        """Classify one query as not-truncated, truncated or acknowledged."""
+        """Classify one query as not-truncated, truncated, acknowledged or
+        agent-acknowledged (an automated acceptance that never counts)."""
         receipt = self.receipts.get(result["event_id"])
         if self.rule() == LEGACY_RULE:
             # At the cap, absence of an explicit provider continuation record
@@ -256,6 +257,13 @@ class CoverageReplay:
                 and receipt["truncated"] is True
                 and "truncation_acknowledgment" in receipt
             ):
+                from .evidence import agent_assessor
+
+                value = receipt["truncation_acknowledgment"]
+                if agent_assessor(value["acknowledged_by"]):
+                    # Saved before the human-only rule: replayed and shown,
+                    # never counted as the researcher's acceptance.
+                    return "agent-acknowledged"
                 return "acknowledged"
             return "truncated"
         if all(self.trusted(f["provider_total"]) for f in self.provider_facts(result)):
