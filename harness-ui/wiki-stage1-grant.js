@@ -219,7 +219,9 @@ function wsgOpNote(id, chosen) {
 // adopt writes the model's screening decision (project_agent_analysis.py:298, decision from project_analysis_events.py:244-252,
 // include/exclude/pending project_semantic_analysis.py:126,179-181) and the model's claims (:310-320, project_analysis_events.py:195-222);
 // the coverage gate does not tell agent from person (stage1_coverage/policy.py:7-18, blocker :171-173); agent-marked, not human reviewed
-// (project_agent_analysis.py:349-352); reviews left to a person (project_stage1_run_continuation.py:320-324).
+// (project_agent_analysis.py:349-352); reviews left to a person (project_stage1_run_continuation.py:320-324). The marker the
+// delivery carries is #589's (stage1_deliverable/review_provenance.py:22-39, an agent decision stays agent-screened until a person
+// records a confirming or overriding one, :60-83); the page shows it with v1ReviewTag (wiki-v1-text.js).
 function wsgCoverageHtml() {
  const effects = [
   v1t('按模型的判断，写入一条纳入、排除或待定的代理筛选决定。'),
@@ -236,6 +238,7 @@ function wsgCoverageHtml() {
  <p>${v1t('能自动做：已勾选的检索、取原文、模型阅读全文、整理记录、生成交付。')}</p>
  <p><b>${v1t('勾了「自动采纳阅读结果」后，后台读完每篇论文会做这四件事：')}</b></p>
  <ol data-wsg-adoption-effects>${effects.map(row => `<li>${esc(row)}</li>`).join('')}</ol>
+ <p data-wsg-adoption-marker>${v1t('交付和页面会把这些篇标为 {tag}，直到你本人记下确认或推翻的筛选决定。', {tag: v1ReviewTag('agent-unreviewed')})}</p>
  <p>${v1t('没勾自动采纳：后台没有权限做上面四件事，读完后会停在采纳这一步，不会写入任何筛选决定或证据主张。')}</p>
  <h4>${v1t('之后仍然要你')}</h4><ul>${later.map(row => `<li>${esc(row)}</li>`).join('')}</ul></div>`;
 }

@@ -633,8 +633,18 @@ function wsReadingDetail() {
  const ready = !!(s.ledger && s.checkpoint?.current === true && s.saved_records_connected === true && r?.status === 'ready' && r.grants_execution === false && r.missing_works?.length === 0 && realCurrent(r));
  const common = ro ? v1t('这是历史归档，不能在这里改') : lock;
  return `<p>${v1t('阅读登记：{n} · 缺少登记的文献 {n2} 篇', {n: esc(r?.status === 'ready' ? v1t('已完整') : r?.status === 'unconnected' ? v1t('保存记录还没接通') : r?.status ?? v1t('未提供')), n2: esc(r?.missing_works?.length ?? v1t('未提供'))})}</p>
- <div class="ws-actions">${wsBtn(v1t('准备已审阅文献交付'), 'data-v7-workflow="prepare"', common || (ready ? '' : v1t('请先完成当前文献的阅读审阅登记')))}</div>
+ <div class="ws-actions">${wsBtn(v1t('准备文献交付'), 'data-v7-workflow="prepare"', common || (ready ? '' : v1t('请先完成当前文献的阅读审阅登记')))}</div>
+ ${wsAgentDeliveryNote()}
  <p class="wiki-s1-muted">${v1t('单篇的来源获取和 Codex 阅读在「来源与图谱」里每篇论文的「这篇的处理」中做。')}</p>`;
+}
+// The delivery labels every paper by who made its current screening decision (#589, stage1_deliverable/review_provenance.py:126-139):
+// an agent decision (agent adoption, project_agent_analysis.py:307) stays agent-screened until a person records a confirming or overriding one.
+function wsAgentDeliveryNote() {
+ const agent = (rt.library?.rows || []).filter(row => v1ReviewOfRow(row) === 'agent-unreviewed').length;
+ const tag = v1ReviewTag('agent-unreviewed');
+ return `<p class="wiki-s1-muted" data-ws-agent-delivery-note>${agent
+  ? v1t('已读取的候选里有 {n} 篇的当前筛选决定由代理写下，交付会把它们标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。', {n: agent, tag})
+  : v1t('交付会按记录标明每篇由谁筛选：代理写下的决定标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。', {tag})}</p>`;
 }
 function wsCoverageDetail() {
  const s = rt.overview.stage1, a = s.coverage_actions, lock = wsLock(), ro = wsReadonly();
@@ -976,7 +986,7 @@ function wsPaperProcess(workId) {
  const sourceOff = source ? '' : v1t('来源获取现在不可用');
  const consentOff = wsSourceConsentOff() ? v1t('这个课题保存范围时没有同意读取公开来源，不能取源（范围目前不能修改）') : '';
  return head + `
- <div class="ws-step"><h5>${v1t('筛选决定')} <span class="ws-tag ws-idle">${v1t('现在：{n}', {n: esc(current)})}</span></h5>
+ <div class="ws-step"><h5>${v1t('筛选决定')} <span class="ws-tag ws-idle">${v1t('现在：{n}', {n: esc(current)})}</span>${v1ReviewTag(v1ReviewOfRow(d.row))}</h5>
   <div class="ws-choices" role="radiogroup" aria-label="${v1t('筛选决定')}">${[['include',v1t('纳入')],['exclude',v1t('排除')],['pending',v1t('待定')]].map(([v, l]) => `<label class="choice"><input type="radio" name="ws-screen" value="${v}" data-ws-screen-radio> ${l}</label>`).join('')}</div>
   <select data-v7-screen hidden aria-hidden="true"><option value="pending">${v1t('待定')}</option><option value="include">${v1t('纳入')}</option><option value="exclude">${v1t('排除')}</option></select>
   <label>${v1t('决定理由（必填，最多 4096 字节）')}<textarea data-v7-screen-note rows="2" maxlength="4096"></textarea></label>
@@ -1006,7 +1016,7 @@ function wsCandidatePanel() {
  const selected = current && realCurrent(current) ? current.row?.work_id : null;
  return `<div class="wiki-s1-columns"><section class="wiki-s1-card"><h2>${v1t('已保存的检索候选 · {n}', {n: esc(library.total)})}</h2>
  <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>${rt.libraryError?.reloaded ? `<p class="wiki-s1-muted" role="status">${v1t('候选列表依据的记录变了，已重新读取第一页。想看更多，请再点「读取更多候选」。')}</p>` : ''}
- <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
+ <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}${v1ReviewTag(v1ReviewOfRow(row))}</td></tr>`).join('')}</tbody></table></div>
  ${library.next_offset !== null && library.next_offset !== undefined ? wsBtn(v1t('读取更多候选'), 'data-v7-workflow="library-next"', wsLock()) : ''}</section>
  <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${typeof realHoldActive === 'function' && realHoldActive() ? `<p class="wiki-s1-muted" role="status" data-ws-hold-stale>${v1t('以下是暂停前的记录，作业结束后会重新读取。')}</p>` : ''}${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
 }

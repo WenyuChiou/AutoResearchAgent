@@ -884,7 +884,10 @@ const v1Text = {
  "阅读登记：{n} · 缺少登记的文献 {n2} 篇": {en:"Reading records: {n} · papers missing records: {n2}", tw:"閱讀登記：{n} · 缺少登記的文獻 {n2} 篇"},
  "已完整": {en:"Complete", tw:"已完整"},
  "保存记录还没接通": {en:"Saving records is not connected yet", tw:"儲存紀錄還沒接通"},
- "准备已审阅文献交付": {en:"Prepare reviewed-literature delivery", tw:"準備已審閱文獻交付"},
+ "准备文献交付": {en:"Prepare the literature delivery", tw:"準備文獻交付"},
+ "已读取的候选里有 {n} 篇的当前筛选决定由代理写下，交付会把它们标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。": {en:"In the loaded candidates, the current screening decision of {n} papers was written by the agent. The delivery marks them {tag}, and they do not count as reviewed by you; this changes only when you record a confirming or overriding screening decision.", tw:"已讀取的候選裡有 {n} 篇的目前篩選決定由代理寫下，交付會把它們標為 {tag}，不算你本人已審；你本人記下確認或推翻的篩選決定後才改變。"},
+ "交付会按记录标明每篇由谁筛选：代理写下的决定标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。": {en:"The delivery marks each paper by who screened it, as recorded: a decision written by the agent is marked {tag} and does not count as reviewed by you; this changes only when you record a confirming or overriding screening decision.", tw:"交付會依紀錄標明每篇由誰篩選：代理寫下的決定標為 {tag}，不算你本人已審；你本人記下確認或推翻的篩選決定後才改變。"},
+ "交付和页面会把这些篇标为 {tag}，直到你本人记下确认或推翻的筛选决定。": {en:"The delivery and these pages mark these papers {tag} until you record a confirming or overriding screening decision.", tw:"交付和頁面會把這些篇標為 {tag}，直到你本人記下確認或推翻的篩選決定。"},
  "请先完成当前文献的阅读审阅登记": {en:"Please finish the reading review records for the current papers first", tw:"請先完成目前文獻的閱讀審閱登記"},
  "单篇的来源获取和 Codex 阅读在「来源与图谱」里每篇论文的「这篇的处理」中做。": {en:"Per-paper source retrieval and Codex reading are done in ‘Handling for this paper’ for each paper in ‘Sources & graph’.", tw:"單篇的來源取得和 Codex 閱讀在「來源與圖譜」裡每篇論文的「這篇的處理」中進行。"},
  "现在卡着：{items}": {en:"Currently blocked: {items}", tw:"現在卡著：{items}"},
@@ -1527,6 +1530,13 @@ const v1Text = {
  "研究方法与样本": {en:"Research method and sample", tw:"研究方法與樣本"},
  "{name}：{detail}": {en:"{name}: {detail}", tw:"{name}：{detail}"},
  "{id}：{min}": {en:"{id}: {min}", tw:"{id}：{min}"},
+ "人工筛选": {en:"Screened by a person", tw:"人工篩選"},
+ "代理筛选 · 未经人工审阅": {en:"Agent-screened · not reviewed by a person", tw:"代理篩選 · 未經人工審閱"},
+ "代理筛选 · 人工已确认": {en:"Agent-screened · confirmed by a person", tw:"代理篩選 · 人工已確認"},
+ "代理筛选 · 人工已推翻": {en:"Agent-screened · overridden by a person", tw:"代理篩選 · 人工已推翻"},
+ "人工筛选 · 之前的决定未记录执行者": {en:"Screened by a person · earlier decision actor not recorded", tw:"人工篩選 · 先前決定未記錄執行者"},
+ "筛选者未记录": {en:"Screening actor not recorded", tw:"篩選者未記錄"},
+ "审阅者未记录（旧格式）": {en:"Reviewer not recorded (legacy format)", tw:"審閱者未記錄（舊格式）"},
  "Stage 3 · 研究计划与评审": {en:"Stage 3 · Research plan & review", tw:"Stage 3 · 研究計畫與評審"},
  "目前没有已保存的规划。Stage 2 选定方向、并接通本课题的 Stage 3 之后，这里才会有计划；图解、评审和你的决定都会出现在这里。": {en:"There is no saved plan yet. A plan will appear here only after Stage 2 selects a direction and Stage 3 is connected for this project; the diagram, reviews and your decisions will also appear here.", tw:"目前沒有已儲存的規劃。Stage 2 選定方向、並接通本專案的 Stage 3 之後，這裡才會有計畫；圖解、評審和你的決定都會出現在這裡。"},
  "正在读取已保存的规划，不会重新生成。": {en:"Reading the saved plan. It will not be regenerated.", tw:"正在讀取已儲存的規劃，不會重新產生。"},
@@ -2209,6 +2219,60 @@ function v1Lazy(value) {
    return typeof item === 'object' ? v1Lazy(item) : item;
   }
  });
+}
+
+// ---------- Who made a screening decision (#589 markers) ----------
+// One vocabulary for every view that shows a screening decision or a review state (Stage 1 sources, live candidates, the paper's
+// own process, the Stage 2 input table, the run-grant form, the batch-reading status). Values are the backend's:
+//   screening_review keys and reading_status values  stage1_deliverable/review_provenance.py:22-39 (READING_STATUS, LABELS)
+//   legacy label 'human-reviewed' -> 'reviewer-unrecorded-legacy'  review_provenance.py:13-15, display_status :46-48
+//   DecisionEvent.actor_type  'human' only with an authorization, else 'agent'  stage1_ledger/store.py:406; agent adoption writes
+//   'agent' (research_workspace_native/project_agent_analysis.py:307); anything else is 'unrecorded' (review_provenance.py:51-52)
+// An agent decision is never shown as reviewed by a person, and an unrecorded actor is never counted as a person.
+// Read through v1t at the moment of use, so the label follows the current language.
+const V1_REVIEW_NAMES = {
+ 'human': () => v1t('人工筛选'),
+ 'agent-unreviewed': () => v1t('代理筛选 · 未经人工审阅'),
+ 'agent-human-confirmed': () => v1t('代理筛选 · 人工已确认'),
+ 'agent-human-overridden': () => v1t('代理筛选 · 人工已推翻'),
+ 'human-after-unrecorded': () => v1t('人工筛选 · 之前的决定未记录执行者'),
+ 'unrecorded': () => v1t('筛选者未记录'),
+ 'legacy': () => v1t('审阅者未记录（旧格式）')};
+const V1_REVIEW_BY_STATUS = {'human-screened': 'human', 'agent-screened-unreviewed': 'agent-unreviewed',
+ 'agent-screened-human-confirmed': 'agent-human-confirmed', 'agent-screened-human-overridden': 'agent-human-overridden',
+ 'human-screened-prior-actor-unrecorded': 'human-after-unrecorded', 'screening-actor-unrecorded': 'unrecorded',
+ 'human-reviewed': 'legacy', 'reviewer-unrecorded-legacy': 'legacy'};
+function v1ReviewActor(value) { return value === 'agent' || value === 'human' ? value : 'unrecorded'; }
+// review_provenance.py:60-83 screening_review, on a work's ordered DecisionEvent history (only the current decision counts).
+function v1ReviewOfHistory(history) {
+ if (!Array.isArray(history) || !history.length) return null;
+ const last = history[history.length - 1], current = v1ReviewActor(last?.actor_type);
+ if (current !== 'human') return current === 'agent' ? 'agent-unreviewed' : 'unrecorded';
+ const earlier = history.slice(0, -1).filter(row => v1ReviewActor(row?.actor_type) !== 'human');
+ if (!earlier.length) return 'human';
+ const previous = earlier[earlier.length - 1];
+ if (v1ReviewActor(previous?.actor_type) !== 'agent') return 'human-after-unrecorded';
+ return previous.new_decision === last.new_decision ? 'agent-human-confirmed' : 'agent-human-overridden';
+}
+// A delivered paper (index.papers row): its recorded review_provenance first, else its reading_status; a 1.0 paper has neither.
+function v1ReviewOfPaper(paper) {
+ const review = paper?.review_provenance?.screening_review;
+ if (typeof review === 'string' && Object.hasOwn(V1_REVIEW_NAMES, review)) return review;
+ return V1_REVIEW_BY_STATUS[paper?.reading_status] || null;
+}
+// A live screening-library row: the detail row has decision_history; a page row only current_decision
+// (project_stage1_library.py:164-168, project_stage1_library_http.py:91), so a person's decision there is just 'human'.
+function v1ReviewOfRow(row) {
+ if (Array.isArray(row?.decision_history) && row.decision_history.length) return v1ReviewOfHistory(row.decision_history);
+ const current = row?.current_decision;
+ if (!current || typeof current !== 'object') return null;
+ const actor = v1ReviewActor(current.actor_type);
+ return actor === 'agent' ? 'agent-unreviewed' : actor;
+}
+function v1ReviewTag(key) {
+ if (!key || !Object.hasOwn(V1_REVIEW_NAMES, key)) return '';
+ const agent = key.startsWith('agent-'), unknown = key === 'unrecorded' || key === 'legacy' || key === 'human-after-unrecorded';
+ return `<span class="v1-review${agent ? ' v1-review-agent' : unknown ? ' v1-review-unknown' : ''}" data-v1-review="${key}">${V1_REVIEW_NAMES[key]()}</span>`;
 }
 
 // ---------- Cards that write (authorize, confirm, request, decide) ----------
