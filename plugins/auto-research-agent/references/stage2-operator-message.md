@@ -104,9 +104,30 @@ can change between versions, not a stable interface
 would bind audit records to an unstable format. This contract therefore uses an
 explicit operator file with an external hash.
 
+## Stage3 plan decisions
+
+`python -m stage3_plan record-plan-decision` accepts the same source with
+`--message-origin operator-user-message --expected-message-sha256 <sha256>`
+(`--message` is an alias of `--native-message`; `--message-index` must be 0).
+The file uses the same rules with `kind = Stage3OperatorUserMessage` and
+`report = {plan_manifest_sha256, review_sha256}` equal to the plan package and
+semantic review being decided. The two stage kinds have different binding
+fields, so a file written for one stage cannot satisfy the other.
+
+The record is Stage3PlanDecision1.1.0 with `input_origin`,
+`operator_message_sha256` instead of `native_user_message_sha256`, the retained
+`operator-user-message.json`, and `decision_status =
+decision-recorded-operator-attested`. Its `authority_note` states that no native
+session journal was checked. A trusted host verifier callback is rejected for
+this source, so it can never reach `host-verified` or `plan-confirmed`. Native
+Stage3PlanDecision1.0.0 records are unchanged.
+
 ## Known limitations
 
 - `host-hook` is only an enumerated value. No hook implementation ships with the
   plugin; a file labelled `host-hook` is still operator-supplied bytes.
+- The bundled Stage3 plan-review readback page reads only native
+  Stage3PlanDecision1.0.0 records; it fails closed for operator-attested
+  decisions.
 - The contract grants no execution authority. Transport authorization and actual
   agent operation require their own acceptance evidence.

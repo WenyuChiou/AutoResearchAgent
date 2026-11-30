@@ -2,11 +2,22 @@
 
 import hashlib
 
+from stage2_common import Stage2Error
 from stage2_workflow.interaction import _user_text
+from stage2_workflow.operator_message import (
+    OPERATOR_MESSAGE_FILE,
+    OPERATOR_ORIGIN,
+    STAGE3_KIND,
+    operator_origin,
+    read_operator_message,
+)
 
 from .contracts import Stage3Error, digest
 from .review import plan_status, validate_review
 from .storage import decode_json, inspect_package, private_output, read_bytes, write_new
+
+NATIVE_NOTE = "Only the trusted native-host callback can attest actual human origin, intended decision and displayed version. CLI text records remain pending; no research permission is granted."
+OPERATOR_NOTE = "The operating agent supplied this operator-user-message file. File bytes, the externally supplied sha256 and the plan manifest and review binding are checked; no native session journal was checked. Whether the words came from the user, whether a person wrote them, and the intended decision are not established, and no host verifier can be applied to this source. No research permission is granted."
 
 
 def record_plan_decision(
@@ -27,7 +38,16 @@ def record_plan_decision(
     scientific_mapping=None,
     expected_mapping_manifest_sha256=None,
     verify_mapping_choice=None,
+    message_origin="native-codex",
+    expected_message_sha256=None,
 ):
+    if message_origin not in {"native-codex", OPERATOR_ORIGIN}:
+        raise Stage3Error("unsupported plan decision message origin")
+    if message_origin == OPERATOR_ORIGIN and verify_decision is not None:
+        # Operator-attested words can never reach host-verified.
+        raise Stage3Error(
+            "operator-attested decisions cannot use a trusted host verifier"
+        )
     saved = inspect_package(package_dir, expected_manifest_sha256)
     plan = saved["artifacts"].get("plan.json")
     if plan is None:
@@ -59,6 +79,41 @@ def record_plan_decision(
     if decision == "confirm" and current_status != "ready-for-plan-review":
         raise Stage3Error("unresolved semantic/core blockers prevent plan confirmation")
     raw = read_bytes(native_message)
+    if message_origin == OPERATOR_ORIGIN:
+        if (
+            not isinstance(expected_message_sha256, str)
+            or hashlib.sha256(raw).hexdigest() != expected_message_sha256
+        ):
+            raise Stage3Error("operator-message-receipt-mismatch")
+        if type(message_index) is not int or message_index != 0:
+            raise Stage3Error("operator-message-index")
+        try:
+            message = read_operator_message(
+                raw,
+                kind=STAGE3_KIND,
+                expected={
+                    "report": {
+                        "plan_manifest_sha256": expected_manifest_sha256,
+                        "review_sha256": expected_review_sha256,
+                    }
+                },
+            )
+        except Stage2Error as error:
+            raise Stage3Error(str(error)) from error
+        if not isinstance(user_text, str) or message["user_text"] != user_text:
+            raise Stage3Error("operator-message-user-text-mismatch")
+        return _write_operator_decision(
+            plan,
+            raw,
+            review_bytes,
+            operator_origin(message),
+            current_status,
+            expected_manifest_sha256=expected_manifest_sha256,
+            expected_review_sha256=expected_review_sha256,
+            user_text=user_text,
+            decision=decision,
+            output_dir=output_dir,
+        )
     if (
         not isinstance(user_text, str)
         or not user_text.strip()
@@ -124,13 +179,56 @@ def record_plan_decision(
         "host_verification": verification,
         "identity_authenticated": bool(verified),
         "semantic_authorization_verified": bool(verified),
-        "authority_note": "Only the trusted native-host callback can attest actual human origin, intended decision and displayed version. CLI text records remain pending; no research permission is granted.",
+        "authority_note": NATIVE_NOTE,
         "execution_authorized": False,
     }
     output = private_output(output_dir)
     output.mkdir(parents=True, exist_ok=False)
     write_new(output / "decision.json", record)
     write_new(output / "native-user-message.jsonl", raw, raw=True)
+    write_new(output / "semantic-review.json", review_bytes, raw=True)
+    return record
+
+
+def _write_operator_decision(
+    plan,
+    raw,
+    review_bytes,
+    origin,
+    current_status,
+    *,
+    expected_manifest_sha256,
+    expected_review_sha256,
+    user_text,
+    decision,
+    output_dir,
+):
+    """Record operator-attested words; never host-verified, never permission."""
+    record = {
+        "kind": "Stage3PlanDecision",
+        "schema_version": "1.1.0",
+        "plan_manifest_sha256": expected_manifest_sha256,
+        "plan_sha256": digest(plan),
+        "plan_id": plan["plan_id"],
+        "version": plan["version"],
+        "review_sha256": expected_review_sha256,
+        "operator_message_sha256": hashlib.sha256(raw).hexdigest(),
+        "message_index": 0,
+        "user_text": user_text,
+        "decision": decision,
+        "input_origin": origin,
+        "plan_status": current_status,
+        "decision_status": "decision-recorded-operator-attested",
+        "host_verification": None,
+        "identity_authenticated": False,
+        "semantic_authorization_verified": False,
+        "authority_note": OPERATOR_NOTE,
+        "execution_authorized": False,
+    }
+    output = private_output(output_dir)
+    output.mkdir(parents=True, exist_ok=False)
+    write_new(output / "decision.json", record)
+    write_new(output / OPERATOR_MESSAGE_FILE, raw, raw=True)
     write_new(output / "semantic-review.json", review_bytes, raw=True)
     return record
 
