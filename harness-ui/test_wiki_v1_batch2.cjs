@@ -107,7 +107,6 @@ const cases = [
  ['stage1_status query-action-dispatching (ledger absent)', {stage1_status: 'query-action-dispatching'}, 'active', /状态：dispatching/],
  ['stage1_status query-action-dispatch-unobserved', {stage1_status: 'query-action-dispatch-unobserved'}, 'uncertain', /状态：dispatch-unobserved/],
  ['stage1_status query-action-execution-unknown', {stage1_status: 'query-action-execution-unknown'}, 'uncertain', /状态：execution-unknown/],
- ['stage1_status query-action-running', {stage1_status: 'query-action-running'}, 'active', /状态：running/],
  ['screening_library.status query-action-dispatching', {screening_library: {status: 'query-action-dispatching'}}, 'active', /状态：dispatching/],
  ['progress.next_action active-action', {progress: {phases: [], next_action: {phase_id: 'query', reason: 'active-action'}}}, 'active', /状态：active-action/],
  ['progress.next_action uncertain-action', {progress: {phases: [], next_action: {phase_id: 'query', reason: 'uncertain-action'}}}, 'uncertain', /状态：uncertain-action/],

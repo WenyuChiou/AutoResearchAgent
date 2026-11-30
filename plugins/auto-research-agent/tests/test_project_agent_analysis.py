@@ -142,7 +142,11 @@ class AgentAnalysisTests(unittest.TestCase):
                 register_body,
                 run_authorization=register_token,
             )
-            self.assertEqual(registered["registry_entry"]["payload"], result["reading"])
+            # The registry adds the structured actor to the hash-bound reading.
+            self.assertEqual(
+                registered["registry_entry"]["payload"],
+                dict(result["reading"], registered_by="agent"),
+            )
             self.assertEqual(
                 run.service.register(
                     "alice-token",
