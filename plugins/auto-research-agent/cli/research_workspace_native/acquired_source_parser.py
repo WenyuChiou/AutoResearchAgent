@@ -10,7 +10,7 @@ An exclusive local intent precedes parsing; failed or repeated jobs need owner
 reconciliation, never automatic replay or adoption of an existing output.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import ipaddress
 import math
 import os
@@ -28,6 +28,7 @@ from stage1_deliverable.common import (
 )
 from stage1_ledger.journal import decode
 from stage1_ledger.source_arguments import check_source_arguments
+from stage1_retrieval import verification_clock
 
 from .session_api import _check, _hash
 
@@ -421,8 +422,12 @@ def parse_acquired_source(
 
     def current():
         deadline.check()
+        # Same original instant, plus the bound source job's measured local
+        # verification credit (0 outside that job); see SourceJobDeadline.
+        credit = verification_clock.credit_for(expected_job_binding_sha256)
         _check(
-            datetime.now(timezone.utc) < _time(expected_request["deadline_utc"]),
+            datetime.now(timezone.utc)
+            < _time(expected_request["deadline_utc"]) + timedelta(seconds=credit),
             "acquired-parse-request-expired",
         )
         if check_current is not None:

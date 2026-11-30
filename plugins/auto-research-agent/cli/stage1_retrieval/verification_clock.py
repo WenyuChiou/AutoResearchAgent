@@ -34,6 +34,11 @@ so 600 s is about 3x that; worst wall time is the business budget + 600 s.
 Do not run verification and an external action in parallel under one meter:
 while any verification span is open the business clock is paused for every
 thread sharing the meter (union time).
+
+A source job additionally keeps one measure-only ``JobCredit`` (``job_scope``),
+separate from the request/worker meter above. Every marked pass in a thread
+where the job is bound counts into both. The source job adds the credit to its
+own business deadline (see ``JobCredit``).
 """
 
 from contextlib import contextmanager
@@ -49,6 +54,7 @@ MAX_SECONDS = 600.0
 BUDGET_CODE = "local-verification-budget-exceeded"
 
 _METER = contextvars.ContextVar("local_verification_meter", default=None)
+_JOB = contextvars.ContextVar("local_verification_job", default=None)
 
 
 class LocalVerificationBudgetExceeded(RuntimeError):
@@ -153,28 +159,155 @@ def current():
     return _METER.get()
 
 
+class JobCredit:
+    """One source job's measure-only verification credit (in-process only).
+
+    Credited: only the union wall time of passes marked ``local_verification``
+    (ledger replay, runtime-tree hash, the worker's pinned manifest hash) in a
+    thread where this job is bound, capped by the meter's file/pass allowance
+    and by ``cap_seconds``. Never credited, because they are never marked:
+    network waits, waiting for a worker process, process start/stop, directory
+    creation, database or ``intake._lock`` waits. The meter never raises.
+
+    ``cap_seconds`` = min(MAX_SECONDS, margin from the job's deadline to its
+    grant's expiry), so ``deadline + credit`` never passes the grant's expiry.
+    ``budget_seconds`` is the job's original reservation; ``window`` keeps the
+    sum of worker lifetimes inside it however much credit there is. Nothing
+    here is persisted or loaded: a new process (or a new dispatch) starts at
+    zero, and the saved ``record()`` is audit output, never input.
+    """
+
+    def __init__(self):
+        self.meter = None
+        self.job_binding_sha256 = None
+        self.cap_seconds = 0.0
+        self.budget_seconds = 0.0
+        self._worker_seconds = 0.0
+        self._lock = threading.Lock()
+
+    def bind(self, job_binding_sha256, *, cap_seconds, budget_seconds):
+        if (
+            type(job_binding_sha256) is not str
+            or not job_binding_sha256
+            or type(cap_seconds) not in (int, float)
+            or type(budget_seconds) not in (int, float)
+            or not cap_seconds == cap_seconds  # NaN
+            or not 0 <= budget_seconds < float("inf")
+        ):
+            raise ValueError("job verification credit binding invalid")
+        with self._lock:
+            if self.job_binding_sha256 is not None:
+                raise ValueError("job verification credit already bound")
+            self.cap_seconds = max(0.0, min(MAX_SECONDS, float(cap_seconds)))
+            self.budget_seconds = float(budget_seconds)
+            self.meter = Meter(enforce=False, max_seconds=self.cap_seconds)
+            self.job_binding_sha256 = job_binding_sha256
+
+    def seconds(self, job_binding_sha256=None):
+        """Credited seconds; 0 unless bound (to ``job_binding_sha256`` if given)."""
+        meter = self.meter
+        if meter is None or (
+            job_binding_sha256 is not None
+            and job_binding_sha256 != self.job_binding_sha256
+        ):
+            return 0.0
+        return min(meter.excluded(), self.cap_seconds)
+
+    def worker_left(self):
+        """Seconds of the original reservation not yet used by worker lifetimes."""
+        with self._lock:
+            return max(0.0, self.budget_seconds - self._worker_seconds)
+
+    def add_worker(self, seconds):
+        """Charge one worker's lifetime (launch to exit or reaping)."""
+        if type(seconds) not in (int, float) or not seconds >= 0:
+            raise ValueError("worker seconds required")
+        with self._lock:
+            self._worker_seconds += seconds
+
+    def window(self, business_left):
+        """Seconds a runner call starting now may use, fixed by the caller.
+
+        ``business_left`` is the raw time left before the original deadline.
+        The call gets that plus the credit so far, but never more than the
+        unused worker budget, so credit cannot buy worker or network time:
+        the sum of worker lifetimes stays within ``budget_seconds`` (300 s at
+        most), and credit gained while a worker runs never lengthens it.
+        """
+        if self.meter is None:
+            return business_left
+        return min(business_left + self.seconds(), self.worker_left())
+
+    def record(self):
+        """Audit record for the saved job; never read back as input."""
+        meter = self.meter
+        passes = 0 if meter is None else meter.snapshot()["passes"]
+        return dict(
+            seconds_credited=round(self.seconds(), 3),
+            passes=passes,
+            cap_seconds=round(self.cap_seconds, 3),
+        )
+
+
+@contextmanager
+def job_scope(job):
+    """Bind ``job`` for this context; threads start empty and must rebind it."""
+    if not isinstance(job, JobCredit):
+        raise TypeError("job verification credit required")
+    token = _JOB.set(job)
+    try:
+        yield job
+    finally:
+        _JOB.reset(token)
+
+
+def current_job():
+    return _JOB.get()
+
+
+def credit_for(job_binding_sha256):
+    """Credited seconds of the bound job if it is ``job_binding_sha256``, else 0."""
+    job = _JOB.get()
+    if job is None or type(job_binding_sha256) is not str or not job_binding_sha256:
+        return 0.0
+    return job.seconds(job_binding_sha256)
+
+
 @contextmanager
 def local_verification(files):
     """Mark one pure local read/hash pass over ``files`` pinned files.
 
     Use only around code that reads and compares local bytes or metadata: no
     callbacks, subprocesses, network or durable writes. Without an active meter
-    this is a no-op. A failing pass keeps its own error; a successful pass that
-    pushed the scope past its allowance fails with ``BUDGET_CODE``.
+    or bound job this is a no-op. A failing pass keeps its own error; a
+    successful pass that pushed the scope past its allowance fails with
+    ``BUDGET_CODE``. A bound job's meter only measures and never raises.
     """
     if type(files) is not int or files < 0:
         raise ValueError("verification file count required")
     meter = _METER.get()
-    if meter is None:
+    job = _JOB.get()
+    job_meter = None if job is None else job.meter
+    if job_meter is meter:
+        job_meter = None
+    if meter is None and job_meter is None:
         yield
         return
-    meter._begin(files)
+    if meter is not None:
+        meter._begin(files)
+    if job_meter is not None:
+        job_meter._begin(files)
     try:
         yield
     except BaseException:
-        meter._end()
+        if job_meter is not None:
+            job_meter._end()
+        if meter is not None:
+            meter._end()
         raise
-    if meter._end() and meter.enforce:
+    if job_meter is not None:
+        job_meter._end()
+    if meter is not None and meter._end() and meter.enforce:
         raise LocalVerificationBudgetExceeded(BUDGET_CODE)
 
 

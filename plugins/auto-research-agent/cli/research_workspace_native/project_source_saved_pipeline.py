@@ -6,12 +6,14 @@ Current checks protect local commits, not preemption of synchronous OS calls.
 """
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import time
 
 from stage1_deliverable.common import canonical, private_output, safe_path, sha
 from stage1_ledger.validation import validate_run
+from stage1_retrieval import verification_clock
 
 from .acquired_source_parser import parse_acquired_source
 from .planned_queries import PlannedQueryService
@@ -33,10 +35,17 @@ from .source_guard_wait import guard_waited
 
 
 class SourceJobDeadline:
-    """One dispatch-local monotonic end, capped by the saved job's UTC end."""
+    """One dispatch-local monotonic end, capped by the saved job's UTC end.
+
+    ``end`` and the saved ends never move. ``check`` compares each of them plus
+    the bound job's measured local-verification credit (``verification_clock.
+    JobCredit``: capped at 600 s and at the grant's expiry margin, 0 when no
+    job is bound in this thread), with the same refusal code as before.
+    """
 
     def __init__(self, service, job):
         self.service = service
+        self.job_binding_sha256 = job["job_binding_sha256"]
         self.wall_end = job["binding"]["deadline_at"]
         self.utc_end = datetime.fromisoformat(
             job["transport_request"]["deadline_utc"].replace("Z", "+00:00")
@@ -51,12 +60,16 @@ class SourceJobDeadline:
         self._end = self.end
         self.check()
 
+    def credit(self):
+        return verification_clock.credit_for(self.job_binding_sha256)
+
     def check(self):
+        credit = self.credit()
         _check(
             self.end == self._end
-            and time.monotonic() < self.end
-            and self.service.clock() < self.wall_end
-            and datetime.now(timezone.utc) < self.utc_end,
+            and time.monotonic() < self.end + credit
+            and self.service.clock() < self.wall_end + credit
+            and datetime.now(timezone.utc) < self.utc_end + timedelta(seconds=credit),
             "source-pipeline-original-deadline-expired",
             408,
         )
@@ -502,9 +515,12 @@ class _OwnedPipelineGuard:
                 _check(False, "source-pipeline-unowned-core-append")
             self.expected.append(deepcopy(row))
         if full_validation:
-            _check(
-                validate_run(self.ledger.root)["valid"], "source-pipeline-core-invalid"
-            )
+            # Always the full replay (never a cached report), marked as local
+            # verification: it only reads and hashes the ledger's own files.
+            files = sum(len(names) for _, _, names in os.walk(self.ledger.root))
+            with verification_clock.local_verification(files):
+                valid = validate_run(self.ledger.root)["valid"]
+            _check(valid, "source-pipeline-core-invalid")
 
     def __call__(self, *, worker_gate=False):
         _check(type(worker_gate) is bool, "source-pipeline-invalid-worker-gate")

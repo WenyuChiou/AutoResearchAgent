@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+import functools
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ from stage1_deliverable.common import (
     sha,
 )
 from stage1_ledger.journal import LedgerError as CoreLedgerError
+from stage1_retrieval import verification_clock
 from .acquired_source_parser import _acquisition
 from .bounded_public_source import request_binding
 from .planned_query_contract import tree_sha
@@ -181,6 +183,17 @@ def _scope(document):
             else {}
         ),
     )
+
+
+def _with_job_credit(dispatch):
+    """Run one dispatch under its own fresh, measure-only ``JobCredit``."""
+
+    @functools.wraps(dispatch)
+    def bound(self, credential, ref, key):
+        with verification_clock.job_scope(verification_clock.JobCredit()):
+            return dispatch(self, credential, ref, key)
+
+    return bound
 
 
 @contextmanager
@@ -888,8 +901,12 @@ class ProjectStage1SourceService:
             "source-execute-saved-event-missing",
         )
         _check(job["binding"]["owner"] == row["owner"], "source-job-epoch-differs")
+        # The job's own measured local-verification credit (0 outside its
+        # dispatch; capped so deadline + credit <= the grant's expiry). The
+        # grant expiry below stays on the raw clock.
+        credit = verification_clock.credit_for(job.get("job_binding_sha256"))
         _check(
-            self.clock() < job["binding"]["deadline_at"],
+            self.clock() < job["binding"]["deadline_at"] + credit,
             "source-job-deadline-expired",
             408,
         )
@@ -934,7 +951,9 @@ class ProjectStage1SourceService:
             "source-job-resolver-changed",
         )
         _check(
-            self.clock() < job["binding"]["deadline_at"],
+            self.clock()
+            < job["binding"]["deadline_at"]
+            + verification_clock.credit_for(job.get("job_binding_sha256")),
             "source-job-deadline-expired",
             408,
         )
@@ -959,6 +978,7 @@ class ProjectStage1SourceService:
                 if require_owner:
                     self._check_owner(state)
                 change(row["jobs"][key], state)
+                self._record_credit(row["jobs"][key])
                 self._proof(state, reason, row["jobs"][key])
                 state["revision"] += 1
                 self.intake._save(
@@ -974,8 +994,44 @@ class ProjectStage1SourceService:
                 self.intake.db.rollback()
                 raise
 
+    @staticmethod
+    def _record_credit(job):
+        """Audit copy of this dispatch's verification credit on its own job.
+
+        Written with every job write of the dispatch, so the last write holds
+        the final value. Never read as input: credit lives only in memory.
+        """
+        credit = verification_clock.current_job()
+        if (
+            credit is not None
+            and credit.job_binding_sha256 is not None
+            and credit.job_binding_sha256 == job["job_binding_sha256"]
+        ):
+            job["verification_credit"] = credit.record()
+
+    @staticmethod
+    def _bind_credit(row, key):
+        """Bind this dispatch's fresh credit to the job (cap and worker budget)."""
+        job = row["jobs"][key]
+        grant = row["grants"][job["grant_ref"]]
+        verification_clock.current_job().bind(
+            job["job_binding_sha256"],
+            cap_seconds=min(
+                verification_clock.MAX_SECONDS,
+                grant["expires_at"] - job["binding"]["deadline_at"],
+            ),
+            budget_seconds=job["binding"]["reservation_seconds"],
+        )
+
+    @_with_job_credit
     def dispatch_pending(self, credential, ref, key):
-        """Trusted server call only; POST execute and GET never invoke a runner."""
+        """Trusted server call only; POST execute and GET never invoke a runner.
+
+        Every call runs under a fresh, in-memory ``JobCredit`` (bound here in
+        the calling thread: the dispatcher thread, the CLI's main thread or an
+        HTTP request thread), so the job's local verification is credited
+        whatever thread it runs on, and a restart starts from zero.
+        """
         principal = self.intake._principal(credential)
         identifier(key)
         with self.intake._lock:
@@ -984,6 +1040,7 @@ class ProjectStage1SourceService:
             _check(row is not None and key in row["jobs"], "source-job-unavailable")
             if row["jobs"][key]["status"] != "queued":
                 return self._public_job(row["jobs"][key])
+            self._bind_credit(row, key)
             try:
                 self._job_current(principal, ref, key, verify=True)
             except (SessionApiError, OSError, ValueError, KeyError, TypeError) as error:
