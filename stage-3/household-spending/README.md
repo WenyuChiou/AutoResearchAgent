@@ -18,8 +18,8 @@ python household_spending_case_study.py --export-pages
 ```
 
 The report bundles the Edtrace player, the case-study figures, and the
-recorded prompt from Table S11. The build uses the saved study outputs.
+recorded prompt from Table S3. The build uses the saved study outputs.
 
-[Quarterly data for Figures 4 and 5](data/sq2-sq3-five-run-bands.csv) show medians and ranges across five runs with the same central price and income path and a temperature of 0.7. SQ2 reruns all eight spending categories. SQ3 reruns gasoline decisions and uses the archived non-gasoline spending for both price rules. The feedback difference is calculated within each matched run.
+[Quarterly data for the aging and feedback figures](data/sq2-sq3-five-run-bands.csv) show medians and ranges across five runs with the same central price and income path and a temperature of 0.7. SQ2 reruns all eight spending categories. SQ3 reruns gasoline decisions and uses the archived non-gasoline spending for both price rules. The feedback difference is calculated within each matched run.
 
 [Table 4 results](data/2030-five-paired-runs.csv) give the 2030 medians and range of the added feedback gap.

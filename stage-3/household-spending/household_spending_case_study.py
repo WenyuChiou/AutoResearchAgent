@@ -8,11 +8,11 @@ to rebuild the GitHub Pages entry, --trace-only to record the talk, or
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import asdict
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode, urlsplit
@@ -24,9 +24,10 @@ WHEEL = RUNTIME / "edtrace-0.1.25-py3-none-any.whl"
 sys.path.insert(0, str(WHEEL))
 
 from edtrace import text
+from edtrace.execute_util import pop_renderings
 
 ENTRY = Path(__file__).stem
-STUDY_TITLE = 'Population Aging and U.S. Household Spending in a Large Language Model Simulation'
+STUDY_TITLE = 'A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback'
 PROMPT_PDF = "sources/recorded-spending-prompt.pdf"
 SUPPLEMENT_PDF = "sources/supplementary-material.pdf"
 TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
@@ -114,7 +115,7 @@ def spending_prompt_table() -> str:
 </table>
 </div>
 <p class="prompt-note">Fixed wording is <em>italic</em>. Values that change are <strong><em>bold italic</em></strong>. The housing row illustrates the spending history.</p>
-<p><a href="{escape(PROMPT_PDF)}">Read the full recorded prompt in Table S11</a> · <a href="{escape(SUPPLEMENT_PDF)}">Model settings and supplementary methods</a></p>"""
+<p><a href="{escape(PROMPT_PDF)}">Read the full recorded prompt (Table S3)</a> · <a href="{escape(SUPPLEMENT_PDF)}">Model settings and supplementary methods</a></p>"""
 
 
 def fuel_example(title: str, arithmetic: str, detail: str) -> str:
@@ -200,7 +201,7 @@ def workflow_figure() -> str:
 def main() -> None:
     text("## 01 · Introduction")
 
-    text("### 1.1 Population Aging and Spending\n\nThis case study follows a study plan developed with the **research harness**.")
+    text("### 1.1 Population Aging and Spending\n\nThe research harness helped us turn one question into a study. **How might an older U.S. population change what households spend?**")
     text("- The U.S. population is **getting older**. The share of residents aged 65 or older rose from 12.4% in 2004 to 18.0% in 2024. [U.S. Census Bureau](https://www.census.gov/newsroom/press-releases/2025/older-adults-outnumber-children.html)")
     text("- A change in the age mix can change **what the country buys**. Cravino et al. estimate that aging explained about one fifth of the rise in the U.S. spending share devoted to services from 1982 to 2016. [Cravino et al., 2022](https://doi.org/10.1257/mac.20200371)")
     text("- One approach combines **spending by age** with population projections. The U.S. Council of Economic Advisers used this approach to estimate what households will buy. [CEA, 2013, Box 2-4](https://www.govinfo.gov/content/pkg/ERP-2013/pdf/ERP-2013.pdf)")
@@ -227,7 +228,7 @@ def main() -> None:
     text("- **SQ3.** How much does the aging-related spending gap change when household fuel purchases affect gasoline prices?")
 
     text("### 1.5 Study Goal")
-    text("This study estimates how population aging could change **U.S. household spending** using a large language model. The comparisons start with **observed spending by age and region**.")
+    text("This study uses a **large language model** to estimate how an older U.S. age mix could change household spending. We start by checking the simulation against **observed spending**.")
 
     text("## 02 · Data and Methods")
     text("### 2.1 Data Sources")
@@ -235,7 +236,7 @@ def main() -> None:
     text(with_note('These are the <strong>BLS survey values</strong> we use to check the simulation.', study_figure(OBSERVED, "Observed quarterly spending by region and age group", "Figure 2.", "Typical spending per household in four U.S. regions, based on BLS survey medians for 2023 Q1–2025 Q2. Panel (a) shows ages 45–54. Panel (b) shows ages 65+.")))  # @stepover
 
     text("- The **Consumer Price Index (CPI)** tracks changes in prices. It tells us how much the same purchases would cost in each historical quarter. [BLS Consumer Price Index](https://www.bls.gov/cpi/)")
-    text("- The **Congressional Budget Office (CBO)** provides projections for future prices and income. Every age mix uses the same projections in a given comparison. [CBO outlook](https://www.cbo.gov/publication/61882)")
+    text("- The **Congressional Budget Office (CBO)** outlook provides inflation and wage projections. We use them to build the same **price and income path** for each age mix. [CBO outlook](https://www.cbo.gov/publication/61882)")
     text("- The **U.S. Energy Information Administration (EIA)** projects the price drivers pay at the pump. Its records of prices and gasoline in storage help us estimate how changes in storage affect prices. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [Storage records](https://www.eia.gov/petroleum/supply/weekly/archive/)")
 
     text("### 2.2 Study Setup")
@@ -264,61 +265,91 @@ def main() -> None:
 
     text("## 03 · Results")
     text("### SQ1 · Historical Spending")
-    text("- We compare **quarterly spending medians** from the LLM and both forecasts with BLS for **2023 Q1–2025 Q2**. We score **level error** and **correct rises or falls**.")
-    text(with_note('The LLM fits spending levels best for <strong>South 65+</strong> (6.42% error). It shows smaller quarterly swings in all eight groups.', study_figure(SQ1_COMPARISON, "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age", "Figure 3.", "Quarterly median spending per consumer unit by region and age, 2023 Q1–2025 Q2. The LLM uses adjustments informed by BLS. Shading shows the middle half of simulated spending.")))  # @stepover
-    text(with_note('The LLM gets <strong>51 of 80 directions right</strong> and has a <strong>14.61% level error</strong>. Seasonal ridge has the lowest level error at 12.36%.', table("Table 3. Level error is absolute error as a share of BLS spending, averaged across groups. Correct rises or falls counts matching quarterly directions out of 80.", SQ1_SCORES)))  # @stepover
-    text("- The LLM **partly reproduces historical spending patterns**. Its level error falls between the two benchmarks, and it gets **51 of 80 quarterly directions** right. It **understates the size of quarterly swings**.")
+    text("- We compare **quarterly spending medians** with BLS for **2023 Q1–2025 Q2**. We chose the LLM replay rules after seeing the scored period. The two forecasts use data available at each forecast date.")
+    text(with_note('The LLM fits spending levels best for <strong>South 65+</strong> (6.42% error). It shows smaller quarterly swings in all eight groups.', study_figure(SQ1_COMPARISON, "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age", "Figure 3.", "Quarterly median spending per consumer unit by region and age, 2023 Q1–2025 Q2. The LLM shows a replay informed by the scored BLS period. Shading shows the middle half of simulated spending.")))  # @stepover
+    text(with_note('The LLM gets <strong>51 of 80 directions right</strong> and has a <strong>14.61% level error</strong>. Seasonal ridge has the lowest level error at 12.36%.', table("Table 3. For each group, level error divides the sum of absolute errors by total BLS spending over the scored quarters. We average those ratios. Correct rises or falls counts matching quarterly directions out of 80.", SQ1_SCORES)))  # @stepover
+    text("- The replay captures **typical spending in some groups**. It **understates quarterly swings** in all eight groups. These scores describe fit to the historical period.")
     text("The historical comparison looks at typical spending. To estimate **total spending** in the next section, we multiply each group’s average by the number of households it represents.")
 
     text("### SQ2 · Spending under Population Aging")
-    text(with_note('The bottom panel shows the <strong>U.S. total</strong>. <strong>Below zero</strong> means less spending than in the <strong>same quarter</strong> with 2025 age shares held fixed.', study_figure(AGING, "Quarterly spending gaps in four regions and the United States with preset gasoline prices", "Figure 4.", "Quarterly gaps from the fixed 2025 age mix. Age shares change once a year. Lines and shading show the median and range across five runs at temperature 0.7 on the same price and income path.")))  # @stepover
-    text("- In the **+15-point case**, the 65+ share rises **3 points per year**. 2030 spending is **5.13% lower** than that year’s fixed-age case.")
-    text("- Total spending **still rises through 2030**. A larger increase in the 65+ share **slows that growth**.")
+    text(with_note('The bottom panel shows the <strong>U.S. total</strong>. <strong>Below zero</strong> means less spending than in the <strong>same quarter</strong> with 2025 age shares held fixed.', study_figure(AGING, "Quarterly spending gaps in four regions and the United States with preset gasoline prices", "Figure 4.", "Quarterly spending gaps with preset gasoline prices. Age shares change once a year. Lines and shading show the median and full range across five runs at temperature 0.7 on one price and income path.")))  # @stepover
+    text("- We raise the **65+ share by 5, 10, or 15 percentage points** by 2030. With **preset gasoline prices**, the +15-point case spends **5.13% less** than the 2030 fixed-age case.")
+    text("- From 2026 to 2030, annual spending grows **10.01% with fixed age shares** and **5.45% in the +15-point case**. A larger aging shift slows growth on this path.")
 
     text("### SQ3 · Spending with Gasoline Feedback")
-    text(with_note(f'This chart shows what gasoline feedback adds to the spending gap. <strong>Below zero</strong> means feedback makes the aging-related drop larger. <a href="{FEEDBACK_REGIONAL}" target="_blank" rel="noopener">Regional gaps with feedback</a> · <a href="{QUARTERLY_DATA}">Quarterly data (CSV)</a>.', study_figure(FEEDBACK, "Quarterly change in the U.S. spending gap due to gasoline feedback, with ranges across five paired runs", "Figure 5.", "Added U.S. spending gap from gasoline feedback, using the fixed 2025 age mix with preset prices as the common base. Lines and shading show the median and range across five paired runs. In the +15-point case, 2030 stocks exceed the historical seasonal range in all five runs.")))  # @stepover
-    text("- In the **+15-point case**, gasoline feedback adds **0.40 percentage points** to the 2030 spending drop relative to the fixed-age case.")
-    text("- Gasoline feedback **widens the relative spending drop in all five runs**. The shift in age shares accounts for most of the gap.")
+    text(with_note(f'We compare the <strong>aging-versus-fixed gap</strong> under each price rule. Spending outside gasoline is shared between them. <strong>Below zero</strong> means feedback widens that gap. <a href="{FEEDBACK_REGIONAL}" target="_blank" rel="noopener">Manuscript Figure 5</a> · <a href="{QUARTERLY_DATA}">Quarterly data (CSV)</a>.', study_figure(FEEDBACK, "Quarterly change in the U.S. spending gap due to gasoline feedback, with ranges across five paired runs", "Gasoline feedback effect.", "U.S. gap with feedback minus the gap at preset prices. Both use fixed-age spending at preset prices as the denominator. Lines and shading show the median and full range across five paired runs on one economic path.")))  # @stepover
+    text("- In the **+15-point case**, feedback widens the 2030 gap by **0.40 percentage points** on the chart’s common scale. Inventories in this case exceed the historical range.")
+    text("- Feedback **widens the 2030 spending gap in all five runs** for each aging scenario. The change in age shares accounts for most of the gap.")
 
     text("## 04 · Discussion")
     text("### What Gasoline Feedback Adds")
     text("- Each row compares an aging case with the **fixed 2025 age mix**. The last column shows what gasoline feedback adds.")
     text(with_note(f'Most of the spending gap is already present with preset prices. Gasoline makes up <strong>about 3.6%</strong> of spending under fixed age shares. <a href="{PAIRED_DATA}">Table data (CSV)</a>.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
-    text("- When prices adjust, the two age mixes buy more similar amounts of gasoline. That **partly offsets** the effect of lower pump prices.")
+    text("- For the **+10-point case**, lower pump prices widen the spending gap. The two age mixes buy more similar amounts of gasoline, which **partly offsets** the price effect.")
 
     text("## 05 · Conclusion")
-    text("- The LLM **reproduces part of the historical spending pattern**. It comes close to typical spending for some groups, with smaller quarterly swings than in the survey.")
-    text("- With **preset gasoline prices**, larger shifts toward older households leave spending **further below the fixed 2025 age mix**.")
-    text("- **Gasoline price feedback** slightly widens the spending gap between the aging and fixed-age scenarios. The **change in age shares** accounts for most of the gap.")
+    text("- The historical replay **fits typical spending in some groups**. It understates quarterly swings across regions and ages.")
+    text("- On the same price and income path, aging **slows spending growth**. Annual spending still rises in every scenario.")
+    text("- **Gasoline price feedback** slightly widens the aging-related spending gap in the five matched runs. The **change in age shares** accounts for most of the gap.")
+
+
 def record() -> bytes:
-    """Run the published Edtrace recorder with the report's module as its input."""
+    """Record each displayed line of this text-only report for the Edtrace player."""
+    source_path = Path(__file__)
+    source = source_path.read_text(encoding="utf-8")
+    lines = source.splitlines()
+    first_line = main.__code__.co_firstlineno
+
+    def frame(line: int, renderings: list) -> dict:
+        return {
+            "stack": [{
+                "path": source_path.name,
+                "line_number": line,
+                "function_name": "main",
+                "code": lines[line - 1].strip(),
+            }],
+            "env": {},
+            "renderings": [asdict(rendering) for rendering in renderings],
+        }
+
+    frames = [frame(first_line, [])]
+    line = first_line
+
+    def trace_main(current_frame, event, _arg):
+        nonlocal line
+        if current_frame.f_code is not main.__code__:
+            return None
+        if event in ("line", "return"):
+            renderings = pop_renderings()
+            if renderings:
+                frames.append(frame(line, renderings))
+            line = current_frame.f_lineno
+        return trace_main
+
+    # Keep the renderer while avoiding the generic recorder's tensor imports.
+    pop_renderings()
+    prior_trace = sys.gettrace()
+    sys.settrace(trace_main)
+    try:
+        main()
+    finally:
+        sys.settrace(prior_trace)
+        pop_renderings()
+
+    last_line = frames[-1]["stack"][0]["line_number"]
+    hidden = [n for n in range(1, len(lines) + 1) if not first_line <= n <= last_line]
+    recorded = {
+        "files": {source_path.name: source},
+        "hidden_line_numbers": {source_path.name: hidden},
+        "steps": frames,
+    }
+    data = (json.dumps(recorded, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=TRACE_PATH.parent) as folder:
-        launcher = (
-            "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
-            "runpy.run_module('edtrace.execute', run_name='__main__')"
-        )
-        subprocess.run(
-            [sys.executable, "-X", "utf8", "-B", "-c", launcher, str(WHEEL), "-m", ENTRY, "-o", folder],
-            cwd=HERE,
-            check=True,
-        )
         generated = Path(folder) / TRACE_PATH.name
-        data = generated.read_bytes()
-        recorded = json.loads(data)
-        source_name = ENTRY + ".py"
-        source = recorded["files"][source_name]
-        executed = [step["stack"][-1]["line_number"] for step in recorded["steps"]]
-        hidden = set(recorded["hidden_line_numbers"][source_name])
-        hidden.update(
-            line for line in range(1, len(source.splitlines()) + 1)
-            if line < min(executed) or line > max(executed)
-        )
-        recorded["hidden_line_numbers"][source_name] = sorted(hidden)
-        data = (json.dumps(recorded, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         generated.write_bytes(data)
         generated.replace(TRACE_PATH)
-    print(f"Recorded {TRACE_PATH}", flush=True)
+    print(f"Recorded {len(frames)} steps to {TRACE_PATH}", flush=True)
     return data
 
 
