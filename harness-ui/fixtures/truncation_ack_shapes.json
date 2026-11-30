@@ -1,0 +1,348 @@
+{
+ "about": "Response and request shapes of the query-result-limit acknowledgment (a query read only in part, the researcher confirms it with a recorded reason), as the backend builds them, for the V1 page tests. Every shape names where it comes from: a backend file:line under plugins/auto-research-agent/cli/. test_truncation_ack_shapes.py builds a real synthetic ledger (plugins/auto-research-agent/tests/test_coverage_truncation.py helpers: no network, no model call) and checks the key sets, status values, reason codes and the file:line notes below against the backend, so a renamed key or a moved line fails there first. Nothing here is a field the backend does not produce.",
+ "conventions": {
+  "field_data": "No value from a real run is kept (no local path, project id, action key, request hash, time or person): every such value is a placeholder of the same length and character class (offer_ref = 'coverage-' + 32 hex, hashes = 64 hex of zeros ending in a digit, event ids e + 6 digits as the ledger writes them). The query text, reason and person are synthetic strings of the backend test ledger, not research text.",
+  "placeholders": "offer_ref, offer_sha256, reviewed_state_sha256, ledger_state_sha256, created_at, acknowledged_by and the free text (query, note, rationale) are placeholders of the right type. The harness project is revision 1, input_version 1, brief_sha256 'b' * 64."
+ },
+ "receipt_offer": {
+  "about": "One entry of stage1.coverage_actions.offers (operation 'receipt'), one per query of the active round. document.truncation is only present when the ledger binding uses truncation_rule 'provider-total-acknowledged-v1'; a legacy-rule ledger has no such key and no acknowledgment route.",
+  "sources": [
+   "project_stage1_coverage.py:125-131 receipt_offer = dict(query_event_id, query, result_count, outcome, current_receipt)",
+   "project_stage1_coverage.py:132-142 receipt_offer['truncation'] = dict(rule, limit, status, provider_facts, known_truncated_backends, unknown_total_result_count, rationale_min_chars)",
+   "stage1_coverage/rounds.py:193-215 provider_facts (backend, retrieved_count, provider_total); rounds.py:217-232 truncated_backends (backend, provider_total, retrieved_count); rounds.py:234-270 truncation() -> not-truncated | truncated | acknowledged",
+   "stage1_retrieval/totals.py:17-22 unknown(reason) / reported(count, source); reasons at totals.py:28,30,48,57,60; stage1_ledger/validation.py:204-206 a finish without a recorded total reads as unknown/not-recorded (rounds.py:197-199)",
+   "stage1_coverage/rounds.py:17 MIN_RATIONALE_CHARS = 20"
+  ],
+  "status_values": ["not-truncated", "truncated", "acknowledged"],
+  "unknown_total_reasons": ["operation-has-no-total-contract", "backend-total-not-read", "provider-request-not-plain-search", "provider-total-inconsistent", "provider-total-not-readable", "not-recorded"],
+  "cases_about": {"multi_backend": "two backends (limit 2): openalex reports a total and was cut off, semantic-scholar gives no total (1 row read, below the cap): can be confirmed; real two-backend ledger, only openalex totals are read (stage1_retrieval/totals.py:28,30)", "known_and_capped": "the same with limit 1: the source with no total filled the cap, so it cannot be confirmed (stage1_coverage/rounds.py:249-252)", "unknown_below_cap": "one backend with no total, below the cap, no receipt: nothing proves a truncation, nothing to confirm; a receipt with truncated false resolves it (rounds.py:268-270)"},
+  "cases": {
+   "truncated": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000001",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+    "document": {
+     "query_event_id": "e000014",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": {
+      "created_at": "2026-09-20T00:00:00Z",
+      "event_id": "e000016",
+      "kind": "CoverageReceipt",
+      "note": "synthetic note",
+      "query_event_id": "e000014",
+      "replaces_event_id": null,
+      "schema_version": "1.0.0",
+      "truncated": true
+     },
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "truncated",
+      "provider_facts": [
+       {"backend": "openalex", "retrieved_count": 1, "provider_total": {"count": 7, "source": "openalex:meta.count", "status": "reported"}}
+      ],
+      "known_truncated_backends": [
+       {"backend": "openalex", "provider_total": 7, "retrieved_count": 1}
+      ],
+      "unknown_total_result_count": 0,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "acknowledged": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000002",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+    "document": {
+     "query_event_id": "e000014",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": {
+      "created_at": "2026-09-20T00:00:00Z",
+      "event_id": "e000041",
+      "kind": "CoverageReceipt",
+      "note": "synthetic note",
+      "query_event_id": "e000014",
+      "replaces_event_id": "e000016",
+      "schema_version": "1.0.0",
+      "truncated": true,
+      "truncation_acknowledgment": {
+       "acknowledged_by": "synthetic-reviewer",
+       "rationale": "synthetic reason with several different words",
+       "reviewed_state_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+       "truncated_backends": [
+        {"backend": "openalex", "provider_total": 7, "retrieved_count": 1}
+       ]
+      }
+     },
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "acknowledged",
+      "provider_facts": [
+       {"backend": "openalex", "retrieved_count": 1, "provider_total": {"count": 7, "source": "openalex:meta.count", "status": "reported"}}
+      ],
+      "known_truncated_backends": [
+       {"backend": "openalex", "provider_total": 7, "retrieved_count": 1}
+      ],
+      "unknown_total_result_count": 0,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "not_truncated": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000004",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+    "document": {
+     "query_event_id": "e000027",
+     "query": "synthetic second query",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "not-truncated",
+      "provider_facts": [
+       {"backend": "openalex", "retrieved_count": 1, "provider_total": {"count": 1, "source": "openalex:meta.count", "status": "reported"}}
+      ],
+      "known_truncated_backends": [],
+      "unknown_total_result_count": 0,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "unknown_total": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000005",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+    "document": {
+     "query_event_id": "e000013",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "truncated",
+      "provider_facts": [
+       {"backend": "openalex", "retrieved_count": 1, "provider_total": {"reason": "provider-total-not-readable", "status": "unknown"}}
+      ],
+      "known_truncated_backends": [],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "multi_backend": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000007",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+    "document": {
+     "query_event_id": "e000022",
+     "query": "synthetic query text",
+     "result_count": 2,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 2,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "openalex",
+        "retrieved_count": 1,
+        "provider_total": {
+         "count": 7,
+         "source": "openalex:meta.count",
+         "status": "reported"
+        }
+       },
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
+      ],
+      "known_truncated_backends": [
+       {
+        "backend": "openalex",
+        "provider_total": 7,
+        "retrieved_count": 1
+       }
+      ],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "known_and_capped": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000008",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+    "document": {
+     "query_event_id": "e000022",
+     "query": "synthetic query text",
+     "result_count": 2,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "openalex",
+        "retrieved_count": 1,
+        "provider_total": {
+         "count": 7,
+         "source": "openalex:meta.count",
+         "status": "reported"
+        }
+       },
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
+      ],
+      "known_truncated_backends": [
+       {
+        "backend": "openalex",
+        "provider_total": 7,
+        "retrieved_count": 1
+       }
+      ],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "unknown_below_cap": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000009",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000009",
+    "document": {
+     "query_event_id": "e000013",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": null,
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 2,
+      "status": "truncated",
+      "provider_facts": [
+       {
+        "backend": "semantic-scholar",
+        "retrieved_count": 1,
+        "provider_total": {
+         "reason": "backend-total-not-read",
+         "status": "unknown"
+        }
+       }
+      ],
+      "known_truncated_backends": [],
+      "unknown_total_result_count": 1,
+      "rationale_min_chars": 20
+     }
+    }
+   }
+  }
+ },
+ "request": {
+  "about": "POST /api/projects/{ref}/stage1/coverage with operation 'receipt' and the acknowledgment. The Host page sends the same fields (web/projects-coverage.js:196-197 builds review, :232 the submit; web/projects.js:368 adds revision, input_version, brief_sha256, ledger_state_sha256, confirmed and key). The person and the reviewed state are never in the request: the session and the ledger supply them (project_stage1_coverage.py:316-324).",
+  "sources": [
+   "project_stage1_coverage.py:285-324 prepare(): review keys {truncated, note, truncation_acknowledgment}; truncation_acknowledgment keys exactly {truncated_backends, rationale}",
+   "project_stage1.py:27 BODY_FIELDS = key, revision, input_version, brief_sha256, confirmed; project_stage1.py:359 + ledger_state_sha256; project_stage1_coverage.py:14 FIELDS = operation, offer_ref, offer_sha256, review",
+   "project_stage1_coverage.py:19-30 meaningful_reason; project_stage1_coverage.py:313-314 the reason check; stage1_coverage/rounds.py:299-306 the Core reason check (at least MIN_RATIONALE_CHARS characters, at most 1024 UTF-8 bytes)"
+  ],
+  "body": {
+   "revision": 1,
+   "input_version": 1,
+   "brief_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "ledger_state_sha256": "0000000000000000000000000000000000000000000000000000000000000006",
+   "confirmed": true,
+   "operation": "receipt",
+   "offer_ref": "coverage-00000000000000000000000000000001",
+   "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+   "review": {
+    "truncated": true,
+    "note": "synthetic note",
+    "truncation_acknowledgment": {
+     "truncated_backends": [
+      {"backend": "openalex", "provider_total": 7, "retrieved_count": 1}
+     ],
+     "rationale": "synthetic reason with several different words"
+    }
+   }
+  }
+ },
+ "answer": {
+  "about": "The result the producer returns; the intake receipt (status, replayed, ...) wraps it like every other write. Nothing in it says the round or Stage 1 is complete.",
+  "sources": ["project_stage1_coverage.py:411-418 producer return dict(operation, event_id, ledger_state_sha256, scientific_acceptance, stage1_complete, grants_external_permission)"],
+  "result": {
+   "operation": "receipt",
+   "event_id": "e000041",
+   "ledger_state_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+   "scientific_acceptance": false,
+   "stage1_complete": false,
+   "grants_external_permission": false
+  }
+ },
+ "errors": {
+  "about": "Reason codes. host = SessionApiError codes (HTTP 400/409) raised by the Host before anything is written; core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal.",
+  "host": {
+   "stage1-coverage-review-fields": {"at": "project_stage1_coverage.py:35", "status": 400},
+   "stage1-coverage-truncated-invalid": {"at": "project_stage1_coverage.py:294", "status": 400},
+   "stage1-coverage-acknowledgment-invalid": {"at": "project_stage1_coverage.py:309", "status": 400},
+   "stage1-coverage-acknowledgment-reason-invalid": {"at": "project_stage1_coverage.py:314", "status": 400},
+   "stage1-coverage-offer-stale": {"at": "project_stage1_coverage.py:215", "status": 409}
+  },
+  "core": {
+   "acknowledgment-needs-total-rule": "stage1_coverage/rounds.py:276",
+   "acknowledgment-invalid": "stage1_coverage/rounds.py:285",
+   "acknowledgment-requires-truncated": "stage1_coverage/rounds.py:287",
+   "stale-acknowledgment": "stage1_coverage/rounds.py:292",
+   "acknowledgment-needs-known-truncation": "stage1_coverage/rounds.py:297",
+   "acknowledgment-facts-mismatch": "stage1_coverage/rounds.py:299",
+   "acknowledgment-rationale-invalid": "stage1_coverage/rounds.py:306"
+  }
+ },
+ "record_row": {
+  "about": "The coverage-stop row of the Harness record, stage 1, after a round that passed through an accepted truncation. rounds_with_accepted_truncation and accepted_truncations are the two fields the backend added (project_harness_record.py:162-185 _accepted_limits, spread into the row at :272); recent_complete becomes a text when the recent sweep rests on an accepted truncation (project_harness_record.py:153-159). accepted_truncations holds one Chinese sentence per accepted truncation, already assembled by the backend, with the person's reason inside.",
+  "sources": [
+   "project_harness_record.py:266-283 the coverage-stop row (rounds, recent_complete, _accepted_limits, consecutive_zero_yield_rounds, budget_exhausted, blockers, next_allowed_action)"
+  ],
+  "row": {
+   "key": "coverage-stop",
+   "label": "覆盖和停止",
+   "value": {
+    "rounds": 1,
+    "recent_complete": "否：靠研究者确认的截断通过，不完整",
+    "rounds_with_accepted_truncation": 1,
+    "accepted_truncations": [
+     "第 1 轮检索「synthetic query text」：openalex 共 7 条，只读了前 1 条；理由：synthetic reason with several different words；确认者：synthetic-reviewer"
+    ],
+    "consecutive_zero_yield_rounds": 0,
+    "budget_exhausted": false,
+    "blockers": 5,
+    "next_allowed_action": null
+   },
+   "detail": null,
+   "missing": null,
+   "source": {"view": "stage1", "path": "ledger.coverage", "state_sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+  }
+ }
+}
