@@ -111,3 +111,5 @@ p.ws-run { background:none; padding:0; }
 .ws-owner { margin-top:12px; border:1px solid #c4d1cd; border-radius:6px; padding:8px 12px; }
 .ws-expiry { margin:8px 0; font-size:14px; }
 .ws-expiry-low { background:#f8efdf; border-left:4px solid #8a5a12; padding:6px 10px; font-weight:600; }
+/* Under a table header: what the column does and does not show (the screening column shows only the latest decision). */
+.ws-col-note { display:block; font-weight:400; font-size:12px; color:#5b6670; }

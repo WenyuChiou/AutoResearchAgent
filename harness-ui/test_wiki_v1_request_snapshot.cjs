@@ -48,7 +48,9 @@ const MOVED_READS = {'renderer/src/real-runtime.js|liveRequest': {
  'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`)': 'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`)'}};
 const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')", 'projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${value.next_offset}/${value.projection_sha256}`)']};
 // Callees that did not exist on 990116b6, with the calls each file may make to them (the wrapper that counts POSTs in real-runtime.js).
-const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,body,...rest', 'path,body,...rest']};
+// realBatchRead: the batch-reading status read from a hold record (GET progression with headers only, no body; review-601 P1-1).
+const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,body,...rest', 'path,body,...rest'],
+ 'renderer/src/real-runtime.js|fetch': ["projectPath(ref,'progression'),{headers:{Authorization:'Bearer '+credential},cache:'no-store',credentials:'same-origin'}"]};
 
 // The differences between a baseline call list and the current one, as readable strings.
 // Writes (calls with a body: two or more arguments) are compared call by call, in order, as before. Reads (one argument)
