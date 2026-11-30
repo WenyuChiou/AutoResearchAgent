@@ -544,24 +544,32 @@ class SessionHttpTests(unittest.TestCase):
             connection.close()
 
     def test_local_verification_does_not_count_against_request_deadline(self):
-        # A read whose marked local verification (1.5 s) outlasts the whole
-        # 0.8 s request deadline still answers; each request has its own meter.
+        # A read whose marked local verification lasts past the request's own
+        # deadline still answers; each request has its own meter. The marked
+        # pass is held until 0.7 s after this request's saved deadline (read
+        # from the server, like the re-arm test) instead of a fixed sleep, and
+        # the deadline is 2 s so that the unmarked part before the pass
+        # (parsing, authentication) cannot use it up on a loaded machine:
+        # with 0.8 s the socket was sometimes closed before the pass began.
         meters = []
 
         def view(credential, ref):
             meters.append(verification_clock.current())
+            # The previous request's entry may not be released yet; this
+            # request's deadline is the latest one.
+            until = max(row[0] for row in server._deadlines.values())
             with verification_clock.local_verification(10):
-                time.sleep(1.5)
+                time.sleep(max(0.0, until + 0.7 - time.monotonic()))
             return {"status": "read", "ref": ref}
 
         self.api.view = Mock(side_effect=view)
-        server = self.bounded_server(timeout=0.8)
+        server = self.bounded_server(timeout=2.0)
         for _ in range(2):
             status, body, seconds = self.read_bounded(server)
             self.assertEqual(
                 (status, body), (200, {"status": "read", "ref": "project-a"})
             )
-            self.assertGreater(seconds, 1.4)  # well past the 0.8 s deadline
+            self.assertGreater(seconds, 2.0)  # answered after its 2 s deadline
         self.assertIsInstance(meters[0], verification_clock.Meter)
         self.assertIsNot(meters[0], meters[1])
 
