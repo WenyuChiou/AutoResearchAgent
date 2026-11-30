@@ -515,7 +515,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(_account(base))
         self.assertTrue(_account(dict(base, workspaceName="")))
         self.assertTrue(_account(dict(base, workspaceName="synthetic-workspace")))
-        for bad in (None, 3, ["x"], {"a": 1}, True):
+        self.assertTrue(_account(dict(base, workspaceName=None)))
+        for bad in (3, ["x"], {"a": 1}, True):
             self.assertFalse(_account(dict(base, workspaceName=bad)))
         self.assertFalse(_account(dict(base, unexpectedKey="x")))
         self.assertFalse(_account(dict(type="chatgpt", email=None, workspaceName="w")))

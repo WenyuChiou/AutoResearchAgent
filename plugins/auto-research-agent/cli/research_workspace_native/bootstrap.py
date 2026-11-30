@@ -49,8 +49,9 @@ def _account(value):
         and {"type", "email", "planType"} <= set(value)
         and set(value) - {"type", "email", "planType"} <= _CHATGPT_OPTIONAL_KEYS
         # Codex 0.172.0 adds workspaceName; 0.153.0 omits it. A present value
-        # is recorded verbatim in the retained frame and must be a string.
-        and ("workspaceName" not in value or isinstance(value["workspaceName"], str))
+        # is recorded verbatim in the retained frame and, like email, must be
+        # null or a string.
+        and isinstance(value.get("workspaceName"), (str, type(None)))
         and (value["email"] is None or isinstance(value["email"], str))
         and value["planType"]
         in {
