@@ -1,5 +1,5 @@
 {
- "about": "Response and request shapes of the query-result-limit acknowledgment (a query read only in part, the researcher confirms it with a recorded reason), as the backend builds them, for the V1 page tests. Every shape names where it comes from: a backend file:line under plugins/auto-research-agent/cli/. test_truncation_ack_shapes.py builds a real synthetic ledger (plugins/auto-research-agent/tests/test_coverage_truncation.py helpers: no network, no model call) and checks the key sets, status values, reason codes and the file:line notes below against the backend, so a renamed key or a moved line fails there first. Nothing here is a field the backend does not produce.",
+ "about": "Response and request shapes of the query-result-limit acknowledgment (a query read only in part, the researcher confirms it with a recorded reason), as the backend builds them, for the V1 page tests. Every shape names where it comes from: a backend file:line under plugins/auto-research-agent/cli/. test_truncation_ack_shapes.py builds a real synthetic ledger (plugins/auto-research-agent/tests/test_coverage_truncation.py helpers: no network, no model call) and checks the key sets, status values, reason codes and the facts the file:line notes below point at against the backend, finding the code by name (the line numbers are reading aids and are not checked), so a renamed key or a changed fact fails there first and a moved line does not. Nothing here is a field the backend does not produce.",
  "conventions": {
   "field_data": "No value from a real run is kept (no local path, project id, action key, request hash, time or person): every such value is a placeholder of the same length and character class (offer_ref = 'coverage-' + 32 hex, hashes = 64 hex of zeros ending in a digit, event ids e + 6 digits as the ledger writes them). The query text, reason and person are synthetic strings of the backend test ledger, not research text.",
   "placeholders": "offer_ref, offer_sha256, reviewed_state_sha256, ledger_state_sha256, created_at, acknowledged_by and the free text (query, note, rationale) are placeholders of the right type. The harness project is revision 1, input_version 1, brief_sha256 'b' * 64."
@@ -302,7 +302,7 @@
   }
  },
  "errors": {
-  "about": "Reason codes. host = SessionApiError codes (HTTP 400/409) raised by the Host before anything is written; core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal.",
+  "about": "Reason codes. host = SessionApiError codes (HTTP 400/409) raised by the Host before anything is written; core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal when this fixture was written (the file is checked, the line is a reading aid).",
   "host": {
    "stage1-coverage-review-fields": {"at": "project_stage1_coverage.py:35", "status": 400},
    "stage1-coverage-truncated-invalid": {"at": "project_stage1_coverage.py:294", "status": 400},
