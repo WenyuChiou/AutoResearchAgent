@@ -42,20 +42,42 @@ def schema_validator(name):
     )
 
 
+MAX_SCHEMA_ERRORS = 20
+MAX_ECHOED_VALUE = 64
+MAX_SCHEMA_TEXT = 480  # callers may cut the text at 512; stay below it
+
+
+def _short_message(error, limit=MAX_ECHOED_VALUE):
+    message = error.message
+    shown = repr(error.instance)
+    if len(shown) > limit and shown in message:
+        message = message.replace(shown, shown[: limit - 4] + "...'")
+    return message[:160]
+
+
 def check(value, name):
-    errors = sorted(
-        schema_validator(name).iter_errors(value),
-        key=lambda error: [str(part) for part in error.absolute_path],
-    )
+    errors = list(schema_validator(name).iter_errors(value))
+    if not errors:
+        return
+    prefix = f"coverage-schema:{name}: "
     if len(errors) == 1:
-        raise LedgerError(f"coverage-schema:{name}: {errors[0].message}")
-    if errors:
-        # Report every violation at once so the operator fixes them in one pass.
-        detail = "; ".join(
-            f"{error.message} [{'/'.join(str(p) for p in error.absolute_path) or '/'}]"
-            for error in errors
-        )
-        raise LedgerError(f"coverage-schema:{name}: {detail}")
+        raise LedgerError(prefix + _short_message(errors[0]))
+    # Report several violations at once, first one as before, the rest after it.
+    parts = []
+    used = len(prefix)
+    for error in errors[:MAX_SCHEMA_ERRORS]:
+        path = "/".join(str(part) for part in error.absolute_path) or "/"
+        part = f"{_short_message(error, 40 if parts else MAX_ECHOED_VALUE)} [{path}]"
+        left = len(errors) - len(parts) - 1
+        room = len("; +%d more" % len(errors))
+        if parts and used + 2 + len(part) + (room if left else 0) > MAX_SCHEMA_TEXT:
+            break
+        parts.append(part)
+        used += len(part) + 2
+    text = prefix + "; ".join(parts)
+    if len(parts) < len(errors):
+        text += f"; +{len(errors) - len(parts)} more"
+    raise LedgerError(text)
 
 
 def unique(items, label):

@@ -432,15 +432,13 @@ class ProjectModelTests(unittest.TestCase):
         for field in ("plan_id", "concept_id", "cluster_id", "family_id"):
             self.assertIn(field, text)
         self.assertIn(
-            "must start with a lowercase letter and contain only lowercase "
-            "letters, digits and hyphens; no underscores",
+            "lowercase letters, digits, hyphens only, starting with a letter; "
+            "no underscore. Good: plan-1. Bad: plan_1.",
             text,
         )
-        self.assertIn("Good: coverage-plan-1. Bad: coverage_plan_1.", text)
-        self.assertNotIn(
-            "Good: coverage-plan-1",
-            _prompt("suggest-topic", {"brief": {}}, "2026-01-01"),
-        )
+        self.assertIn("concept_ids items", text)
+        other = _prompt("suggest-topic", {"brief": {}}, "2026-01-01")
+        self.assertNotIn("Good: plan-1", other)
 
     def test_draft_topic_prose_preserves_brief_and_durable_intent_then_history_only(
         self,
