@@ -61,6 +61,10 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+# Monotonic clock of the step timer (a seam for tests).
+_clock = time.monotonic
+
+
 def _short(value, limit=256):
     return value[:limit] if type(value) is str else None
 
@@ -173,19 +177,25 @@ class BackgroundAttempts:
         self._stop = threading.Event()
         self.closed = False
         # Researcher stop requests, in memory only, one per running attempt:
-        # {ref: {run_id, attempt, principal, version, requested_at, requested_by,
+        # {ref: {run_id, attempt, principal, requested_at, requested_by,
         # repeats, step_started}}. Guarded by its own lock, held only for dict
-        # reads and writes: never nested with self._lock or intake._lock, so a
-        # stop request never waits for a running step (which holds the intake
-        # lock) or for another project's start(). The request is written into
-        # the attempt's end record (no separate durable write); a Host crash
-        # before the next step boundary leaves no record of it.
+        # reads and writes. Lock order: self._lock -> self._flag_lock, and only
+        # in start() (registering the new attempt's entry). Never the reverse:
+        # code holding _flag_lock must not take self._lock or intake._lock.
+        # So a stop request (which takes _flag_lock alone) never waits for a
+        # running step (which holds the intake lock), and waits for another
+        # project's start() at most for that dict write. The request is written
+        # into the attempt's end record (no separate durable write); a Host
+        # crash before the next step boundary leaves no record of it.
         self._flag_lock = threading.Lock()
         self._flags = {}
-        # The last attempt this process ended, per project: {run_id, principal,
-        # version, reason, requested_at}. Lets a late or repeated stop click on
+        # The last attempt this process ended, per project: {run_id, attempt,
+        # principal, reason, requested_at}. Lets a late or repeated stop click on
         # an attempt that already ended get a truthful answer.
         self._recent = {}
+        # When Host shutdown began (close()), for the end record of an attempt
+        # the researcher had already asked to stop.
+        self._closed_at = None
 
     def alive(self, ref, key=None):
         """A live attempt thread for the project (and this slot, if given)."""
@@ -237,6 +247,11 @@ class BackgroundAttempts:
                 stop_requested_by=_short(request["requested_by"]),
                 stop_request_repeats=request["repeats"],
             )
+            if outcome.get("reason") == USER_STOPPED and self._closed_at is not None:
+                # Both happened: the reason is the one that came first (a stop
+                # request is refused once shutdown begins, so the researcher's
+                # came first); the shutdown is kept beside it.
+                value["host_stop_requested_at"] = self._closed_at
         self._append(ref, ENDED, value)
 
     def _request(self, ref, run_id):
@@ -256,12 +271,14 @@ class BackgroundAttempts:
         with self._flag_lock:
             flag = self._flags.get(ref)
             mine = flag is not None and flag["run_id"] == run_id
+            # User first: once shutdown begins request_stop refuses, so a
+            # pending user request always came before the host stop.
             if mine and flag["requested_at"] is not None:
                 return USER_STOPPED
             if self._stop.is_set():
                 return "host-stopped"
             if mine:
-                flag["step_started"] = time.monotonic()
+                flag["step_started"] = _clock()
         return None
 
     def pending(self, ref, key=None):
@@ -291,13 +308,24 @@ class BackgroundAttempts:
                 or not flag["run_id"].startswith(key + "-a")
             ):
                 return None
-            return round(max(0.0, time.monotonic() - flag["step_started"]), 1)
+            return round(max(0.0, _clock() - flag["step_started"]), 1)
 
-    def request_stop(self, ref, run_id, principal, version):
+    def request_stop(self, ref, run_id, principal):
         """Ask one running attempt to stop at its next step boundary.
 
         Memory only: no intake read, no intake lock, no SQLite write. Never
         interrupts the step in flight. The reply does not mean it has stopped.
+
+        The run_id alone names the attempt (it embeds the slot key, a digest of
+        project, input version and stage, plus the attempt number), so a click
+        meant for an earlier attempt can never stop a later one. The project's
+        current input version is not compared: if the researcher edits the
+        scope while a batch runs, the running attempt must still be stoppable.
+
+        Without any attempt known in this process the answer is 409
+        no-attempt-running for every caller, while a known attempt of another
+        principal is 404: another principal can tell whether something runs
+        (one bit; the Host serves one local principal).
         """
         with self._flag_lock:
             if self.closed:
@@ -309,8 +337,6 @@ class BackgroundAttempts:
                 raise refusal("stage-progression-no-attempt-running")
             if known["principal"] != principal:
                 raise SessionApiError("project-unavailable", 404)
-            if known["version"] != version:
-                raise refusal("stage-progression-project-differs")
             out = dict(project_ref=ref, run_id=run_id, message=STOP_MESSAGE)
             if flag is not None and flag["run_id"] == run_id:
                 already = flag["requested_at"] is not None
@@ -356,12 +382,10 @@ class BackgroundAttempts:
         stage,
         current_state=None,
         principal=None,
-        version=None,
     ):
         """Record a new attempt and run ``run(run_id, should_stop)`` off-request.
 
-        ``principal`` and ``version`` (input_version, brief_sha256) are what a
-        later stop request must match. A resume after a user stop is a new
+        ``principal`` is who a later stop request must be. A resume after a user stop is a new
         attempt and counts toward MAX_ATTEMPTS like any other.
         """
         with self._lock:
@@ -413,7 +437,6 @@ class BackgroundAttempts:
                     run_id=row["run_id"],
                     attempt=number,
                     principal=principal,
-                    version=version,
                     requested_at=None,
                     requested_by=None,
                     repeats=0,
@@ -443,7 +466,6 @@ class BackgroundAttempts:
                     run_id=run_id,
                     attempt=flag["attempt"],
                     principal=flag["principal"],
-                    version=flag["version"],
                     reason=outcome.get("reason"),
                     requested_at=flag["requested_at"],
                 )
@@ -484,6 +506,7 @@ class BackgroundAttempts:
         """
         with self._lock:
             self.closed = True
+            self._closed_at = _now()
             self._stop.set()
             entries = list(self._threads.items())
         deadline = time.monotonic() + timeout

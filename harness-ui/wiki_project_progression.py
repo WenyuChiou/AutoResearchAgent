@@ -498,7 +498,6 @@ class WikiProjectProgression:
             stage=stage,
             current_state=inspected["stop_state"],
             principal=self.intake._principal(credential),
-            version=(binding["input_version"], binding["brief_sha256"]),
         )
         view = self._view(credential, output, binding, stage, step, live=True)
         return dict(
@@ -522,7 +521,12 @@ class WikiProjectProgression:
         reading stops early (it can be resumed).
         """
         principal = self.intake._principal(credential)
-        return self._runs.request_stop(ref, run_id, principal, tuple(expected))
+        # ``expected`` (input_version, brief_sha256) is the same explicit
+        # intent shape as an advance and is format-checked by the route, but
+        # not compared: the run_id names the attempt (see request_stop), and
+        # a scope edit during the batch must not make it unstoppable.
+        del expected
+        return self._runs.request_stop(ref, run_id, principal)
 
     def close(self, timeout=attempts_store.JOIN_SECONDS):
         """Host shutdown: attempts stop at their next step boundary."""

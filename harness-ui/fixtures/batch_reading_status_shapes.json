@@ -27,7 +27,7 @@
    "answer": {
     "project_ref": "p", "execution_authorized": false, "stages": {}, "input_version": 1, "stage": "stage1",
     "key": "auto-0000000000000000000000000000000000000000000000000000000000000001",
-    "status": "running", "status_version": "1-41-87-1", "started": false,
+    "status": "running", "status_version": "1-41-87-1-0", "started": false,
     "run": {
      "attempt": {"number": 1, "run_id": "auto-0000000000000000000000000000000000000000000000000000000000000001-a1", "started_at": "2000-01-01T00:00:00+00:00", "ended_at": null, "elapsed_seconds": null, "stop_requested_at": null,
       "status": "running", "reason": null, "work_ref": null, "operation": null, "error_code": null, "action_count": null, "slices": null, "state_sha256": null},
@@ -57,7 +57,7 @@
     "wiki_project_progression_http.py:656-658 resume_blocked stage1-run-resume-outcome-unknown with the job fields :120-126 (lane, job_ref, work_ref, job_status, outcome)"
    ],
    "base": "running",
-   "merge": {"status": "stopped", "status_version": "1-44-90-0",
+   "merge": {"status": "stopped", "status_version": "1-44-90-0-0",
     "run": {
      "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null, "action_count": 6, "slices": 6, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
      "stop": {"reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null},
@@ -73,7 +73,7 @@
     "wiki_progression_attempts.py:315-316 reason host-stopped-before-step-boundary (Host shutdown while a step ran; NEUTRAL_STOPS :26)"
    ],
    "base": "running",
-   "merge": {"status": "stopped", "status_version": "1-44-90-0",
+   "merge": {"status": "stopped", "status_version": "1-44-90-0-0",
     "run": {
      "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null, "action_count": 3, "slices": 3, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
      "stop": {"reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null},

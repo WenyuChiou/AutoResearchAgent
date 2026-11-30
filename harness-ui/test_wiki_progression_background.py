@@ -846,11 +846,6 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         good = self.advance_body
         for changes, expected in (
             (dict(run_id=key + "-a2"), (409, "stage-progression-attempt-differs")),
-            (dict(brief_sha256="0" * 64), (409, "stage-progression-project-differs")),
-            (
-                dict(input_version=good["input_version"] + 1),
-                (409, "stage-progression-project-differs"),
-            ),
             # Agent-shaped or extra fields: the stop is a human page route.
             (
                 dict(run_authority={"grant_ref": "g"}),
@@ -910,6 +905,21 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
             (409, "stage-progression-attempt-ended", "no-next-action"),
         )
 
+    def test_a_scope_edit_during_the_batch_does_not_make_it_unstoppable(self):
+        # The body's version fields are format-checked only: the run_id names
+        # the attempt. A page that read a newer input version or brief after
+        # the researcher edited the scope can still stop the running attempt.
+        key = self.running(["idle", "idle"])
+        status, body = self.stop(
+            key + "-a1",
+            input_version=self.advance_body["input_version"] + 1,
+            brief_sha256="0" * 64,
+        )
+        self.assertEqual((status, body["stop_status"]), (200, "pending"), body)
+        self.slices.gate.set()
+        self.settle()
+        self.assertEqual(self.ended(key)[0]["reason"], "user-stopped")
+
     def test_stop_still_works_after_consent_and_grant_expire(self):
         key = self.running(["idle", "idle"])
         self.consent.clear()
@@ -956,6 +966,26 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(ends, 1)
 
+    def test_stop_then_shutdown_at_the_boundary_records_the_first_and_keeps_both(self):
+        # The researcher asked first (a request is refused once shutdown has
+        # begun), then the Host closes and waits long enough for the boundary.
+        key = self.running(["derive", "derive"])
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(status, 200, body)
+        result = {}
+        closer = threading.Thread(target=lambda: result.update(self.service.close(10)))
+        closer.start()
+        self.assertTrue(self.service._runs._stop.wait(10), "close did not start")
+        self.slices.gate.set()
+        closer.join(15)
+        self.assertEqual(result, dict(threads_joined=True, active_attempt_threads=0))
+        (end,) = self.ended(key)
+        self.assertEqual(end["reason"], "user-stopped")  # the one that came first
+        self.assertEqual(end["stop_requested_at"], body["requested_at"])
+        self.assertIsInstance(end["host_stop_requested_at"], str)  # kept beside it
+        self.assertEqual(end["action_count"], 1)
+        self.assertEqual(len(self.slices.calls), 1)
+
     def test_resume_after_a_user_stop_is_a_new_attempt_that_counts_toward_the_cap(self):
         with patch.object(attempts_store, "MAX_ATTEMPTS", 2):
             key = self.running(["derive"] * 4)
@@ -993,15 +1023,15 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         )
 
     def test_progress_shows_the_pending_request_and_the_step_elapsed_time(self):
+        clock = [5000.0]  # the step timer's clock, moved by hand (no sleeping)
+        self.enterContext(patch.object(attempts_store, "_clock", lambda: clock[0]))
         key = self.running(["derive", "derive"])
         first = self.get()
         self.assertEqual(first["status"], "running")
         self.assertIsNone(first["run"]["stop_request"])
-        elapsed = first["run"]["step_elapsed_seconds"]
-        self.assertIsInstance(elapsed, float)
-        self.assertGreaterEqual(elapsed, 0)
-        time.sleep(0.3)
-        self.assertGreater(self.get()["run"]["step_elapsed_seconds"], elapsed)
+        self.assertEqual(first["run"]["step_elapsed_seconds"], 0.0)
+        clock[0] += 7.5
+        self.assertEqual(self.get()["run"]["step_elapsed_seconds"], 7.5)
         status, body = self.stop(key + "-a1")
         pending = self.get()
         self.assertEqual(
