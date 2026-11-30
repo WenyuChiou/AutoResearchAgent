@@ -5,7 +5,7 @@ A fixture that invents a field the backend never sends lets the page tests pass 
 no model call) and checks that the fixture's keys, status values, reason codes, request body and the facts its file:line notes
 point at are the ones the backend produces. Backend code is located by name (module, class, function, via ast), never by line
 number: the notes' line numbers are reading aids, so an edit that only moves lines does not fail here.
-  * the four offer cases (truncated, acknowledged, not_truncated, unknown_total) have the key structure of the offers
+  * the offer cases (truncated, acknowledged, agent_acknowledged, not_truncated, unknown_total) have the key structure of the offers
     project_stage1_coverage.offers() builds for the same situations, and the values that are not placeholders equal;
   * the status values equal what CoverageReplay.truncation() can return and what the page's status table lists;
   * the request body is accepted by project_stage1_coverage.prepare() and has the keys the route accepts;
@@ -152,6 +152,12 @@ def raising_sites(path, callee, code):
             and isinstance(node.args[1], ast.Constant) and node.args[1].value == code]
 
 
+def truncation_statuses():
+    """The status strings CoverageReplay.truncation() can return (its constant return values)."""
+    tree = function_node(rounds.CoverageReplay.truncation)
+    return {n.value.value for n in ast.walk(tree) if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)}
+
+
 def dict_keys(node):
     """The literal keys of a dict(...) call or a {...} display (** spreads are not keys)."""
     if isinstance(node, ast.Dict):
@@ -235,6 +241,23 @@ class Offers(Built):
                          ["acknowledged_by", "rationale", "reviewed_state_sha256", "truncated_backends"])
         self.assertEqual(real["document"]["truncation"]["status"], "acknowledged")
 
+    def test_an_old_agent_acceptance_equals_the_real_offer_and_never_counts(self):
+        if "agent-acknowledged" not in truncation_statuses():
+            self.skipTest("the backend does not return agent-acknowledged yet (Core human-only rule, #603); the page already knows it")
+        # A ledger written before the human-only rule: the receipt API refuses this, so the old event is appended through the
+        # raw journal path (as plugins/auto-research-agent/tests/test_coverage_truncation.py does).
+        value = self.core.acknowledgment(self.ledger, acknowledged_by="agent:synthetic")
+        with self.ledger.writing():
+            self.ledger._coverage_append(dict(
+                kind="CoverageReceipt", query_event_id=self.cut, truncated=True, note="synthetic agent note",
+                replaces_event_id=self.ledger.coverage_state().receipts[self.cut]["event_id"], truncation_acknowledgment=value))
+        real = self.check_case("agent_acknowledged", self.cut)
+        self.assertEqual(real["document"]["truncation"]["status"], "agent-acknowledged")
+        self.assertEqual(evaluate(self.ledger.coverage_state())["acknowledged_truncations"], [])
+        # the researcher can still confirm it on the same offer (the page offers the control: wsAckKnown)
+        self.acknowledge()
+        self.assertEqual(self.offer(self.cut)[0]["document"]["truncation"]["status"], "acknowledged")
+
 
 class MultiBackend(unittest.TestCase):
     """Real two-backend ledgers: the backend reads a provider total only from openalex (totals.py:28,30), so a query that
@@ -308,15 +331,19 @@ class MultiBackend(unittest.TestCase):
 
 
 class Statics(unittest.TestCase):
-    def test_the_fixture_statuses_are_what_the_backend_returns_and_the_page_lists(self):
-        tree = function_node(rounds.CoverageReplay.truncation)
-        backend = {n.value.value for n in ast.walk(tree) if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)}
-        self.assertEqual(backend, set(FIXTURE["receipt_offer"]["status_values"]))
+    def test_the_page_and_fixture_know_every_status_the_backend_returns(self):
+        # Direction of the check: the page must be able to show every status CoverageReplay.truncation() can return, so a
+        # status the backend adds and the page does not know fails here. The page knowing one more status than the backend
+        # sends today is safe (that branch just never runs) and lets the page land before the backend change.
+        backend = truncation_statuses()
+        known = set(FIXTURE["receipt_offer"]["status_values"])
+        self.assertLessEqual(backend, known, "every status the backend can return is a known status of the fixture and page")
         used = {case["document"]["truncation"]["status"] for case in FIXTURE["receipt_offer"]["cases"].values()}
-        self.assertEqual(used, backend, "the fixture shows every status the backend can return")
+        self.assertLessEqual(backend, used, "the fixture shows every status the backend can return")
+        self.assertLessEqual(used, known, "every case shows a known status")
         table = re.search(r"const wsTruncationStatus = v1Lazy\(\{(.*?)\n\}\);", OPS, re.S)
         self.assertTrue(table, "the page has a status table (wiki-stage1-ops.js wsTruncationStatus)")
-        self.assertEqual(set(re.findall(r"^ '([a-z-]+)':", table.group(1), re.M)), backend, "the page words every status, no other")
+        self.assertEqual(set(re.findall(r"^ '([a-z-]+)':", table.group(1), re.M)), known, "the page words exactly the known statuses")
 
     def test_unknown_total_reasons_are_the_backend_ones(self):
         from stage1_retrieval import totals
@@ -358,7 +385,11 @@ class Request(Built):
             elif key == "sha":
                 body["offer_sha256"] = value
         with self.assertRaises((SessionApiError, LedgerError)) as caught:
-            prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
+            if changes.get("agent"):
+                # the agent round route (project_agent_rounds.py) passes actor_type=agent; the server sets it, not the body
+                _prepare(self.ledger, BINDING, RUN, report, body, "agent:synthetic", actor_type="agent")
+            else:
+                prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
         return caught.exception
 
     def test_the_body_is_accepted_and_the_refusals_carry_the_named_codes_and_statuses(self):
@@ -384,9 +415,12 @@ class Request(Built):
             "stage1-coverage-review-fields": dict(drop_note=True),
             "stage1-coverage-truncated-invalid": dict(truncated="yes"),
             "stage1-coverage-offer-stale": dict(sha="0" * 64),
+            "truncation-acknowledgment-human-only": dict(agent=True),
         }
         self.assertEqual(set(cases), set(host))
         for code, changes in cases.items():
+            if "since" in host[code] and not raising_sites("research_workspace_native/" + host[code]["at"].split(":")[0], "_check", code):
+                continue  # known to the page ahead of the backend (see errors.about); checked once the backend raises it
             error = self.raised(**changes)
             self.assertIsInstance(error, SessionApiError, code)
             self.assertEqual(error.code, code)
@@ -436,11 +470,17 @@ class Producer(unittest.TestCase):
         for code, row in FIXTURE["errors"]["host"].items():
             path = "research_workspace_native/" + row["at"].split(":")[0]
             sites = raising_sites(path, "_check", code)
+            if not sites and "since" in row:
+                continue  # the page knows it ahead of the backend; once raised, the status below must match
             self.assertTrue(sites, f"{code}: _check(..., {code!r}) in {path}")
             for _, call in sites:  # every place that raises it answers with the status the page expects
                 given = call.args[2:3] or [kw.value for kw in call.keywords if kw.arg == "status"]
                 status = ast.literal_eval(given[0]) if given else defaults["status"]
                 self.assertEqual(status, row["status"], code)
+        # The other direction is strict: every code the receipt branch of prepare() raises is one the page knows.
+        receipt = branch(definition(COVERAGE, "prepare"), "operation", "receipt")
+        raised = {code for code, _ in code_calls(receipt, "_check")}
+        self.assertLessEqual(raised, set(FIXTURE["errors"]["host"]), "the page knows every code the receipt branch raises")
         for code, where in FIXTURE["errors"]["core"].items():
             sites = raising_sites(where.split(":")[0], "require", code)
             self.assertEqual([scope for scope, _ in sites], ["CoverageReplay.check_acknowledgment"],
