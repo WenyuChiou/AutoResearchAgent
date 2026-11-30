@@ -42,10 +42,55 @@ def schema_validator(name):
     )
 
 
+MAX_SCHEMA_ERRORS = 20
+MAX_ECHOED_VALUE = 64
+MAX_SCHEMA_TEXT = 480  # callers may cut the text at 512; stay below it
+
+
+def _short_message(error, limit=MAX_ECHOED_VALUE):
+    message = error.message
+    shown = repr(error.instance)
+    if len(shown) > limit and shown in message:
+        message = message.replace(shown, shown[: limit - 4] + "...'")
+    return message[:160]
+
+
+def _entry(error, first_message):
+    """First entry: the old message. Later entries drop its repeated ending."""
+    path = "/".join(str(part) for part in error.absolute_path) or "/"
+    if first_message is None:
+        return f"{_short_message(error)} [{path}]"
+    message = _short_message(error, 40)
+    marker = first_message.find(" does not match ")
+    rule = first_message[marker:] if marker > 0 else None
+    if rule and message.endswith(rule):
+        message = message[: -len(rule)]
+    return f"{message} [{path}]"
+
+
 def check(value, name):
     errors = list(schema_validator(name).iter_errors(value))
-    if errors:
-        raise LedgerError(f"coverage-schema:{name}: {errors[0].message}")
+    if not errors:
+        return
+    prefix = f"coverage-schema:{name}: "
+    if len(errors) == 1:
+        raise LedgerError(prefix + _short_message(errors[0]))
+    # Report several violations at once: the first as before, the rest after it.
+    # Later entries that fail the same rule omit its repeated wording.
+    first_message = _short_message(errors[0])
+    parts = []
+    used = len(prefix)
+    for error in errors[:MAX_SCHEMA_ERRORS]:
+        part = _entry(error, first_message if parts else None)
+        room = len("; +%d more" % len(errors)) if len(parts) + 1 < len(errors) else 0
+        if parts and used + 2 + len(part) + room > MAX_SCHEMA_TEXT:
+            break
+        parts.append(part)
+        used += len(part) + 2
+    text = prefix + "; ".join(parts)
+    if len(parts) < len(errors):
+        text += f"; +{len(errors) - len(parts)} more"
+    raise LedgerError(text)
 
 
 def unique(items, label):
