@@ -266,6 +266,21 @@ class MarkedPassTests(unittest.TestCase):
         runner._guard(owner_check, time.monotonic() + 30)  # no job: no error
         self.assertEqual(credit.record()["passes"], 1)
 
+    def test_the_guard_thread_credits_only_the_marked_part_once(self):
+        runner = make_runner(guard_timeout=2)
+
+        def owner_check():
+            time.sleep(0.3)  # unmarked work of the check
+            with verification_clock.local_verification(9):
+                time.sleep(0.1)
+
+        credit = bound_job()
+        with verification_clock.job_scope(credit):
+            runner._guard(owner_check, time.monotonic() + 30)
+        self.assertGreaterEqual(credit.seconds(), 0.09)
+        self.assertLess(credit.seconds(), 0.2)
+        self.assertEqual(credit.record()["passes"], 1)
+
     def test_the_core_guard_replay_is_marked(self):
         with tempfile.TemporaryDirectory() as directory:
             for name in ("run_manifest.json", "stage_events.jsonl", "x.jsonl"):
@@ -618,6 +633,35 @@ class DispatchCreditTests(unittest.TestCase):
                     )
             self.assertEqual(caught.exception.code, "source-job-deadline-expired")
         self.assertLess(fresh.seconds(), 1)  # only what this check measured itself
+
+    def test_malformed_grant_data_keeps_the_original_terminal_refusal(self):
+        # Before the credit change a grant whose expiry is not a number made
+        # the pre-dispatch check raise TypeError: the job ended
+        # execution-unknown with the generic pre-dispatch code. Binding the
+        # credit must not turn that into an exception that leaves it queued.
+        runner = self.use(CreditProbeRunner(self.case))
+        grant, _ = self.case.authorize()
+        body = self.case.execute_body(grant)
+        self.case.sources.execute(self.case.token, self.case.ref, body)
+
+        def corrupt(job, state):
+            state[STORE]["grants"][job["grant_ref"]]["expires_at"] = "not-a-time"
+
+        self.case.sources._change_job(
+            self.case.principal,
+            self.case.ref,
+            body["key"],
+            "test-corrupt-grant",
+            corrupt,
+            require_owner=False,
+        )
+        result = self.case.sources.dispatch_pending(
+            self.case.token, self.case.ref, body["key"]
+        )
+        self.assertEqual(result["saved_status"], "execution-unknown")
+        self.assertEqual(result["failure"], {"code": "source-pre-dispatch-refused"})
+        self.assertEqual(runner.calls, [])
+        self.assertNotIn("verification_credit", self.saved(body["key"]))
 
     def test_only_the_audit_write_names_the_saved_field(self):
         cli = PLUGIN / "cli"

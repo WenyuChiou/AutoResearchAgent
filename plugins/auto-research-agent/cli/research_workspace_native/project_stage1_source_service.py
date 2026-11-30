@@ -1011,17 +1011,25 @@ class ProjectStage1SourceService:
 
     @staticmethod
     def _bind_credit(row, key):
-        """Bind this dispatch's fresh credit to the job (cap and worker budget)."""
-        job = row["jobs"][key]
-        grant = row["grants"][job["grant_ref"]]
-        verification_clock.current_job().bind(
-            job["job_binding_sha256"],
-            cap_seconds=min(
-                verification_clock.MAX_SECONDS,
-                grant["expires_at"] - job["binding"]["deadline_at"],
-            ),
-            budget_seconds=job["binding"]["reservation_seconds"],
-        )
+        """Bind this dispatch's fresh credit to the job (cap and worker budget).
+
+        Malformed job or grant data binds nothing (0 credit, stricter); the
+        pre-dispatch checks right after then refuse the job with their own
+        original codes and terminal state.
+        """
+        try:
+            job = row["jobs"][key]
+            grant = row["grants"][job["grant_ref"]]
+            verification_clock.current_job().bind(
+                job["job_binding_sha256"],
+                cap_seconds=min(
+                    verification_clock.MAX_SECONDS,
+                    grant["expires_at"] - job["binding"]["deadline_at"],
+                ),
+                budget_seconds=job["binding"]["reservation_seconds"],
+            )
+        except (KeyError, TypeError, ValueError):
+            return
 
     @_with_job_credit
     def dispatch_pending(self, credential, ref, key):
