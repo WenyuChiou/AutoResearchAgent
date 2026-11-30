@@ -48,12 +48,20 @@ def require(condition, reason):
         raise LedgerError(reason)
 
 
-def validate_run(root, *, verify_runtime=True):
+def validate_run(root, *, verify_runtime=True, runtime_verified_pin=None):
     """Replay the ledger; only explicit artifact replay omits host runtime checks.
 
     The default remains the strict validation used by gates, checkpoints,
     exports, launch, and resume. ``verify_runtime=False`` can inspect saved
     evidence on a second host but cannot attest the original executable.
+
+    ``runtime_verified_pin`` is only for a caller that, earlier in the SAME
+    verification call, already passed this exact pin to ``verify_identity``
+    (``planned_query_contract.inspect_registration`` does, for the same
+    ``run_manifest.json``). The runtime tree is then not hashed a second time
+    in that one call, but only when the manifest this replay reads carries a
+    pin with the same canonical bytes; any other pin is verified here as
+    before. Never pass a pin verified by an earlier call: nothing is cached.
     """
     journal = Journal(root)
     counts = dict.fromkeys(COUNT_NAMES, 0)
@@ -89,7 +97,11 @@ def validate_run(root, *, verify_runtime=True):
         if manifest["mode"] == "research-hub-cli" and verify_runtime:
             from stage1_retrieval.runtime_identity import verify_identity
 
-            verify_identity(manifest["research_hub_pin"])
+            pin = manifest["research_hub_pin"]
+            if runtime_verified_pin is None or canonical(pin) != canonical(
+                runtime_verified_pin
+            ):
+                verify_identity(pin)
         coverage = CoverageReplay(manifest, read_ref)
         events = journal.reconcile(repair=False)
         contained(journal.root, "coverage_and_stop.md").read_bytes()
@@ -501,8 +513,14 @@ def _replay_evidence(root, verify_runtime):
     return key, len(files)
 
 
-def validate_run_scoped(root, *, verify_runtime=True):
+def validate_run_scoped(root, *, verify_runtime=True, runtime_verified_pin=None):
     """``validate_run`` that replays one unchanged ledger once per READ request.
+
+    ``runtime_verified_pin`` is passed through to ``validate_run``; see there.
+    It never selects or keys a cached report. Inside a read request a valid
+    report produced with it can still be stored in that request's store and
+    reused by a later caller of the same request, as any report can; the read
+    scope reuses runtime identity within the request anyway.
 
     The replay is always marked as local verification when a meter is active
     (deterministic local computation: no callbacks, subprocess, network or
@@ -519,18 +537,21 @@ def validate_run_scoped(root, *, verify_runtime=True):
     file and hashes the manifest and event log: about 3-4 ms for 8-25 files
     (2.5-8 MB), but 96-116 ms for an 814-file ledger (mostly the lstat calls).
     """
+    options = dict(verify_runtime=verify_runtime)
+    if runtime_verified_pin is not None:
+        options["runtime_verified_pin"] = runtime_verified_pin
     if not runtime_identity.in_read_scope():
         files = sum(len(names) for _, _, names in os.walk(root))
         with verification_clock.local_verification(files):
-            return validate_run(root, verify_runtime=verify_runtime)
+            return validate_run(root, **options)
     store = verification_clock.scope_store(REPLAY_STORE)
     if store is None:
-        return validate_run(root, verify_runtime=verify_runtime)
+        return validate_run(root, **options)
     key, files = _replay_evidence(root, verify_runtime)
     if key is not None and key in store:
         return deepcopy(store[key])
     with verification_clock.local_verification(files):
-        report = validate_run(root, verify_runtime=verify_runtime)
+        report = validate_run(root, **options)
     if (
         key is not None
         and report.get("valid") is True
