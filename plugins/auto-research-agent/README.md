@@ -93,6 +93,31 @@ Start a new Codex session after installation. The skill is
 to the repository root. This plugin uses the root Agent Plugins v1 manifest
 supported by this checkout, not the legacy `.codex-plugin` manifest layout.
 
+### Claude Code and other agents
+
+Claude Code can load this plugin directly from the checkout, or from the
+repository's `.claude-plugin/marketplace.json`:
+
+```shell
+claude --plugin-dir plugins/auto-research-agent
+```
+
+```text
+/plugin marketplace add .
+/plugin install auto-research-agent@auto-research-agent-local
+```
+
+The skills are then `/auto-research-agent:stage1-literature` and
+`/auto-research-agent:stage2-directions`. Agents that read `.agents/skills/`
+can use the folders under `skills/` (untested on those agents). The offline
+commands under `cli/` work from any agent that can run a shell. Read the
+[operator guide](references/operator-guide.md) first: it lists each command,
+which ones need the Codex runtime, which decisions only the user can make, and
+the evidence limits for a non-Codex operator. A non-Codex operator's work is
+offline registration-level evidence, not eligible for formal A/B, and the
+Harness's effect for such an operator is Unknown. The
+[design summary](references/agent-neutral-design.md) gives the background.
+
 ## Regression checks
 
 The supported test runtime is Python 3.11 and Codex CLI 0.153.0. The loading test
