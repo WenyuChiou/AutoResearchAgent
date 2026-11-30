@@ -35,10 +35,11 @@ def build_bibliography(packet, snapshots, evidence):
         raise Stage2Error("report-supplemental-literature-invalid")
     schema = json.loads(SCHEMA_PATHS["2.0.0"].read_text(encoding="utf-8"))
     if packet.get("schema_version") == "2.7.0":
-        schema["$defs"]["literature"]["properties"]["reading_status"] = {
-            "type": "string",
-            "minLength": 1,
-        }
+        current = json.loads(SCHEMA_PATHS["2.7.0"].read_text(encoding="utf-8"))
+        literature = current["$defs"]["literature"]["properties"]
+        schema["$defs"]["review_provenance"] = current["$defs"]["review_provenance"]
+        for field in ("reading_status", "review_provenance"):
+            schema["$defs"]["literature"]["properties"][field] = literature[field]
     validator = Draft202012Validator(
         {"$defs": schema["$defs"], "$ref": "#/$defs/literature"}
     )

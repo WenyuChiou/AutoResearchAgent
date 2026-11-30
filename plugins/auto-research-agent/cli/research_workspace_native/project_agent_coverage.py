@@ -140,6 +140,7 @@ class ProjectAgentCoverageService:
                 review=review,
             ),
             "agent:" + actor,
+            actor_type="agent",
         )
         reading = deepcopy(saved["reading"])
         projected = 10 ** max(6, len(str(len(ledger.events()) + 1)))

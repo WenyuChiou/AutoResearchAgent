@@ -86,7 +86,7 @@
           "propertyNames": {"enum": ["title", "authors", "year", "identifier", "version"]},
           "additionalProperties": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]}
         },
-        "closest": {"type": "boolean"}, "assessor": {"$ref": "#/$defs/Text"}, "rationale": {"$ref": "#/$defs/Text"},
+        "closest": {"type": "boolean"}, "assessor": {"$ref": "#/$defs/Text"}, "assessor_type": {"enum": ["agent", "human"]}, "rationale": {"$ref": "#/$defs/Text"},
         "scope": {"const": "reviewer-attestation"}, "replaces_event_id": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}]}
       }
     },

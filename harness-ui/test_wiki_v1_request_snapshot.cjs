@@ -42,7 +42,11 @@ if (process.env.V1_SNAPSHOT_BUILD) {
 // Reads added on purpose after 990116b6 (file -> argument text). They are GETs: the page re-reads the overview when the
 // service answers 409 stage1-library-ledger-state-stale (real-runtime.js realRestate), see test_wiki_v1_stale_state.cjs.
 // Keyed by file and callee, so no other callee in the file gets the same allowance.
-const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')"]};
+// refresh-after-write branch: the candidate pages the researcher had opened are read again (GET screening page), and the paper record read moved
+// from the click handler into realFetchPaperRecord so a refresh can read the selected paper again (same path, the index is a parameter now).
+const MOVED_READS = {'renderer/src/real-runtime.js|liveRequest': {
+ 'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`)': 'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`)'}};
+const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')", 'projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${value.next_offset}/${value.projection_sha256}`)']};
 // Callees that did not exist on 990116b6, with the calls each file may make to them (the wrapper that counts POSTs in real-runtime.js).
 const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,body,...rest', 'path,body,...rest']};
 
@@ -60,7 +64,7 @@ function compare(baseline, current) {
    const before = old.filter(c => c.callee === callee), after = now.filter(c => c.callee === callee);
    const readsBefore = before.filter(c => c.args.length === 1).map(c => c.args[0]), readsAfter = after.filter(c => c.args.length === 1).map(c => c.args[0]);
    const left = [...readsAfter];
-   for (const text of readsBefore) { const at = left.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read is gone: ${callee}(${text})`); else left.splice(at, 1); }
+   for (const text of readsBefore) { const moved = (MOVED_READS[file + '|' + callee] || {})[text], to = moved === undefined ? -1 : left.indexOf(moved); if (to >= 0) { left.splice(to, 1); continue; } const at = left.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read is gone: ${callee}(${text})`); else left.splice(at, 1); }
    const allowed = [...(ADDED_READS[file + '|' + callee] || [])];
    for (const text of left) { const at = allowed.indexOf(text); if (at < 0) problems.push(`${file}: ${callee} read added without being listed: ${callee}(${text})`); else allowed.splice(at, 1); }
    const writesBefore = before.filter(c => c.args.length >= 2), writesAfter = after.filter(c => c.args.length >= 2);

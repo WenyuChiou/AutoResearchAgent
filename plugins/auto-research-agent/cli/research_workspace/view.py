@@ -517,7 +517,12 @@ def _write_view(
                         Path(__file__).parent.parent / "stage1_deliverable" / name
                     ).read_bytes()
                 )
-                for name in ("screening_records.py", "core_records.py", "records.py")
+                for name in (
+                    "screening_records.py",
+                    "review_provenance.py",
+                    "core_records.py",
+                    "records.py",
+                )
             }
         )
     if atlas:

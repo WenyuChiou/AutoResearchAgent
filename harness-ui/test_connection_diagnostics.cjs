@@ -75,7 +75,8 @@ async function coldSettings({bootstrap, error='', status=200, pending=null}){
  ].join('\n'),c);
  c.app=app;c.pending=pending;c.liveRecover=async()=>{};
  vm.runInContext('rt.pending=pending;',c);
- await vm.runInContext(section(runtime,"Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')])",'\nsetInterval('),c);
+ // the page's first read is liveBoot() (runtime.js), called once right after its definition
+ await vm.runInContext(section(runtime,'function liveBoot(','\nsetInterval('),c);
  const render=page=>{
   app.page=page;
   renderedHtml=c.otherPage(app);
