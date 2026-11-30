@@ -302,7 +302,18 @@ class ProjectStage1FullSourceAdapter:
                     reading_registration_complete=bool(
                         readiness["status"] != "held"
                         and readings.get(reading["work_id"])
-                        and sha(canonical(readings[reading["work_id"]][-1]))
+                        # The adoption hash predates the registry actor field.
+                        and sha(
+                            canonical(
+                                {
+                                    key: value
+                                    for key, value in readings[reading["work_id"]][
+                                        -1
+                                    ].items()
+                                    if key != "registered_by"
+                                }
+                            )
+                        )
                         == reading_sha256
                         and not any(
                             r["work_ref"] == reading["work_id"]

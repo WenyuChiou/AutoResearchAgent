@@ -303,8 +303,10 @@ class FullSourceReviewTests(unittest.TestCase):
             registered = run.coverage.register(
                 "alice-token", run.ref, body, run_authorization=token
             )
+            # The registry adds the structured actor to the hash-bound reading.
             self.assertEqual(
-                registered["registry_entry"]["payload"], coverage["reading"]
+                registered["registry_entry"]["payload"],
+                dict(coverage["reading"], registered_by="agent"),
             )
             self.assertNotEqual(adoption["reading_sha256"], coverage["reading_sha256"])
             before = run.case.intake.history("alice-token", run.ref)

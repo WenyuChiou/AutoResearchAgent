@@ -42,7 +42,14 @@ def _exploratory_acceptance_limitations(packet):
 
 
 def _replacement_unresolved(packet, extracted):
+    from stage1_deliverable.review_provenance import review_notices
+
     acceptance_limitations = _exploratory_acceptance_limitations(packet)
+    # Who-screened notices are recomputed from the packet literature, so a
+    # replacement can never drop "not reviewed by a human" for a paper.
+    for notice in review_notices(packet.get("literature", [])):
+        if notice not in acceptance_limitations:
+            acceptance_limitations.append(notice)
     if not acceptance_limitations:
         replacement = copy.deepcopy(extracted)
         return replacement, replacement != packet["unresolved"]
@@ -149,7 +156,13 @@ def build_next_packet(
     else:
         if comparison:
             next_packet["comparison"] += "\n\n" + comparison
-        for unknown in result["unresolved"]:
+        from stage1_deliverable.review_provenance import review_notices
+
+        # Also carries the legacy-label notice into packets activated earlier.
+        for unknown in [
+            *result["unresolved"],
+            *review_notices(packet.get("literature", [])),
+        ]:
             if unknown not in next_packet["unresolved"]:
                 next_packet["unresolved"].append(unknown)
     if packet.get("schema_version") in PRIOR_WORK_PACKET_VERSIONS and affected:

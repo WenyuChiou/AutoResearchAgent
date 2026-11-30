@@ -15,11 +15,18 @@ from openpyxl import load_workbook
 import test_coverage_truncation as core_cases
 import test_stage1_deliverable as deliverable_cases
 import test_stage1_stage2_handoff as handoff_cases
-from research_workspace_native.project_stage1_coverage import offers, prepare
+from research_workspace_native.project_stage1_coverage import offers
+from research_workspace_native.project_stage1_coverage import prepare as _prepare
 from research_workspace_native.project_stage1_records import coverage_needs
 from stage1_coverage.policy import evaluate
 from stage1_deliverable import package
 from stage2_workflow import build_stage2_seed
+
+
+def prepare(*args, **kwargs):
+    """These tests drive the confirmed human review form (actor_type=human)."""
+    return _prepare(*args, actor_type="human", **kwargs)
+
 
 BINDING = dict(
     project_id="synthetic-project",
