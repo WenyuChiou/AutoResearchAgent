@@ -11,6 +11,11 @@ from stage1_ledger.sources import replay
 
 from .project_intake_contract import _text
 from .project_model_reading import saved_reading_snapshot
+from .project_source_levels import (
+    UNKNOWN_SOURCE_LEVEL,
+    claim_exceeds_source,
+    source_level,
+)
 from .project_stage1_sources import source_record
 from .session_api import _check
 
@@ -47,9 +52,16 @@ class ProjectSavedClaimService:
                 "saved-claim-model-cleanup-unobserved",
             )
 
-    def _context(self, ref, work, deadline):
+    def _context(self, ref, work, deadline, levels=None):
+        # Levels go to a caller dict, never into the snapshot: other views
+        # digest this snapshot, and their offers must not change.
         snapshot = saved_reading_snapshot(
-            self.records, ref, work, check_deadline=deadline, excerpt_bytes=0
+            self.records,
+            ref,
+            work,
+            check_deadline=deadline,
+            excerpt_bytes=0,
+            levels_out=levels,
         )
         context = self.records.delivery._saved_context(ref)
         snapshot["source_registry_entries"] = {
@@ -60,7 +72,7 @@ class ProjectSavedClaimService:
         return snapshot
 
     @staticmethod
-    def _offers(snapshot):
+    def _offers(snapshot, levels=None):
         bound = {
             k: snapshot[k]
             for k in (
@@ -79,16 +91,21 @@ class ProjectSavedClaimService:
         result = []
         for source in snapshot["sources"]:
             digest = sha(canonical(dict(bound, source=source)))
-            result.append(
-                dict(
-                    source_ref=digest,
-                    offer_sha256=digest,
-                    source_id=source["source_id"],
-                    text_sha256=source["text_sha256"],
-                    text_bytes=source["text_bytes"],
-                    scope=source["source_observation_scope"],
-                )
+            offer = dict(
+                source_ref=digest,
+                offer_sha256=digest,
+                source_id=source["source_id"],
+                text_sha256=source["text_sha256"],
+                text_bytes=source["text_bytes"],
+                scope=source["source_observation_scope"],
             )
+            if levels is not None:
+                # Read-only and outside the digest: older offers stay valid,
+                # and _prepare rereads the receipt before any write.
+                offer["evidence_level"] = levels.get(
+                    source["source_id"], UNKNOWN_SOURCE_LEVEL
+                )
+            result.append(offer)
         return result
 
     def view(
@@ -98,8 +115,9 @@ class ProjectSavedClaimService:
         with self.intake._lock:
             state = self.intake._load(actor, ref)
             self._idle(credential, ref)
-            snapshot = self._context(ref, work, check_deadline)
-            offers = self._offers(snapshot)
+            levels = {}
+            snapshot = self._context(ref, work, check_deadline, levels)
+            offers = self._offers(snapshot, levels)
             offer = (
                 next((v for v in offers if v["source_ref"] == source_ref), None)
                 if source_ref
@@ -161,7 +179,7 @@ class ProjectSavedClaimService:
         source = next(
             v for v in snapshot["sources"] if v["source_id"] == offered["source_id"]
         )
-        source_record(
+        _, receipt = source_record(
             ledger,
             self.records.root,
             snapshot["source_registry_entries"][source["source_id"]],
@@ -186,6 +204,10 @@ class ProjectSavedClaimService:
             == {"claim_text", "relation", "evidence_level", "section"},
             "saved-claim-review-fields",
             400,
+        )
+        _check(
+            not claim_exceeds_source(review["evidence_level"], source_level(receipt)),
+            "saved-claim-evidence-level-exceeds-source",
         )
         args = dict(
             work_id=snapshot["work_id"],
