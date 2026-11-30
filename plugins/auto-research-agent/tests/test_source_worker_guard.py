@@ -884,8 +884,23 @@ class GateStructureTests(unittest.TestCase):
         self.assertEqual(len(cheap_uses), 3)  # definition + two post-run checks
 
 
+STAR_STAR_HELP = (
+    "keyword arguments passed with ** expansion hide the full/cheap kind from "
+    "this test; write an explicit full=False (or no full argument) instead"
+)
+
+
+def _refuse_star_star(call):
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            raise AssertionError(
+                "line %d: %s: %s" % (call.lineno, ast.unparse(call), STAR_STAR_HELP)
+            )
+
+
 def _guard_kind(call):
     """'full' (default or full=True), 'cheap' (full=False) or 'other'."""
+    _refuse_star_star(call)
     given = [keyword for keyword in call.keywords if keyword.arg == "full"]
     if not given:
         return "full"
@@ -976,6 +991,7 @@ def service_check_signature(function):
                 )
                 text = "runner.run(" + keywords + ")"
             if text is not None:
+                _refuse_star_star(node)
                 found.append((node.lineno, node.col_offset, scope, text))
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
@@ -1127,6 +1143,40 @@ class GuardSignatureTests(unittest.TestCase):
             SERVICE_JOB_CURRENT_SIGNATURE,
             "_job_current()",
         )
+
+    def keyword_defaults(self, name):
+        args = self.function(self.service_tree, name).args
+        return {
+            arg.arg: ast.unparse(default) if default is not None else None
+            for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+        }
+
+    def test_the_saved_job_check_is_full_by_default(self):
+        # Every caller that does not say cheap=True (before dispatch, the claim,
+        # saved_current) relies on this default being False.
+        self.assertEqual(
+            self.keyword_defaults("_saved_job_current").get("cheap"),
+            "False",
+            "_saved_job_current must default to the full verification",
+        )
+
+    def test_the_job_check_does_not_change_its_defaults(self):
+        self.assertEqual(self.keyword_defaults("_job_current"), {"verify": "False"})
+        self.assertEqual(
+            self.keyword_defaults("_saved_job_current"), {"cheap": "False"}
+        )
+
+    def test_star_star_keywords_are_refused(self):
+        guard = ast.parse('self._guard(cb, cutoff, **{"full": False})').body[0].value
+        with self.assertRaises(AssertionError) as caught:
+            _guard_kind(guard)
+        self.assertIn("explicit full=False", str(caught.exception))
+        func = ast.parse("def f(): self._saved_job_current(a, b, c, **kw)").body[0]
+        with self.assertRaises(AssertionError):
+            service_check_signature(func)
+        func = ast.parse("def f(): self._guard(cb, cutoff, **kw)").body[0]
+        with self.assertRaises(AssertionError):
+            runner_guard_signature(func)
 
     def test_only_the_cheap_form_of_current_is_cheap(self):
         # Structural cross-check of the signature: `current` calls verify with
