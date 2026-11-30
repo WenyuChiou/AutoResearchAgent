@@ -12,6 +12,12 @@ from stage2_common import Stage2Error, canonical_hash, current_prior_work_review
 
 from .delivery import _relative_files, _safe_package_path, inspect_delivery
 from .interaction import _record, _user_text, _validate_decision
+from .operator_message import (
+    OPERATOR_MESSAGE_FILE,
+    OPERATOR_VERSION,
+    operator_origin,
+    read_operator_message,
+)
 from .ui_submission import (
     UI_MESSAGE_FILE,
     UI_VERSION,
@@ -38,6 +44,8 @@ DELIVERY_REFS = {
 def _files(version):
     if version == VERSION:
         return FILES
+    if version == OPERATOR_VERSION:
+        return {**FILES, "native_message": OPERATOR_MESSAGE_FILE}
     _require(version == UI_VERSION, "planning-interaction-version")
     return {**FILES, "native_message": UI_MESSAGE_FILE}
 
@@ -109,7 +117,7 @@ def _validate_interaction(
     )
     _require(
         record["kind"] == "Stage2HumanInteraction"
-        and record["schema_version"] in {VERSION, UI_VERSION},
+        and record["schema_version"] in {VERSION, UI_VERSION, OPERATOR_VERSION},
         "planning-interaction-version",
     )
     origin = None
@@ -129,6 +137,24 @@ def _validate_interaction(
         )
         origin = submission_origin(submission)
         text = submission["decision"]["user_text"]
+    elif record["schema_version"] == OPERATOR_VERSION:
+        _require(
+            type(record["message_index"]) is int and record["message_index"] == 0,
+            "operator-message-index",
+        )
+        message = read_operator_message(
+            raw_message,
+            expected={
+                "report": {
+                    "delivery_manifest_sha256": delivery["manifest"]["manifest_sha256"],
+                    "workflow_head_sha256": delivery["manifest"][
+                        "workflow_head_sha256"
+                    ],
+                }
+            },
+        )
+        origin = operator_origin(message)
+        text = message["user_text"]
     else:
         text = _user_text(raw_message, record["message_index"])
     _validate_decision(record["decision"], text)
@@ -243,6 +269,13 @@ def _project_handoff(delivery, record, interaction_sha256, message_sha256):
             user_submission_sha256=message_sha256,
         )
         del handoff["native_user_message_sha256"]
+    elif record["schema_version"] == OPERATOR_VERSION:
+        handoff.update(
+            schema_version=OPERATOR_VERSION,
+            input_origin=copy.deepcopy(record["input_origin"]),
+            operator_message_sha256=message_sha256,
+        )
+        del handoff["native_user_message_sha256"]
     if delivery.get("review_view_version") == "1.3.0":
         handoff["reviewer_planning_context"] = {
             "kind": "Stage2ReviewerPlanningContext",
@@ -351,7 +384,7 @@ def inspect_planning_handoff(package_dir, delivery_dir, *, expected_manifest_sha
             "manifest_sha256",
         }
         and manifest["kind"] == "Stage2ToStage3PlanningPackageManifest"
-        and manifest["schema_version"] in {VERSION, UI_VERSION}
+        and manifest["schema_version"] in {VERSION, UI_VERSION, OPERATOR_VERSION}
         and manifest["manifest_sha256"] == _manifest_hash(manifest)
         and manifest["manifest_sha256"] == expected_manifest_sha256,
         "planning-manifest-binding",
@@ -373,6 +406,10 @@ def inspect_planning_handoff(package_dir, delivery_dir, *, expected_manifest_sha
     }
     record = _validate_interaction(
         delivery, raw["interaction"], raw["native_message"], raw["delivery_manifest"]
+    )
+    _require(
+        record["schema_version"] == manifest["schema_version"],
+        "planning-interaction-version",
     )
     handoff = decode_json(raw["handoff"], "planning handoff")
     expected = _project_handoff(
