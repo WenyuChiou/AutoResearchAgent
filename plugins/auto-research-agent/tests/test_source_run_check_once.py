@@ -128,6 +128,31 @@ class RunGrantJobTests(unittest.TestCase):
         with self.assertRaises(SessionApiError):
             self.check(cheap=False)
 
+    def test_a_guard_timeout_ends_the_job_as_before_with_diagnostics_added(self):
+        # The runner's guard timed out: the job's terminal state, code and
+        # reason are the same as without diagnostics; `guard` is only added.
+        def timed_out(request, output_dir, *, check_current):
+            check_current()
+            error = TimeoutError("source-worker-guard-deadline")
+            error.guard = dict(kind="full", site="_run:1", elapsed_seconds=2.5)
+            raise error
+
+        self.case.transport.run = timed_out
+        result = self.case.sources.dispatch_pending(
+            self.case.token, self.case.ref, self.key
+        )
+        self.assertEqual(result["saved_status"], "execution-unknown")
+        self.assertTrue(result["runner_invoked"])
+        self.assertEqual(
+            result["failure"],
+            dict(
+                code="source-job-failed-or-unobserved",
+                error_type="TimeoutError",
+                reason="source-worker-guard-deadline",
+                guard=dict(kind="full", site="_run:1", elapsed_seconds=2.5),
+            ),
+        )
+
     def test_a_revoked_run_grant_stops_dispatch_before_the_worker_runs(self):
         self.revoke()
         before = len(self.case.transport.calls)
@@ -287,7 +312,15 @@ class GuardTimeoutDiagnosticsTests(unittest.TestCase):
     def test_the_failure_record_keeps_only_numbers_and_fixed_tokens(self):
         error = self.timeout(lambda: self.release.wait(5))
         record = service_mod.failure_record(error)
-        self.assertEqual(record["reason"], "source-worker-guard-deadline")
+        # The diagnostics never rewrite the decision fields.
+        self.assertEqual(
+            {k: v for k, v in record.items() if k != "guard"},
+            dict(
+                code="source-job-failed-or-unobserved",
+                error_type="TimeoutError",
+                reason="source-worker-guard-deadline",
+            ),
+        )
         self.assertEqual(record["guard"], error.guard)
         error.guard = dict(
             kind="other",
