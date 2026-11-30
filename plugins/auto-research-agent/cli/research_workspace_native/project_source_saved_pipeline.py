@@ -29,6 +29,7 @@ from .project_stage1_saved_import import (
 )
 from .saved_source_parser_factory import ContainedSavedSourceParserFactory
 from .session_api import SessionApiError, _check
+from .source_guard_wait import guard_waited
 
 
 class SourceJobDeadline:
@@ -516,7 +517,8 @@ class _OwnedPipelineGuard:
         )
         self.deadline.check()
         service, intake = self.service, self.service.intake
-        with intake._lock:
+        # Queueing for the shared project lock is not the guard's 2 s of work.
+        with guard_waited(intake._lock):
             self.pipeline.verify(service)
             state = intake._load(self.principal, self.ref)
             row = service._validate(state, self.principal)
