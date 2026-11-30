@@ -75,7 +75,8 @@ format reports `operator-message-receipt-format`; a different value reports
 | macOS | `shasum -a 256 operator-user-message.json` |
 | Windows PowerShell 5.1 | `(Get-FileHash operator-user-message.json -Algorithm SHA256).Hash.ToLower()` |
 
-`Get-FileHash` prints uppercase hexadecimal, so lowercase it. In Windows
+`sha256sum` and `shasum` print the hash followed by the file name; pass only the
+first column. `Get-FileHash` prints uppercase hexadecimal, so lowercase it. In Windows
 PowerShell 5.1, `Out-File` and `>` write UTF-16 by default and
 `Set-Content -Encoding UTF8` adds a byte-order mark; both change the bytes and
 are rejected. Write the file with an editor or tool that writes UTF-8 without a
@@ -165,6 +166,12 @@ through this API; a native decision on it without a verifier is still recorded a
 ## Known limitations
 
 - `host-hook` is only a reserved name and is rejected until a hook ships.
+- Hebrew or Arabic original text that contains bidirectional control marks such
+  as U+200E (LRM), U+200F (RLM) or U+061C (ALM) is rejected as written; the
+  parser does not distinguish legitimate directional marks from spoofing.
+- `captured_at` must use an uppercase `T` and an uppercase `Z` or a `±HH:MM`
+  offset, for example `2026-11-30T00:00:00Z`; a lowercase `z` (allowed by
+  RFC 3339) is rejected. Whether to relax either rule is a separate decision.
 - The bundled Stage3 plan-review readback page reads only native
   Stage3PlanDecision1.0.0 records; it fails closed for operator-attested
   decisions.

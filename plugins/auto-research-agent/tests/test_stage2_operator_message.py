@@ -672,6 +672,27 @@ class OperatorRecordTests(unittest.TestCase):
         with self.assertRaisesRegex(Stage2Error, "reconstruction-mismatch"):
             self.inspect(self.rehash(package), package)
 
+    def test_reinspection_rechecks_operator_file_decision(self):
+        # Everything else stays self-consistent: the record, its hash, the
+        # projected handoff and the outer manifest all carry the edited
+        # decision; only the retained operator file still holds the original.
+        self.prepare()
+        package = self.copy_package()
+        path = package / "interaction.json"
+        record = json.loads(path.read_bytes())
+        record["decision"]["rationale"] = "A rationale the user never relayed."
+        record["record_sha256"] = canonical_hash(
+            {k: v for k, v in record.items() if k != "record_sha256"}
+        )
+        path.write_bytes(json.dumps(record, sort_keys=True).encode("utf-8"))
+        handoff_path = package / "planning_handoff.json"
+        handoff = json.loads(handoff_path.read_bytes())
+        handoff["decision"] = record["decision"]
+        handoff["interaction_file_sha256"] = sha(path.read_bytes())
+        handoff_path.write_bytes(json.dumps(handoff).encode("utf-8"))
+        with self.assertRaisesRegex(Stage2Error, "operator-message-decision-mismatch"):
+            self.inspect(self.rehash(package), package)
+
     def test_reinspection_rechecks_report_binding_and_message_index(self):
         self.prepare()
         package = self.copy_package()
