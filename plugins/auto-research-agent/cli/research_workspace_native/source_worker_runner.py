@@ -454,9 +454,26 @@ class ContainedSourceJobRunner(SourceJobRunner):
         before saving; before the split it was caught by the next loop turn
         (<= 2 x 4.4 s). That wider window never ends in an external request or
         a durable write that skips a full pass, because each of those is
-        preceded by one; a result downloaded in that window is refused, not
-        saved. The worker gives the child no other external step, so no
+        preceded by one; a result downloaded in that window is refused: it is
+        not registered or adopted (the bytes stay in the private output
+        directory). The worker gives the child no other external step, so no
         network action has a smaller gate than before-dns / after-dns.
+
+        Count of full verifications in the acquisition stage: 14 + 2H, H being
+        the HTTP requests (18 for H=2). Server ``_job_current(verify=True)`` 2,
+        claim 1, ``current()`` before ``runner.run`` 1, runner 7 + 2H (run
+        entry, before launch, before resume, one per gate G = 1 + 2H, after the
+        child exits, after the receipt is validated, before the outcome is
+        written), ``finish`` 1, ``saved_current`` 2. The count does not grow
+        with polling.
+
+        Known limits: at about 9 s per full verification (about 4.5 s once a
+        query-owned run replays its ledger only once), H >= 10 would exceed the
+        300 s cap without that single replay (H >= 20 with it). The later saved
+        pipeline stage adds at least 25 more checks (not measured) and shares
+        the same deadline. The parse stage guard callback has no cheap form but
+        is already light (about 0.1 s, no ledger replay), so it is documented,
+        not changed.
         """
         if not full:
             callback = getattr(callback, "cheap", callback)
