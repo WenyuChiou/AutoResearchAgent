@@ -258,15 +258,21 @@ async function wikiChatLoad(app, force) {
  const key = here.ref + '|' + here.stage;
  ctl.loading = true;
  if (!ctl.state || force === 'visible') { ctl.phase = 'loading'; wikiChatPaint(app); }
- let state = null, error = '';
+ let state = null, error = '', held = false;
  try {
   const response = await fetch('/api/v9/chat/state?project=' + encodeURIComponent(here.ref) + '&stage=' + here.stage, {headers:wikiChatHeaders(false), cache:'no-store', credentials:'same-origin'});
   const value = await response.json().catch(() => ({}));
   if (response.ok && value.kind === 'V9HarnessConversation') state = value;
   else error = value.error || 'HTTP ' + response.status;
- } catch (exception) { error = String(exception.message || exception); }
+ } catch (exception) { held = exception?.v1HeldBy === 'write'; error = String(exception.message || exception); }
  ctl.loading = false;
  if (key !== ctl.key) return;
+ // held because a project write is out (real-gate.js realWriteHoldBlocks): nothing was sent; keep what is shown and read again later
+ if (held) {
+  clearTimeout(ctl.pollTimer);
+  ctl.pollTimer = setTimeout(() => { if (key === ctl.key && ctl.root?.isConnected) wikiChatLoad(app); }, wikiChatAskPollMs);
+  return;
+ }
  if (state) { ctl.state = state; ctl.phase = 'ready'; ctl.error = ''; } else { ctl.phase = 'error'; ctl.error = error; }
  wikiChatPaint(app);
  clearTimeout(ctl.pollTimer);

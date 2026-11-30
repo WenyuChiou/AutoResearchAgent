@@ -385,7 +385,7 @@ function realActHintPeek(){return realActHint&&Date.now()-realActHint.at<=400?re
 function realActHintTake(){const id=realActHintPeek();realActHint=null;return id;}
 function realActSet(act){clearTimeout(realActTimer);rt.act=act;return act;}
 function realActBegin(id,tail,body){
- const act=realActSet({id,ref:rt.ref,tail,state:'busy',slow:false,t0:Date.now(),decision:body?.decision,work:body?.work_ref});
+ const act=realActSet({id,ref:rt.ref,tail,state:'busy',slow:false,t0:Date.now(),decision:body?.decision,work:body?.work_ref,operation:typeof body?.operation==='string'?body.operation:undefined});
  realActTimer=setTimeout(()=>{if(rt.act===act&&act.state==='busy'){act.slow=true;livePaint();}},realActSlowMs);
  return act;
 }
@@ -605,7 +605,8 @@ function realHoldSync(){
  realHoldsLoad();
  const ref=rt.ref,now=Date.now(),jobs=realLongJobs().filter(j=>realIsHold(j.kind)),keys=new Set(jobs.map(j=>j.key));
  // batch holds are settled by status reads only (realBatchSync, realBatchProbe), never by an overview that cannot show a batch
- for(const [key,hold] of realHolds)if(hold.ref===ref&&hold.kind!=='batch'&&!keys.has(key))realHolds.delete(key);
+ // nor write-in-flight records (real-gate.js realWriteHoldStart): only the write that made one removes it
+ for(const [key,hold] of realHolds)if(hold.ref===ref&&hold.kind!=='batch'&&hold.kind!=='write'&&!keys.has(key))realHolds.delete(key);
  for(const job of jobs){
   if(job.kind==='batch')continue;
   const old=realHolds.get(job.key);
@@ -618,7 +619,7 @@ function realHoldSync(){
 function realHoldInFlight(){return realHoldActive();}
 // The sentence shown while a hold is on: seconds left are worked out when it is drawn.
 function realLongPauseNote(){
- const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.until>now);
+ const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.kind!=='write'&&hold.until>now); // a write in flight has its own line beside its button
  if(!live.length)return null;
  const until=Math.max(...live.map(hold=>hold.until));
  return {until,seconds:Math.max(0,Math.ceil((until-now)/1000)),estimated:live.some(hold=>hold.estimated),afterRead:live.some(hold=>hold.afterRead),unknown:live.some(hold=>hold.kind==='unknown'),batch:live.every(hold=>hold.kind==='batch'),unreadable:typeof realBatchUnreadable==='function'&&realBatchUnreadable()};
@@ -626,7 +627,8 @@ function realLongPauseNote(){
 // true: do not read /overview on this tick
 function realRefreshPaused(){
  const now=Date.now();
- if(realHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
+ // a project write is out in this or another tab (real-gate.js realWriteHoldStart): a read now would only queue behind it
+ if(realHoldActive(now)||realWriteHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
  if(realHolds.size){
   realHoldsLoad(); // another tab may have settled or renewed them
   if(realHoldActive(now))return true;
@@ -743,8 +745,9 @@ function realGrayWrites(app){
   if(button.dataset)button.dataset.wsHeld='1';
  }
 }
-// The seconds count down on the page without any request.
-if(typeof setInterval==='function')setInterval(()=>{try{for(const span of apps[0].el.querySelectorAll('[data-ws-hold-until]'))span.textContent=String(Math.max(0,Math.ceil((Number(span.dataset.wsHoldUntil)-Date.now())/1000)));}catch(_){}},1000);
+// The seconds count down on the page without any request; the seconds a write has been waiting (wsActText, data-ws-act-since) count up.
+const realActWaited=since=>String(Math.max(0,Math.floor((Date.now()-Number(since))/1000)));
+if(typeof setInterval==='function')setInterval(()=>{try{for(const span of apps[0].el.querySelectorAll('[data-ws-hold-until]'))span.textContent=String(Math.max(0,Math.ceil((Number(span.dataset.wsHoldUntil)-Date.now())/1000)));}catch(_){}try{for(const span of apps[0].el.querySelectorAll('[data-ws-act-since]'))span.textContent=realActWaited(span.dataset.wsActSince);}catch(_){}},1000);
 // ---- Waiting for the result of a write. A write that the service only dispatched or queued (realOutcome) is read again, on the
 // timer, until the overview shows an end or REAL_WAIT_LIMIT_MS has passed; the page says it is waiting, then says it gave up.
 // "End" = nothing is in flight any more and the overview either was seen busy meanwhile or differs from the one read before the write
@@ -798,9 +801,20 @@ liveRequest=async function(path,body,...rest){
  realReqSeq++;
  if(!body){const value=await realOldRequest(path,body,...rest);if(/\/overview$/.test(String(path)))realLastOverviewAt=Date.now();return value;}
  realPostSeq++;
+ // while it is out, the polls of every tab wait (real-gate.js realWriteHoldStart); its record goes before the caller's follow-up read
+ const writeHold=realWriteHoldFor(path);
  try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path,value};return value;}
  catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
+ finally{if(writeHold)realWriteHoldEnd(writeHold);}
 };
+// A project write (not stop or cancel: those are quick and must stay reachable) gets a write-in-flight record; the key comes back.
+function realWriteHoldFor(path){
+ const url=String(path);
+ if(!liveReal()||!/^\/api\/projects(?:[\/?]|$)/.test(url)||REAL_STOP_ROUTE.test(url))return null;
+ const m=url.match(/^\/api\/projects\/([^\/?]+)(?:\/([^?]*))?/);
+ let ref=null;try{ref=m?decodeURIComponent(m[1]):null;}catch(_){}
+ return realWriteHoldStart(ref,m?m[2]||'':'create');
+}
 // The researcher's own words, written on the page. Without them no authorization is sent.
 function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();realActNotSent(realActHintPeek(),'','reason-required');realFocusReason(action);}return words;}
 // The reason box lives in a card that may be folded: open the fold and put the cursor in the box, instead of only reporting the error.

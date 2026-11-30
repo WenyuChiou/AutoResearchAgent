@@ -33,16 +33,18 @@ function realGateKind(url,method){
 // change it, and write it back (realHoldsSave), so one tab does not bring back a record another tab has settled.
 const REAL_HOLD_STORE='v1-long-holds',REAL_HOLD_KEEP_MS=10*60*1000;
 const realHolds=new Map();
+// A write-in-flight record (kind 'write', realWriteHoldStart below) holds nothing past its expiry, so it is not kept after it.
+const realHoldKeep=hold=>hold&&hold.kind==='write'?0:REAL_HOLD_KEEP_MS;
 function realHoldsLoad(){
  let rows=[];
  try{rows=JSON.parse(localStorage.getItem(REAL_HOLD_STORE)||'[]');}catch(_){rows=null;}
  if(!Array.isArray(rows))return; // storage unreadable: keep what this tab knows
  const now=Date.now();realHolds.clear();
- for(const row of rows)if(Array.isArray(row)&&typeof row[0]==='string'&&row[1]&&Number.isFinite(row[1].until)&&row[1].until>now-REAL_HOLD_KEEP_MS)realHolds.set(row[0],row[1]);
+ for(const row of rows)if(Array.isArray(row)&&typeof row[0]==='string'&&row[1]&&Number.isFinite(row[1].until)&&row[1].until>now-realHoldKeep(row[1]))realHolds.set(row[0],row[1]);
 }
 function realHoldsSave(){
  const now=Date.now();
- for(const [key,hold] of realHolds)if(!(hold.until>now-REAL_HOLD_KEEP_MS))realHolds.delete(key);
+ for(const [key,hold] of realHolds)if(!(hold.until>now-realHoldKeep(hold)))realHolds.delete(key);
  try{if(realHolds.size)localStorage.setItem(REAL_HOLD_STORE,JSON.stringify([...realHolds]));else localStorage.removeItem(REAL_HOLD_STORE);}catch(_){}
 }
 realHoldsLoad();
@@ -51,7 +53,47 @@ if(typeof window==='object'&&window&&typeof window.addEventListener==='function'
  realHoldsLoad();
  if(typeof livePaint==='function')try{livePaint();}catch(_){}
 });
-const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.until>now);
+// Long-job holds (source fetch, reading, batch...): what the hold bar, the greyed writes, livePost's refusal and the stop confirm are about.
+// A write-in-flight record is not one of them (realWriteHoldActive below).
+const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.kind!=='write'&&hold.until>now);
+// ---- Write in flight. Every project write waits for the intake lock and some run 1-2 minutes under it (repeated full ledger validation:
+// model authorize/run, claim, coverage, checkpoint, prepare-delivery, deliver). A poll sent meanwhile only queues behind it and then
+// takes the lock for 10-45 s itself, so the page's own follow-up read comes later still. While one of this page's writes is out
+// (real-runtime.js liveRequest, the POST branch) a record {ref, kind:'write', tail, tab, until, origin:'write'} sits in the same shared
+// list: every tab of the Host sees it (their reads queue behind the same lock) and pauses its polls, nothing else.
+//   held:     the automatic /overview refresh (real-runtime.js realRefreshPaused, liveRefresh) and the polled reads REAL_WRITE_HELD_READ
+//             (overview, progression status, chat state) sent outside a let-through refresh and not asked for by the researcher
+//   not held: writes (the write itself, stop and cancel, another tab's write: they queue as before), reads the researcher asked for,
+//             one-off reads (a Stage page, a paper record, the Harness record: held they would fail with no automatic retry)
+// The record is removed by its own key when the write returns (any outcome) and on pagehide; until is a safety expiry for a tab that
+// is gone without either (REAL_WRITE_HOLD_S: the longest writes take about 2 minutes; a write still out after it is no worse off than
+// before this record existed: the polls queue again).
+const REAL_WRITE_HOLD_S=180;
+const REAL_WRITE_HELD_READ=/^\/api\/projects\/[^\/?]+\/(?:overview|progression)(?:[?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)/;
+const realWriteTab='tab-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+let realWriteSeq=0;
+const realWriteHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.kind==='write'&&hold.until>now);
+function realWriteHoldStart(ref,tail){
+ const key='write:'+realWriteTab+':'+(++realWriteSeq);
+ realHoldsLoad();
+ realHolds.set(key,{ref:typeof ref==='string'?ref:null,kind:'write',tail:String(tail||''),tab:realWriteTab,until:Date.now()+REAL_WRITE_HOLD_S*1000,estimated:true,origin:'write',afterRead:false});
+ realHoldsSave();
+ return key;
+}
+// Only the record this write made goes: any other record (a batch or long-job hold, another tab's or another project's) is left as it is.
+function realWriteHoldEnd(key){
+ realHoldsLoad();
+ if(realHolds.delete(key))realHoldsSave();
+}
+function realWriteHoldBlocks(url,now=Date.now()){
+ return realUserRead===0&&realReadDepth===0&&now>=realConfirmUntil&&REAL_WRITE_HELD_READ.test(String(url))&&realWriteHoldActive(now);
+}
+if(typeof window==='object'&&window&&typeof window.addEventListener==='function')window.addEventListener('pagehide',()=>{
+ realHoldsLoad();
+ let mine=false;
+ for(const [key,hold] of realHolds)if(hold.kind==='write'&&hold.tab===realWriteTab){realHolds.delete(key);mine=true;}
+ if(mine)realHoldsSave();
+});
 // Reads the researcher let through: one refresh (realReadDepth), the confirm box (realConfirmUntil), the policy's own read at a hold's
 // limit (realReadWindowUntil).
 let realReadDepth=0,realReadWindowUntil=0,realConfirmUntil=0;
@@ -73,7 +115,7 @@ function realGateHeld(kind,user){
 const REAL_BATCH_STATUS=/^\/api\/projects\/[^\/?]+\/progression(?:[?]|$)/;
 function realBatchStatusRead(url,method,now=Date.now()){
  if(String(method||'GET').toUpperCase()!=='GET'||!REAL_BATCH_STATUS.test(String(url)))return false;
- const live=[...realHolds.values()].filter(hold=>hold.until>now);
+ const live=[...realHolds.values()].filter(hold=>hold.kind!=='write'&&hold.until>now); // a write in flight is judged by realWriteHoldBlocks
  return live.length>0&&live.every(hold=>hold.kind==='batch');
 }
 const realNativeFetch=typeof fetch==='function'?fetch:null;
@@ -85,5 +127,7 @@ if(realNativeFetch)fetch=function(url,init){
   queueMicrotask(()=>{try{realGateHeld(kind,user);}catch(_){}});
   return Promise.reject(error);
  }
+ // a poll while a write is out: not sent, and no status line (the poll comes again; the write's own follow-up read is not held)
+ if(kind==='read'&&realWriteHoldBlocks(url)){const error=new Error('read-held-by-write');error.v1Held=true;error.v1HeldBy='write';return Promise.reject(error);}
  return realNativeFetch.apply(this,arguments);
 };
