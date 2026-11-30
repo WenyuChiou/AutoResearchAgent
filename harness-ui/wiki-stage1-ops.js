@@ -58,6 +58,7 @@ const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:309
  'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:314
+ 'truncation-acknowledgment-human-only': ['只有研究者本人能确认截断；这次确认不是从研究者自己的页面发出的（例如代理的自动记账），服务没有接受，也没有写入。', '在这个页面上由你本人勾选确认并写明理由。'], // project_stage1_coverage.py receipt branch, the Host human-only rule (#604); known here ahead of the backend
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
  'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],
@@ -175,8 +176,19 @@ function realHoldMount(app){
   if(html){const host=app.el.querySelector('.hs-content')||app.el;if(typeof host.insertAdjacentHTML==='function')host.insertAdjacentHTML('afterbegin',html);}
  }catch(_){}
 }
+// Writes that run the backend's full ledger validation under the intake lock (1-2 minutes on real data). Named by the request tail
+// (the request kinds of runtime.js liveReceiptBound plus the delivery steps); models/authorize only for a paper reading.
+const WS_HEAVY_WRITES = new Set(['models/actions', 'stage1/claim', 'stage1/source-claim', 'stage1/coverage', 'stage1/checkpoint', 'stage1/prepare-delivery', 'stage1/recover-delivery', 'stage1/deliver']);
+function wsHeavyWrite(a) { return WS_HEAVY_WRITES.has(a.tail) || (a.tail === 'models/authorize' && a.operation === 'read-paper'); }
+// The second line of a slow write: what kind of wait it is (no promised duration) and the seconds waited so far, which count up on the
+// page (real-runtime.js, data-ws-act-since).
+function wsActSlowText(a) {
+ const n = '\u0001', t0 = Number(a.t0) || Date.now(), waited = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+ const wait = esc(v1t('已等待 {n} 秒', {n})).replace(n, `<span data-ws-act-since="${t0}">${waited}</span>`);
+ return `${esc(wsHeavyWrite(a) ? v1t('这类写入要做完整校验，可能需要一两分钟。请不要重复点。') : v1t('服务较忙，仍在等待。请不要重复点。'))} ${wait}`;
+}
 function wsActText(a, reason) {
- if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
+ if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + wsActSlowText(a) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
  if (a.state === 'done' && ['dispatched', 'queued', 'accepted'].includes(a.outcome) && wsLongPause()) return `${wsTag('run', v1t('正在等结果'))} ${esc(wsLongPauseText())} ${wsRefreshBtn()}`;
  if (a.state === 'done' && a.waiting) return `${wsTag('run', v1t('正在等结果'))} ${esc(v1t('正在等结果：服务已收下这次提交，页面会定期读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。', {n: a.reads || 1}))}`;
  if (a.state === 'done' && a.waitTimedOut) return `${wsTag('block', v1t('还没有结果'))} ${esc(v1t('等了 {n} 分钟（作业暂停读取的时间不算），结果仍然没有出现：服务还没有给出这次提交的结果，页面不再为这次提交自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。', {n: a.waitMinutes || 5}))} ${wsRefreshBtn()}`;
@@ -276,7 +288,8 @@ async function wsProgLoad(force=false) {
   else next = {key, state:'error', code:value.error || 'HTTP ' + response.status};
  } catch (error) {
   // The long-job gate (renderer/src/real-gate.js) held the read back: keep the last answer and try again later.
-  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : wsProgFailed(old, key, String(error.message || error));
+  // A write in flight (real-gate.js realWriteHoldBlocks) holds it too; an error answer (a failed advance) is kept, not replaced.
+  next = error?.v1Held ? (old?.state === 'read' || old?.state === 'error' ? {...old} : {key, state:'held', by:error.v1HeldBy === 'write' ? 'write' : 'job'}) : wsProgFailed(old, key, String(error.message || error));
  }
  if (ref !== rt.ref || wsProgKey() !== key) return;
  next.revision = revision; next.at = Date.now();
@@ -407,7 +420,7 @@ function wsAuto() {
   if (Object.hasOwn(wsResumeBlocked, prog.code)) return {kind:'block', label:v1t('不能续跑'), text:wsResumeBlocked[prog.code], button:null, installed:true, blocked:true, raw:prog.code};
   return {kind:'err', label:v1t('出错'), text:v1t('读取或推进时出错，没有重复执行'), button:null, installed:true, raw:prog.code};
  }
- if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
+ if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:prog.by === 'write' ? v1t('有一次提交正在保存，推进状态稍后再读') : v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
  const status = prog.value.status;
  const out = {installed:true, raw:status};
  // The last answer was running and the reads since failed: the hold stays, and the page says it cannot read the progress now.
@@ -802,7 +815,8 @@ function wsAgentDeliveryNote() {
 const wsTruncationStatus = v1Lazy({
  'not-truncated': '已读全：provider 报告的总数证明这条查询读完了',
  'truncated': '只读了前面的结果，还没有确认',
- 'acknowledged': '靠确认通过、不完整'
+ 'acknowledged': '靠确认通过、不完整',
+ 'agent-acknowledged': '代理提交的确认，不算有效确认：仍按只读了前面的结果处理，需要你本人确认'
 });
 // The totals the backend trusts (stage1_coverage/rounds.py:15 TRUSTED_TOTAL_SOURCES) and the words Core refuses as a reason once the
 // reason is lower-cased and reduced to letters and digits (rounds.py:19-39 PLACEHOLDERS, :300-306). test_truncation_ack_shapes.py keeps
@@ -837,8 +851,9 @@ function wsAckProblem(reason, minimum) {
 }
 // The truncated backends the backend listed, when this query can be confirmed; else null. Only a query the provider total proves was
 // cut off can be confirmed, and not one where a source with no total filled the cap (rounds.py:234-266, 297).
+// An agent-recorded acceptance never counts (rounds.py truncation() -> agent-acknowledged); the researcher can still confirm it.
 function wsAckKnown(truncation) {
- if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated') return null;
+ if (!truncation || typeof truncation !== 'object' || (truncation.status !== 'truncated' && truncation.status !== 'agent-acknowledged')) return null;
  const known = truncation.known_truncated_backends;
  if (!Array.isArray(known) || !known.length) return null;
  if (wsAckCapped(truncation)) return null;
