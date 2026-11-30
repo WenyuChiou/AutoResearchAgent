@@ -45,7 +45,7 @@ class SourceJobDeadline:
 
     def __init__(self, service, job):
         self.service = service
-        self.job_binding_sha256 = job["job_binding_sha256"]
+        self.job_binding_sha256 = job.get("job_binding_sha256")  # no id: no credit
         self.wall_end = job["binding"]["deadline_at"]
         self.utc_end = datetime.fromisoformat(
             job["transport_request"]["deadline_utc"].replace("Z", "+00:00")
