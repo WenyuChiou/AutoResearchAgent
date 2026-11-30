@@ -517,7 +517,10 @@ def validate_run_scoped(root, *, verify_runtime=True, runtime_verified_pin=None)
     """``validate_run`` that replays one unchanged ledger once per READ request.
 
     ``runtime_verified_pin`` is passed through to ``validate_run``; see there.
-    It never selects or keys a cached report.
+    It never selects or keys a cached report. Inside a read request a valid
+    report produced with it can still be stored in that request's store and
+    reused by a later caller of the same request, as any report can; the read
+    scope reuses runtime identity within the request anyway.
 
     The replay is always marked as local verification when a meter is active
     (deterministic local computation: no callbacks, subprocess, network or
