@@ -16,7 +16,7 @@ sys.path[:0] = [str(HERE.parent / "cli"), str(HERE)]
 from stage2_common import Stage2Error
 from stage2_workflow.operator_message import OPERATOR_MESSAGE_FILE
 from stage3_plan.__main__ import main
-from stage3_plan.contracts import Stage3Error
+from stage3_plan.contracts import Stage3Error, canonical_bytes
 from stage3_plan.decision import OPERATOR_NOTE
 
 
@@ -34,7 +34,8 @@ def normalized_sha(data):
     return sha(re.sub(rb"[0-9a-f]{64}", label, data))
 
 
-# Generated on origin/main 99b34a64 (before operator-user-message existed) from
+# Generated on origin/main 99b34a64 (before operator-user-message existed; the
+# values are unchanged on d7d47bd0, the base this change was rebased onto) from
 # the test_stage3_plan_decision fixture. The saved plan manifest binds the
 # plugin code bytes, so hashes are replaced by first-occurrence labels; every
 # key, text value, version and the equality pattern of hashes stay byte-exact.
@@ -67,6 +68,7 @@ class Stage3OperatorDecisionTests(unittest.TestCase):
                 "captured_at": "2026-11-30T00:00:00Z",
             },
             "user_text": self.text,
+            "decision": "confirm",
             "report": {
                 "plan_manifest_sha256": self.manifest,
                 "review_sha256": self.review,
@@ -155,8 +157,47 @@ class Stage3OperatorDecisionTests(unittest.TestCase):
             "operator-message-receipt-mismatch", expected_message_sha256="0" * 64
         )
 
-    def test_missing_external_hash_is_rejected(self):
-        self.reject("operator-message-receipt-mismatch", expected_message_sha256=None)
+    def test_missing_or_uppercase_external_hash_is_rejected(self):
+        self.reject("operator-message-receipt-format", expected_message_sha256=None)
+        self.reject(
+            "operator-message-receipt-format",
+            expected_message_sha256=sha(self.message.read_bytes()).upper(),
+        )
+
+    def test_file_decision_must_equal_command_decision(self):
+        for recorded, requested in (("revise", "confirm"), ("confirm", "defer")):
+            with self.subTest(recorded=recorded, requested=requested):
+                path = self.write(self.value(decision=recorded), f"{recorded}.json")
+                self.reject(
+                    "operator-message-decision-mismatch", path=path, decision=requested
+                )
+
+    def test_needs_revision_blocks_confirm_but_records_revise_and_defer(self):
+        from test_stage3_plan_decision import semantic_review
+
+        review = semantic_review(
+            self.base.plan, self.base.intake, status="needs-revision"
+        )
+        review_path = self.base.root / "needs-revision-review.json"
+        review_path.write_bytes(canonical_bytes(review))
+        self.review = sha(review_path.read_bytes())
+        path = self.write(self.value(), "confirm-needs-revision.json")
+        self.reject(
+            "unresolved semantic/core blockers", path=path, review_path=review_path
+        )
+        for choice in ("revise", "defer"):
+            with self.subTest(choice=choice):
+                path = self.write(self.value(decision=choice), f"{choice}.json")
+                output = self.base.root / f"decision-{choice}"
+                record = self.decide(
+                    path, review_path=review_path, decision=choice, output_dir=output
+                )
+                self.assertEqual(record["decision"], choice)
+                self.assertEqual(record["plan_status"], "needs-revision")
+                self.assertEqual(
+                    record["decision_status"], "decision-recorded-operator-attested"
+                )
+                self.assertIsNone(record["host_verification"])
 
     def test_nonzero_message_index_is_rejected(self):
         for index in (1, False, 0.0):
@@ -258,6 +299,258 @@ class Stage3OperatorDecisionTests(unittest.TestCase):
         self.assertTrue(
             re.fullmatch(r"[0-9a-f]{64}", record["operator_message_sha256"])
         )
+
+
+class OperatorLineageChainTests(unittest.TestCase):
+    """A real Stage2 operator choice through planning, admission and a plan.
+
+    Only the planning callback is synthetic (no model is called); admission,
+    package inspection and the decision re-admission all use real packages.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import copy
+
+        from stage2_common import canonical_hash
+        from stage2_workflow import initialize_workflow, inspect_workflow
+        from stage2_workflow.interaction import record_interaction
+        from stage2_workflow.orchestration import prepare_review_batch
+        from stage2_workflow.planning_handoff import prepare_planning_handoff
+        from stage3_plan.intake import admit_intake
+        from stage3_plan.planner import draft_plan
+        from stage3_plan_fixtures import make_plan
+        from test_stage2_delivery import Stage2DeliveryTests
+        from test_stage2_scientific_argument import Stage2ScientificArgumentTests
+        from test_stage3_plan_decision import semantic_review
+
+        fixture = Stage2DeliveryTests(
+            "test_full_cycle_binds_package_and_preserves_embedded_checker"
+        )
+        fixture.setUp()
+        cls.addClassCleanup(fixture.doCleanups)
+        structured = Stage2ScientificArgumentTests(
+            "test_packet_2_5_is_opt_in_and_requires_a_core_closed_argument"
+        )
+        structured.setUp()
+        cls.addClassCleanup(structured.doCleanups)
+        fixture.packet = copy.deepcopy(structured.packet)
+        fixture.sources = structured.fixture.source_root
+        candidate = fixture.packet["candidates"][0]
+        candidate["candidate_id"] = "candidate-1"
+        for review in fixture.packet["prior_work_reviews"]:
+            review["candidate_id"] = candidate["candidate_id"]
+            review["candidate_sha256"] = canonical_hash(candidate)
+        fixture.packet_path.write_bytes(canonical_bytes(fixture.packet))
+        fixture.workflow = fixture.root / "structured-workflow"
+        initialize_workflow(
+            fixture.packet_path,
+            fixture.sources,
+            fixture.workflow,
+            {"model": "synthetic", "reasoning": "medium"},
+            {"path": "policy.json", "sha256": "a" * 64},
+            canonical_hash(fixture.packet),
+        )
+        fixture.state = inspect_workflow(fixture.workflow)
+        fixture.snapshot = fixture.state["latest_snapshot"]["event"]["payload"][
+            "snapshot_sha256"
+        ]
+        fixture.batch = prepare_review_batch(
+            fixture.packet,
+            fixture.snapshot,
+            [
+                {
+                    "candidate_id": candidate["candidate_id"],
+                    "candidate_version": candidate["version"],
+                    "included": True,
+                    "distance": 0,
+                    "reason": "Synthetic structured selection.",
+                }
+            ],
+            "structured-seed",
+        )
+        root = fixture.root.resolve()
+        delivery = root / "structured-delivery"
+        reviews, resolutions = fixture._complete_inputs()
+        evidence_id = fixture.packet["evidence"][0]["evidence_id"]
+        for row in reviews:
+            for finding in row["review"]["assessment"]["checks"].values():
+                finding["evidence_ids"] = [evidence_id]
+        resolution = resolutions["candidate_resolutions"][0]["resolution"]
+        resolution["evidence_ids"] = [evidence_id]
+        for finding in resolution["assessment"]["checks"].values():
+            finding["evidence_ids"] = [evidence_id]
+        resolution["review_sha256s"] = [
+            canonical_hash(row["review"]) for row in reviews
+        ]
+        manifest = fixture._build(delivery, reviews, resolutions)
+        quote = "Select candidate-1 version 1 for planning."
+        decision = {
+            "actor": "synthetic-relayed-user",
+            "kind": "select",
+            "user_text": quote,
+            "selected": [
+                {
+                    "candidate_id": "candidate-1",
+                    "candidate_version": candidate["version"],
+                }
+            ],
+            "conditions": [],
+            "unresolved": [],
+            "rationale": "Synthetic operator-relayed choice.",
+            "scope_or_resource_change": False,
+        }
+        message = root / "stage2-operator-message.json"
+        message.write_bytes(
+            json.dumps(
+                {
+                    "kind": "Stage2OperatorUserMessage",
+                    "schema_version": "1.0.0",
+                    "agent": {"kind": "claude-code", "version": "unknown"},
+                    "capture": {
+                        "method": "operator-transcribed",
+                        "captured_at": "2026-11-30T00:00:00Z",
+                    },
+                    "user_text": quote,
+                    "decision": decision,
+                    "report": {
+                        "delivery_manifest_sha256": manifest["manifest_sha256"],
+                        "workflow_head_sha256": manifest["workflow_head_sha256"],
+                    },
+                }
+            ).encode("utf-8")
+        )
+        interaction = root / "operator-interaction"
+        record_interaction(
+            fixture.workflow,
+            delivery,
+            manifest["manifest_sha256"],
+            decision,
+            message,
+            0,
+            "operator-choice",
+            interaction,
+            inspect_workflow(fixture.workflow)["head_sha256"],
+            input_origin="operator-user-message",
+            expected_message_sha256=sha(message.read_bytes()),
+        )
+        cls.package = root / "operator-planning"
+        prepared = prepare_planning_handoff(
+            delivery,
+            interaction,
+            expected_delivery_manifest_sha256=manifest["manifest_sha256"],
+            expected_interaction_file_sha256=sha(
+                (interaction / "interaction.json").read_bytes()
+            ),
+            output_dir=cls.package,
+        )
+        cls.delivery = delivery
+        cls.pin = prepared["manifest"]["manifest_sha256"]
+        cls.package_version = prepared["manifest"]["schema_version"]
+        cls.intake = admit_intake(
+            cls.package, delivery, expected_manifest_sha256=cls.pin
+        )
+        plan = make_plan()
+        plan.update(
+            plan_id="plan-operator-lineage",
+            source_manifest_sha256=cls.pin,
+            selected_candidates=copy.deepcopy(cls.intake["selected_candidates"]),
+            questions=copy.deepcopy(cls.intake["questions"]),
+        )
+        ref = cls.intake["questions"][0]["question_ref"]
+        plan["question_plans"][0]["question_ref"] = ref
+        for row in plan["designs"] + plan["analyses"] + plan["results"]:
+            row["question_refs"] = [ref]
+        # The structured fixture admits no Stage2 resource; propose one instead.
+        plan["resources"][0].update(
+            origin="proposed",
+            availability="unknown",
+            uncertainties=["Access to this proposed material is not established."],
+        )
+        plan["question_plans"][0]["resource_uses"][0]["status"] = "unknown"
+        plan["question_plans"][0]["blockers"] = [
+            "Access to the proposed material is unknown."
+        ]
+        callback = Mock(
+            return_value={
+                "raw_response": canonical_bytes(plan),
+                "provenance": {"kind": "synthetic"},
+            }
+        )
+        callback.request_context = {"kind": "synthetic-operator-lineage"}
+        cls.output = root / "operator-plan"
+        cls.saved = draft_plan(
+            cls.package,
+            delivery,
+            expected_manifest_sha256=cls.pin,
+            output_dir=cls.output,
+            callback=callback,
+            configuration={"model": "synthetic-model", "reasoning": "medium"},
+            plan_id=plan["plan_id"],
+        )
+        cls.root = root
+        cls.review_path = root / "operator-plan-review.json"
+        cls.review_path.write_bytes(
+            canonical_bytes(
+                semantic_review(cls.saved["artifacts"]["plan.json"], cls.intake)
+            )
+        )
+        cls.native = root / "native-plan-message.jsonl"
+        cls.text = "Confirm this displayed synthetic plan version 1 for planning only."
+        cls.native.write_text(
+            json.dumps(
+                {
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": cls.text},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def decide(self, name, **extra):
+        from stage3_plan.decision import record_plan_decision
+
+        return record_plan_decision(
+            self.output,
+            expected_manifest_sha256=self.saved["manifest"]["manifest_sha256"],
+            review_path=self.review_path,
+            expected_review_sha256=sha(self.review_path.read_bytes()),
+            native_message=self.native,
+            message_index=0,
+            user_text=self.text,
+            decision="defer",
+            output_dir=self.root / name,
+            planning_package=self.package,
+            delivery_dir=self.delivery,
+            expected_source_manifest_sha256=self.pin,
+            **extra,
+        )
+
+    def test_saved_plan_carries_the_operator_lineage(self):
+        self.assertEqual(self.package_version, "1.2.0")
+        request = self.saved["artifacts"]["request.json"]
+        self.assertEqual(request["admission_scope"], "strict-selected")
+        self.assertEqual(
+            request["intake"]["input_origin"]["kind"], "operator-user-message"
+        )
+
+    def test_native_decision_with_host_verifier_is_rejected_for_operator_lineage(self):
+        verifier = Mock(side_effect=AssertionError("must not be called"))
+        with self.assertRaisesRegex(
+            Stage3Error, "operator-attested Stage2 selection cannot use"
+        ):
+            self.decide("verified-decision", verify_decision=verifier)
+        verifier.assert_not_called()
+        self.assertFalse((self.root / "verified-decision").exists())
+
+    def test_native_decision_without_verifier_stays_pending(self):
+        record = self.decide("pending-decision")
+        self.assertEqual(record["schema_version"], "1.0.0")
+        self.assertEqual(
+            record["decision_status"], "decision-recorded-pending-host-verification"
+        )
+        self.assertIsNone(record["host_verification"])
+        self.assertIs(record["identity_authenticated"], False)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,9 @@ from .operator_message import (
     OPERATOR_MESSAGE_FILE,
     OPERATOR_ORIGIN,
     OPERATOR_VERSION,
+    check_receipt,
     operator_origin,
+    read_operator_file,
     read_operator_message,
 )
 from .store import _workflow_bytes, finish_action, inspect_workflow, start_action
@@ -244,7 +246,13 @@ def record_interaction(
     """Append one user decision through existing action records, retaining its source."""
     state = inspect_workflow(run_dir, expected_head)
     delivery = inspect_delivery(delivery_dir, manifest_sha256)
-    raw = Path(message_path).read_bytes()
+    # Only the new operator source adds the bounded, no-symlink read; the
+    # native-codex and ProjectHost reads are unchanged.
+    raw = (
+        read_operator_file(message_path)
+        if input_origin == OPERATOR_ORIGIN
+        else Path(message_path).read_bytes()
+    )
     origin = None
     message_file = "native-user-message.jsonl"
     settings = SETTINGS
@@ -288,11 +296,7 @@ def record_interaction(
             "input_origin": input_origin,
         }
     elif input_origin == OPERATOR_ORIGIN:
-        _require(
-            isinstance(expected_message_sha256, str)
-            and hashlib.sha256(raw).hexdigest() == expected_message_sha256,
-            "operator-message-receipt-mismatch",
-        )
+        check_receipt(raw, expected_message_sha256)
         _require(
             type(message_index) is int and message_index == 0,
             "operator-message-index",
@@ -309,7 +313,8 @@ def record_interaction(
                     "workflow_head_sha256": delivery["manifest"][
                         "workflow_head_sha256"
                     ],
-                }
+                },
+                "decision": decision,
             },
         )
         origin = operator_origin(message)

@@ -8,6 +8,7 @@ from stage2_workflow.operator_message import (
     OPERATOR_MESSAGE_FILE,
     OPERATOR_ORIGIN,
     STAGE3_KIND,
+    check_receipt,
     operator_origin,
     read_operator_message,
 )
@@ -53,6 +54,18 @@ def record_plan_decision(
     if plan is None:
         raise Stage3Error("failed/incomplete generation has no confirmable plan")
     intake = saved["artifacts"]["request.json"]["intake"]
+    upstream = intake.get("input_origin")
+    if (
+        verify_decision is not None
+        and isinstance(upstream, dict)
+        and upstream.get("kind") == OPERATOR_ORIGIN
+    ):
+        # The plan rests on an operator-attested Stage2 choice; a later native
+        # confirmation must not launder that lineage into host-verified.
+        raise Stage3Error(
+            "plan admitted from an operator-attested Stage2 selection cannot use "
+            "a trusted host verifier"
+        )
     from .intake import admit_intake
 
     current_intake = admit_intake(
@@ -80,14 +93,10 @@ def record_plan_decision(
         raise Stage3Error("unresolved semantic/core blockers prevent plan confirmation")
     raw = read_bytes(native_message)
     if message_origin == OPERATOR_ORIGIN:
-        if (
-            not isinstance(expected_message_sha256, str)
-            or hashlib.sha256(raw).hexdigest() != expected_message_sha256
-        ):
-            raise Stage3Error("operator-message-receipt-mismatch")
         if type(message_index) is not int or message_index != 0:
             raise Stage3Error("operator-message-index")
         try:
+            check_receipt(raw, expected_message_sha256)
             message = read_operator_message(
                 raw,
                 kind=STAGE3_KIND,
@@ -95,7 +104,8 @@ def record_plan_decision(
                     "report": {
                         "plan_manifest_sha256": expected_manifest_sha256,
                         "review_sha256": expected_review_sha256,
-                    }
+                    },
+                    "decision": decision,
                 },
             )
         except Stage2Error as error:

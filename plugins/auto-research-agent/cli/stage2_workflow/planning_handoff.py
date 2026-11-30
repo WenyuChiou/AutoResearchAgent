@@ -150,7 +150,8 @@ def _validate_interaction(
                     "workflow_head_sha256": delivery["manifest"][
                         "workflow_head_sha256"
                     ],
-                }
+                },
+                "decision": record["decision"],
             },
         )
         origin = operator_origin(message)

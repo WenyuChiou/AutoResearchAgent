@@ -43,7 +43,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def operator_message(manifest, **changes):
+def operator_message(manifest, decision=None, **changes):
     value = {
         "kind": "Stage2OperatorUserMessage",
         "schema_version": "1.0.0",
@@ -53,6 +53,7 @@ def operator_message(manifest, **changes):
             "captured_at": "2026-11-30T00:00:00+00:00",
         },
         "user_text": QUOTE,
+        "decision": deepcopy({"user_text": QUOTE} if decision is None else decision),
         "report": {
             "delivery_manifest_sha256": manifest["manifest_sha256"],
             "workflow_head_sha256": manifest["workflow_head_sha256"],
@@ -94,6 +95,10 @@ class OperatorFixture:
         )
         self.counter = 0
 
+    def message(self, **changes):
+        changes.setdefault("decision", self.decision)
+        return operator_message(self.manifest, **changes)
+
     def write(self, value=None, raw=None):
         self.counter += 1
         path = self.f.root / f"operator-message-{self.counter}.json"
@@ -102,7 +107,8 @@ class OperatorFixture:
 
     def record(self, path, *, action_id="operator-choice", output=None, **options):
         options.setdefault("input_origin", "operator-user-message")
-        options.setdefault("expected_message_sha256", sha(path.read_bytes()))
+        if "expected_message_sha256" not in options:
+            options["expected_message_sha256"] = sha(path.read_bytes())
         return record_interaction(
             self.f.workflow,
             self.delivery,
@@ -194,11 +200,18 @@ class OperatorMessageParserTests(unittest.TestCase):
         self.assertRejected(encode(value), "operator-message-capture-method")
 
     def test_capture_time_without_timezone_is_rejected(self):
-        for stamp in ("2026-11-30T00:00:00", "yesterday", ""):
+        for stamp in (
+            "2026-11-30T00:00:00",
+            "yesterday",
+            "",
+            "20261130T000000Z",
+            "2026-11-30 00:00:00Z",
+            "2999-01-01T00:00:00Z",
+        ):
             with self.subTest(stamp=stamp):
                 value = operator_message(
                     self.manifest,
-                    capture={"method": "host-hook", "captured_at": stamp},
+                    capture={"method": "operator-transcribed", "captured_at": stamp},
                 )
                 self.assertRejected(encode(value), "operator-message-captured-at")
 
@@ -246,6 +259,92 @@ class OperatorMessageParserTests(unittest.TestCase):
         self.assertRejected(b'{"a": NaN}', "operator-message-json-invalid")
         self.assertRejected(valid.decode("utf-8"), "operator-message-bytes-required")
 
+    def test_host_hook_is_reserved_until_a_hook_ships(self):
+        value = operator_message(
+            self.manifest,
+            capture={"method": "host-hook", "captured_at": "2026-11-30T00:00:00Z"},
+        )
+        self.assertRejected(
+            encode(value), "operator-message-capture-method-not-yet-supported"
+        )
+
+    def test_user_text_rejects_control_and_display_spoofing_characters(self):
+        for char in ("\x00", "\x1b", "\x7f", "\x85", "\u202e", "\u2066", "\u2028"):
+            with self.subTest(char=repr(char)):
+                text = f"Select it{char} please."
+                value = operator_message(
+                    self.manifest, user_text=text, decision={"user_text": text}
+                )
+                self.assertRejected(
+                    encode(value), "operator-message-user-text-control-character"
+                )
+        text = "Line one\r\nLine two\twith a tab"
+        value = operator_message(
+            self.manifest, user_text=text, decision={"user_text": text}
+        )
+        self.assertEqual(read_operator_message(encode(value))["user_text"], text)
+
+    def test_agent_version_rejects_display_spoofing_characters(self):
+        for version in ("1\u202e0", "1\u2028", "1\x85"):
+            with self.subTest(version=repr(version)):
+                value = operator_message(
+                    self.manifest, agent={"kind": "other", "version": version}
+                )
+                self.assertRejected(encode(value), "operator-message-agent-version")
+
+    def test_decision_field_is_required_and_must_quote_user_text(self):
+        value = operator_message(self.manifest)
+        del value["decision"]
+        self.assertRejected(encode(value), "operator-message-shape")
+        for decision in ("confirm", {"user_text": "other"}, None):
+            with self.subTest(decision=decision):
+                value = operator_message(self.manifest)
+                value["decision"] = decision
+                self.assertRejected(encode(value), "operator-message-decision")
+
+    def test_decision_binding_is_type_strict(self):
+        decision = {"user_text": QUOTE, "selected": [{"candidate_version": True}]}
+        raw = encode(operator_message(self.manifest, decision=decision))
+        expected = {"user_text": QUOTE, "selected": [{"candidate_version": 1}]}
+        self.assertRejected(
+            raw, "operator-message-decision-mismatch", expected={"decision": expected}
+        )
+
+    def test_external_hash_format_and_mismatch_are_explained(self):
+        from stage2_workflow.operator_message import check_receipt
+
+        raw = encode(operator_message(self.manifest))
+        check_receipt(raw, sha(raw))
+        for value in (sha(raw).upper(), sha(raw)[:63], None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    Stage2Error, "operator-message-receipt-format"
+                ):
+                    check_receipt(raw, value)
+        with self.assertRaisesRegex(Stage2Error, "operator-message-receipt-mismatch"):
+            check_receipt(b"\xef\xbb\xbf" + raw, sha(raw))
+
+    def test_file_read_is_bounded_and_does_not_follow_symlinks(self):
+        from stage2_workflow.operator_message import read_operator_file
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaisesRegex(Stage2Error, "file-not-regular"):
+                read_operator_file(root)
+            big = root / "big.json"
+            big.write_bytes(b" " * 262145)
+            with self.assertRaisesRegex(Stage2Error, "operator-message-size"):
+                read_operator_file(big)
+            target = root / "target.json"
+            target.write_bytes(b"{}")
+            link = root / "link.json"
+            try:
+                link.symlink_to(target)
+            except OSError:
+                self.skipTest("symbolic links are not permitted on this host")
+            with self.assertRaisesRegex(Stage2Error, "file-not-regular"):
+                read_operator_file(link)
+
     def test_codex_shaped_journal_line_is_not_an_operator_file(self):
         line = {
             "type": "event_msg",
@@ -268,7 +367,7 @@ class OperatorRejectionTests(unittest.TestCase):
         self.assertEqual(inspect_workflow(self.fx.f.workflow)["head_sha256"], self.head)
 
     def reject(self, reason, path=None, **options):
-        path = path or self.fx.write(operator_message(self.fx.manifest))
+        path = path or self.fx.write(self.fx.message())
         output = self.fx.f.root / f"rejected-{self.fx.counter}"
         with self.assertRaisesRegex(Stage2Error, reason):
             self.fx.record(path, output=output, **options)
@@ -280,7 +379,7 @@ class OperatorRejectionTests(unittest.TestCase):
         )
 
     def test_missing_external_hash_is_rejected(self):
-        self.reject("operator-message-receipt-mismatch", expected_message_sha256=None)
+        self.reject("operator-message-receipt-format", expected_message_sha256=None)
 
     def test_nonzero_message_index_is_rejected(self):
         for index in (1, False, 0.0):
@@ -296,12 +395,12 @@ class OperatorRejectionTests(unittest.TestCase):
     def test_user_text_must_equal_decision_quote(self):
         decision = deepcopy(self.fx.decision)
         decision["user_text"] = "A different paraphrase."
-        self.reject("human-quote-mismatch", decision=decision)
+        self.reject("operator-message-decision-mismatch", decision=decision)
 
     def test_message_bound_to_another_report_is_rejected(self):
         for field in ("delivery_manifest_sha256", "workflow_head_sha256"):
             with self.subTest(field=field):
-                value = operator_message(self.fx.manifest)
+                value = self.fx.message()
                 value["report"][field] = "f" * 64
                 self.reject(
                     "operator-message-binding-mismatch", path=self.fx.write(value)
@@ -325,11 +424,32 @@ class OperatorRejectionTests(unittest.TestCase):
         self.reject("human-input-origin-unsupported", input_origin="operator")
 
     def test_codex_agent_is_rejected_through_record(self):
-        value = operator_message(
-            self.fx.manifest, agent={"kind": "codex", "version": "1"}
-        )
+        value = self.fx.message(agent={"kind": "codex", "version": "1"})
         self.reject(
             "operator-message-codex-uses-native-journal", path=self.fx.write(value)
+        )
+
+    def test_file_decision_must_equal_command_decision(self):
+        changed = deepcopy(self.fx.decision)
+        changed["conditions"] = ["A different condition"]
+        value = self.fx.message(decision=changed)
+        self.reject("operator-message-decision-mismatch", path=self.fx.write(value))
+
+    def test_uppercase_external_hash_is_rejected_with_reason(self):
+        path = self.fx.write(self.fx.message())
+        self.reject(
+            "operator-message-receipt-format",
+            path=path,
+            expected_message_sha256=sha(path.read_bytes()).upper(),
+        )
+
+    def test_directory_message_path_is_rejected(self):
+        directory = self.fx.f.root / "message-directory"
+        directory.mkdir(exist_ok=True)
+        self.reject(
+            "operator-message-file-not-regular",
+            path=directory,
+            expected_message_sha256="0" * 64,
         )
 
     def test_record_builder_rejects_unknown_origin_dictionary(self):
@@ -353,7 +473,7 @@ class OperatorRejectionTests(unittest.TestCase):
 class OperatorRecordTests(unittest.TestCase):
     def setUp(self):
         self.fx = OperatorFixture(self.addCleanup)
-        self.message = self.fx.write(operator_message(self.fx.manifest))
+        self.message = self.fx.write(self.fx.message())
         self.interaction = self.fx.f.root / "operator-choice"
         self.package = self.fx.f.root / "operator-planning"
 
@@ -442,7 +562,7 @@ class OperatorRecordTests(unittest.TestCase):
         self.assertTrue(again["reuse"])
         self.assertEqual(again["record"], first["record"])
         self.assertEqual(len(inspect_workflow(self.fx.f.workflow)["events"]), before)
-        changed = operator_message(self.fx.manifest)
+        changed = self.fx.message()
         changed["capture"]["captured_at"] = "2026-11-30T00:00:01+00:00"
         with self.assertRaisesRegex(Stage2Error, "input-conflict"):
             self.fx.record(self.fx.write(changed), output=self.fx.f.root / "unused2")
@@ -515,13 +635,17 @@ class OperatorRecordTests(unittest.TestCase):
                     {k: v for k, v in record.items() if k != "record_sha256"}
                 )
                 path.write_bytes(json.dumps(record, sort_keys=True).encode("utf-8"))
-                with self.assertRaises(Stage2Error):
+                reason = {
+                    "1.0.0": "unsupported-native-user-message",
+                    "1.1.0": "projecthost-submission-shape",
+                }[version]
+                with self.assertRaisesRegex(Stage2Error, reason):
                     self.inspect(self.rehash(package), package)
                 manifest_path = package / "planning_manifest.json"
                 manifest = json.loads(manifest_path.read_bytes())
                 manifest["schema_version"] = version
                 manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-                with self.assertRaises(Stage2Error):
+                with self.assertRaisesRegex(Stage2Error, "planning-package-file-set"):
                     self.inspect(self.rehash(package), package)
 
     def test_relabelled_interaction_cannot_be_prepared(self):
@@ -542,10 +666,29 @@ class OperatorRecordTests(unittest.TestCase):
     def test_replaced_message_file_is_rejected_by_inspection(self):
         self.prepare()
         package = self.copy_package()
-        changed = operator_message(self.fx.manifest)
-        changed["capture"]["method"] = "host-hook"
+        changed = self.fx.message()
+        changed["capture"]["captured_at"] = "2026-11-30T00:00:02+00:00"
         (package / OPERATOR_MESSAGE_FILE).write_bytes(encode(changed))
         with self.assertRaisesRegex(Stage2Error, "reconstruction-mismatch"):
+            self.inspect(self.rehash(package), package)
+
+    def test_reinspection_rechecks_report_binding_and_message_index(self):
+        self.prepare()
+        package = self.copy_package()
+        other = self.fx.message()
+        other["report"]["delivery_manifest_sha256"] = "f" * 64
+        (package / OPERATOR_MESSAGE_FILE).write_bytes(encode(other))
+        with self.assertRaisesRegex(Stage2Error, "operator-message-binding-mismatch"):
+            self.inspect(self.rehash(package), package)
+        package = self.copy_package()
+        path = package / "interaction.json"
+        record = json.loads(path.read_bytes())
+        record["message_index"] = 1
+        record["record_sha256"] = canonical_hash(
+            {k: v for k, v in record.items() if k != "record_sha256"}
+        )
+        path.write_bytes(json.dumps(record, sort_keys=True).encode("utf-8"))
+        with self.assertRaisesRegex(Stage2Error, "operator-message-index"):
             self.inspect(self.rehash(package), package)
 
     def test_direction_intent_chain_still_requires_projecthost_origin(self):
@@ -633,7 +776,7 @@ class OperatorCliTests(unittest.TestCase):
 
     def test_cli_records_operator_message_and_rejects_server_only_origin(self):
         fx = OperatorFixture(self.addCleanup)
-        path = fx.write(operator_message(fx.manifest))
+        path = fx.write(fx.message())
         digest = sha(path.read_bytes())
         head = inspect_workflow(fx.f.workflow)["head_sha256"]
         code, output, error = self.invoke(
@@ -694,7 +837,8 @@ def _canonical(value):
     ).encode("utf-8")
 
 
-# Generated on origin/main 99b34a64 (before operator-user-message existed) from
+# Generated on origin/main 99b34a64 (before operator-user-message existed; the
+# values are unchanged on d7d47bd0, the base this change was rebased onto) from
 # the same fixtures. Workflow events carry timestamps, so hashes and times are
 # replaced by first-occurrence labels; key order, text, versions, file names and
 # the equality pattern of hashes remain byte-exact.
