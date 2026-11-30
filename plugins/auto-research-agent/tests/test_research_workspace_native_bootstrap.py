@@ -500,7 +500,9 @@ class BootstrapTests(unittest.TestCase):
 
     def test_legacy_three_key_account_record_is_byte_identical(self):
         boot = self.bootstrap()
-        account = dict(type="chatgpt", email="synthetic@example.invalid", planType="pro")
+        account = dict(
+            type="chatgpt", email="synthetic@example.invalid", planType="pro"
+        )
         self.responses(account=dict(requiresOpenaiAuth=False, account=account))
         boot.open_thread(dict(name="synthetic-client", version="1"))
         (recorded,) = self.account_frame()
