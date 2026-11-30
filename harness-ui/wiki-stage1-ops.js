@@ -56,6 +56,7 @@ const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:309
  'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:314
+ 'truncation-acknowledgment-human-only': ['只有研究者本人能确认截断；这次确认不是从研究者自己的页面发出的（例如代理的自动记账），服务没有接受，也没有写入。', '在这个页面上由你本人勾选确认并写明理由。'], // project_stage1_coverage.py:292
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
  'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],

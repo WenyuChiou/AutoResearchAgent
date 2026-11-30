@@ -269,7 +269,11 @@ class Request(Built):
             elif key == "sha":
                 body["offer_sha256"] = value
         with self.assertRaises((SessionApiError, LedgerError)) as caught:
-            prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
+            if changes.get("agent"):
+                # the agent round route (project_agent_rounds.py) passes actor_type=agent; the server sets it, not the body
+                _prepare(self.ledger, BINDING, RUN, report, body, "agent:synthetic", actor_type="agent")
+            else:
+                prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
         return caught.exception
 
     def test_the_body_is_accepted_and_the_refusals_carry_the_named_codes_and_statuses(self):
@@ -295,6 +299,7 @@ class Request(Built):
             "stage1-coverage-review-fields": dict(drop_note=True),
             "stage1-coverage-truncated-invalid": dict(truncated="yes"),
             "stage1-coverage-offer-stale": dict(sha="0" * 64),
+            "truncation-acknowledgment-human-only": dict(agent=True),
         }
         self.assertEqual(set(cases), set(host))
         for code, changes in cases.items():

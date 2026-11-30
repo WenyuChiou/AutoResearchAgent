@@ -360,13 +360,14 @@
   }
  },
  "errors": {
-  "about": "Reason codes. host = SessionApiError codes (HTTP 400/409) raised by the Host before anything is written; core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal.",
+  "about": "Reason codes. host = SessionApiError codes (HTTP 400/403/409) raised by the Host before anything is written (403: an acknowledgment from a non-human route such as the agent round bookkeeping; the V1 page is the human route and never gets it); core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal.",
   "host": {
    "stage1-coverage-review-fields": {"at": "project_stage1_coverage.py:35", "status": 400},
    "stage1-coverage-truncated-invalid": {"at": "project_stage1_coverage.py:294", "status": 400},
    "stage1-coverage-acknowledgment-invalid": {"at": "project_stage1_coverage.py:309", "status": 400},
    "stage1-coverage-acknowledgment-reason-invalid": {"at": "project_stage1_coverage.py:314", "status": 400},
-   "stage1-coverage-offer-stale": {"at": "project_stage1_coverage.py:215", "status": 409}
+   "stage1-coverage-offer-stale": {"at": "project_stage1_coverage.py:215", "status": 409},
+   "truncation-acknowledgment-human-only": {"at": "project_stage1_coverage.py:292", "status": 403}
   },
   "core": {
    "acknowledgment-needs-total-rule": "stage1_coverage/rounds.py:276",

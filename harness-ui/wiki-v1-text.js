@@ -2155,6 +2155,8 @@ const v1Text = {
  "已保存：这条查询靠确认通过、不完整（只读了前面的结果）。": {en:"Saved: this query passed by acknowledgment, incomplete (only the first results were read).", tw:"已儲存：這條查詢靠確認通過、不完整（只讀了前面的結果）。"},
  "确认记录的格式不对，服务没有接受。": {en:"The confirmation record has the wrong format, so the service did not accept it.", tw:"確認紀錄的格式不對，服務沒有接受。"},
  "服务认为理由太敷衍（重复字符或词太少），没有保存。": {en:"The service judged the reason too thin (repeated characters or too few words) and did not save it.", tw:"服務認為理由太敷衍（重複字元或詞太少），沒有儲存。"},
+ "只有研究者本人能确认截断；这次确认不是从研究者自己的页面发出的（例如代理的自动记账），服务没有接受，也没有写入。": {en:"Only the researcher can accept a truncation; this acceptance did not come from the researcher's own page (for example an agent's automatic bookkeeping), so the service refused it and wrote nothing.", tw:"只有研究者本人能確認截斷；這次確認不是從研究者自己的頁面發出的（例如代理的自動記帳），服務沒有接受，也沒有寫入。"},
+ "在这个页面上由你本人勾选确认并写明理由。": {en:"Confirm it yourself on this page and write the reason.", tw:"在這個頁面上由你本人勾選確認並寫明理由。"},
  "用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。": {en:"Write several different words or sentences on why the first results are enough, then click again.", tw:"用幾個不同的詞或幾句話寫清為什麼前面的結果就夠了，再點一次。"},
  "靠确认通过的轮数（不完整）": {en:"Rounds passed by acknowledgment (incomplete)", tw:"靠確認通過的輪數（不完整）"},
  "已确认接受的截断": {en:"Accepted result limits", tw:"已確認接受的截斷"},
