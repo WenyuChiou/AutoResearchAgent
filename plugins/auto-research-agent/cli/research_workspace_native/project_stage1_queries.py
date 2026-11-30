@@ -1070,6 +1070,16 @@ class ProjectStage1QueryService:
         This is not a browser endpoint or a search admission. It protects saved
         producers that already checked project ownership/current input binding.
         """
+        return self.saved_frontier_with_report(ref)[0]
+
+    def saved_frontier_with_report(self, ref):
+        """`saved_frontier` plus the ledger replay report it already computed.
+
+        The report belongs to the same replay that produced the frontier, so a
+        caller that also needs a valid replay can bind it to the frontier's
+        `tree_sha256` instead of replaying the ledger a second time. Nothing is
+        cached: every call replays once.
+        """
         require(
             not self.closing and getattr(self.stage1, "query_service", None) is self,
             "project-query-saved-owner-unavailable",
@@ -1079,8 +1089,11 @@ class ProjectStage1QueryService:
         with service._lock:
             project = service._projects[ref]
             saved = service.store.snapshot(project["pid"])
-            _, _, frontier = service._saved_frontier(ref, project, saved)
-            return deepcopy(frontier)
+            report = {}
+            _, _, frontier = service._saved_frontier(
+                ref, project, saved, report_out=report
+            )
+            return deepcopy(frontier), report
 
     def produce_saved(self, ref, state, run, ledger, producer):
         """Build a package while holding the saved ledger frontier read guard.
