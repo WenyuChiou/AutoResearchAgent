@@ -97,7 +97,7 @@ async function paperPage({delivered = false, jobs = JOBS(), existing = false} = 
   if ((m = url.match(/^\/api\/projects\/p\/models\/actions(?:\/(\d+))?$/)) && init.method === 'GET') {
    if (m[1] !== undefined) h.reads.push(url);
    const offset = Number(m[1] || 0), total = h.jobs.length;
-   return {status: 200, body: {project_ref: 'p', revision: 1, actions: h.jobs.slice(offset, offset + 32), authorizations: {}, offset, next_offset: offset + 32 < total ? offset + 32 : null, order: 'oldest-first', job_count: total, authorization_count: 0, automatic_resend: false}};
+   return {status: 200, body: {project_ref: 'p', revision: 1, actions: h.jobs.slice(offset, offset + 32), authorizations: {}, offset, next_offset: offset + 32 < Math.max(total, h.authorizations || 0) ? offset + 32 : null, order: 'oldest-first', job_count: total, authorization_count: h.authorizations || 0, automatic_resend: false}};
   }
   if ((m = url.match(/^\/api\/projects\/p\/stage1\/reading\/([0-9a-f]{64})$/)) && init.method === 'GET') {
    h.reads.push(url);
@@ -267,7 +267,8 @@ test('a reading view of another paper is not shown; the same paper clicked again
 test('after a delivery a span matching a delivered evidence item is reviewed beside it, the others stay on the card; no field name twice', async () => {
  const h = await paperPage({delivered: true});
  // this paper's delivered evidence: one item quotes span 1 (quote 0); span 2 (quote 1) matches nothing delivered
- h.app.wikiS1 = {sources: [{paper: {work_id: 'w1'}, claims: [{quote: 'quote 0', source_id: 'src-a', text: 'T'}]}]};
+ h.app.wikiS1 = {check: 'all', sources: [{paper: {work_id: 'w1'}, claims: [{quote: 'quote 0', source_id: 'src-a', text: 'T'}]}]};
+ h.context.wikiS1VisibleSources = state => state.sources;
  await h.open(0);
  await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
  const cardHtml = h.run(`wsPaperProcess('w1')`);
@@ -532,4 +533,94 @@ test('P2-3: more than 32 jobs: 「读取更多 Codex 任务」 reads the next pa
   h.app.lang = lang;
   assert.ok(!strip(buttonOf(h.paint() && card(h), 'data-v7-workflow="history-more"')).includes('⁠'), lang);
  }
+});
+
+// ---------------------------------------------------------------- second review follow-ups
+test('R2-1: a re-read skipped while a write record is out is made by the next refresh, once', async () => {
+ const h = await paperPage();
+ h.ledgerMoves = true;
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3', 'data-v7-work': 'w1'});
+ h.reads.length = 0;
+ h.dom.querySelector('[data-v7-claim-text="0"]').value = 'Claim A';
+ h.dom.querySelector('[data-v7-claim-relation="0"]').value = 'supports';
+ h.dom.querySelector('[data-v7-claim-section="0"]').value = 'Intro';
+ // another tab starts a write while this one's claim is answered: its record is still out during the refresh after the save
+ let key = null;
+ h.server.override = (prev => (url, init) => { const r = prev(url, init); if (init.method === 'POST') key = h.run("realWriteHoldStart('p', 'stage1/coverage')"); return r; })(h.server.override);
+ await h.press({'data-v7-workflow': 'claim-save', 'data-v7-index': '0'});
+ await h.settle(); h.paint();
+ assert.deepEqual(h.reads, [], 'no draft read while the write record is out');
+ assert.match(card(h), /data-ws-draft-after-save/, 'meanwhile the card says the save went through');
+ h.run('realWriteHoldEnd')(key);
+ await h.run('liveRefresh')('p'); await h.settle(); h.paint();
+ assert.deepEqual(h.reads, ['/api/projects/p/stage1/reading/' + OUT_W1], 'the next refresh reads the draft');
+ assert.match(card(h), /data-ws-span-saved/);
+ await h.run('liveRefresh')('p'); await h.settle();
+ assert.equal(h.reads.length, 1, 'and only once');
+});
+
+test('R2-2: one job and many authorizations: no 「读取更多」 (next_offset counts authorizations too)', async () => {
+ const h = await paperPage({jobs: [job('read-paper', 'w2', OUT_W2, DRAFT_W2)]});
+ h.authorizations = 40;
+ await h.run('liveRefresh')('p'); await h.settle();
+ assert.equal(h.rt.modelHistory.next_offset, 32, 'the fake service answers like the backend: next_offset from max(jobs, authorizations)');
+ await h.open(0);
+ const html = card(h);
+ assert.doesNotMatch(html, /history-more/);
+ assert.match(strip(buttonOf(html, 'data-v7-workflow="reading-draft"')), /这篇还没有保存的 Codex 阅读草稿/);
+ assert.doesNotMatch(html, /前 1 条/);
+ // a reply without job_count falls back to next_offset
+ delete h.rt.modelHistory.job_count; h.paint();
+ assert.match(card(h), /data-v7-workflow="history-more" data-v7-index="32"/);
+});
+
+test('R2-3: a span saved in this page session shows as saved beside the delivered evidence too', async () => {
+ const h = await savedSpan();
+ h.context.wikiS1Index = () => ({papers: []});
+ const html = h.run(`wsEvidenceReview({quote: 'quote 0', source_id: 'src-a', text: 'T'}, 'w1')`);
+ assert.match(html, /data-ws-span-saved/);
+ assert.doesNotMatch(html, /data-v7-claim-text/);
+ const btn = buttonOf(html, 'data-v7-workflow="claim-save" data-v7-index="0"');
+ assert.match(btn, /disabled/);
+ assert.match(strip(btn), /这条刚才已经保存；同一条不能再保存/);
+ assert.match(h.run(`wsEvidenceReview({quote: 'quote 1', source_id: 'src-b', text: 'U'}, 'w1')`), /data-v7-claim-text="1"/, 'an unsaved span keeps its form');
+});
+
+test('R2-4: a span whose delivered item the evidence filter hides keeps its form on the card; never a field twice', async () => {
+ const h = await paperPage({delivered: true});
+ const claim0 = {quote: 'quote 0', source_id: 'src-a', text: 'T', check: 'unchecked'};
+ const state = {check: 'all', selected: 'w1', sources: [{paper: {work_id: 'w1'}, claims: [claim0]}]};
+ h.app.wikiS1 = state;
+ h.context.wikiS1VisibleSources = s => s.sources;
+ h.context.wikiS1Check = claim => claim.check;
+ h.context.wsTestPrevEvidence = '<article>item 0</article>';
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ const page = () => {
+  const evidence = h.run(`wikiS1Evidence(null, apps[0].wikiS1)`), cardHtml = h.run(`wsPaperProcess('w1')`);
+  return {evidence, cardHtml, dom: mount(evidence + cardHtml)};
+ };
+ let p = page();
+ assert.match(p.evidence, /data-v7-claim-text="0"/, 'filter all: span 1 beside its item');
+ assert.doesNotMatch(p.cardHtml, /data-v7-claim-text="0"/);
+ // the filter now hides the item (it is unchecked, the filter shows only supported ones)
+ state.check = 'supports';
+ h.context.wsTestPrevEvidence = '';
+ p = page();
+ assert.doesNotMatch(p.evidence, /data-v7-claim-text="0"/);
+ assert.match(p.cardHtml, /data-v7-claim-text="0"/, 'the span keeps its form on the card');
+ for (const i of [0, 1]) for (const name of ['text', 'relation', 'level', 'section']) assert.equal(p.dom.all(`[data-v7-claim-${name}="${i}"]`).length, 1, `data-v7-claim-${name}="${i}" once`);
+});
+
+test('R2-5: 「刚才的保存已经完成」 goes away once the draft is back, and when another paper is chosen', async () => {
+ const ok = await savedSpan();
+ ok.rt.readingView = null; ok.paint(); // the view goes away later for some other reason
+ assert.doesNotMatch(card(ok), /data-ws-draft-after-save/, 'the draft came back after the save: no stale line');
+ assert.match(ok.run(`realDraftSaved({output_ref: '${OUT_W1}'})`).has(0) ? 'saved' : '', /saved/, 'the saved mark stays');
+ const h = await savedSpan({refuse: 'stage1-claim-reading-draft-unavailable'});
+ assert.match(card(h), /data-ws-draft-after-save/);
+ await h.open(1);
+ await h.open(0);
+ assert.doesNotMatch(card(h), /data-ws-draft-after-save/, 'another paper was chosen: the line is not brought back later');
 });

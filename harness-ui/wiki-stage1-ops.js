@@ -1279,7 +1279,15 @@ function wsReadingDraft(workId) {
 }
 // Where the next page of the model history starts (null: all jobs are on the page). real-runtime.js keeps pages read with
 // 「读取更多 Codex 任务」 across refreshes and sets next_offset from the job count.
-function wsHistoryNext() { const n = rt.modelHistory?.next_offset; return Number.isInteger(n) && n > 0 ? n : null; }
+// The backend's next_offset counts max(jobs, authorizations) (project_model.py history), so it can point past the last job; the job
+// count says whether jobs remain unread. next_offset is used only when a reply has no job_count.
+function wsHistoryNext() {
+ const h = rt.modelHistory;
+ if (!h) return null;
+ const loaded = (h.actions || []).length;
+ if (Number.isInteger(h.job_count)) return h.job_count > loaded ? loaded : null;
+ return Number.isInteger(h.next_offset) && h.next_offset > 0 ? h.next_offset : null;
+}
 function wsReadingDraftMissing(stale) {
  if (!rt.modelHistory) return v1t('现在还不能做这一步：页面没有读到 Codex 任务记录');
  if (stale) return v1t('这篇的阅读草稿是按旧的输入版本或研究简述做的，不能在现在的版本上审阅：要重新运行一次已授权的 Codex 阅读');
@@ -1308,10 +1316,17 @@ function wsEvidenceOffers(offers, claims) {
   return {at, dup};
  });
 }
-// Offers whose quote matches one of this paper's delivered evidence items: those are reviewed beside that item on the evidence page.
+// The delivered evidence items of a paper the evidence page shows now: its group filter and its check filter (state.check), as
+// wikiS1Evidence draws them (wiki-stage1.js).
+function wsEvidenceVisibleClaims(state, workId) {
+ if (!state || typeof wikiS1VisibleSources !== 'function') return [];
+ const row = wikiS1VisibleSources(state).find(item => item.paper?.work_id === workId);
+ return (row?.claims || []).filter(claim => state.check === 'all' || wikiS1Check(claim) === state.check);
+}
+// Offers whose quote matches one of this paper's delivered evidence items shown on the evidence page: those are reviewed beside
+// that item. A span whose item the current filter hides keeps its form on the card, so it always has one entry.
 function wsDeliveredOffers(offers, workId) {
- const state = apps[0]?.wikiS1, row = (state?.sources || []).find(item => item.paper?.work_id === workId);
- return new Set(wsEvidenceOffers(offers, row?.claims || []).map(x => x.at).filter(at => at >= 0));
+ return new Set(wsEvidenceOffers(offers, wsEvidenceVisibleClaims(apps[0]?.wikiS1, workId)).map(x => x.at).filter(at => at >= 0));
 }
 // One form per evidence span the model draft offers (the old realReadingReview form, now on the paper card). The fields keep the
 // data-v7-claim-* names the claim-save handler of real-runtime.js reads by index. After a delivery, a span whose quote matches a
@@ -1428,6 +1443,7 @@ function wsEvidenceReview(claim, workId, pick) {
  const tag = scope ? `<span class="ws-tag ws-idle">${scope}</span>` : '';
  if (wsReadonly()) return tag;
  if (at >= 0 && dup) return `${tag}<p class="wiki-s1-muted" data-ws-evrev-dup>${v1t('这段引文和上面一条证据相同，审阅表单在上面那一条下。')}</p>`;
+ if (at >= 0 && (typeof realDraftSaved === 'function' ? realDraftSaved(view) : new Set()).has(offers[at].evidence_index)) return `${tag}<details class="ws-evrev" data-ws-span-saved><summary>${v1t('审阅这条证据')} ${wsTag('done', v1t('已保存'))}</summary>${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${at}"`, v1t('这条刚才已经保存；同一条不能再保存'))}</details>`;
  if (at < 0) return `${tag}<details class="ws-evrev"><summary>${v1t('审阅这条证据')}</summary><p class="wiki-s1-muted">${v1t('这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅这篇的阅读草稿」。无法核实的字段保持「未提供」。')}</p></details>`;
  const lock = wsLock();
  return `${tag}<details class="ws-evrev" open><summary>${v1t('审阅这条证据')}</summary>
@@ -1445,7 +1461,7 @@ wikiS1Evidence = function (index, state) {
  if (!wsOpsActive(app)) return html;
  const row = wikiS1VisibleSources(state).find(item => item.paper.work_id === state.selected);
  if (!row) return html;
- const claims = row.claims.filter(claim => state.check === 'all' || wikiS1Check(claim) === state.check);
+ const claims = wsEvidenceVisibleClaims(state, row.paper.work_id);
  const parts = html.split('</article>'), picks = wsEvidenceOffers(wsReadingViewFor(row.paper.work_id)?.offers || [], claims);
  return parts.map((part, i) => i < claims.length ? part + wsEvidenceReview(claims[i], row.paper.work_id, picks[i]) + '</article>' : part).join('');
 };

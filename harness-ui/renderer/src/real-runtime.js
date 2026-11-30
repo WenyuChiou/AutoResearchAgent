@@ -113,6 +113,8 @@ async function realRefreshDetails(fresh=true){ // fresh: this refresh really rep
   if(ref!==rt.ref||epoch!==rt.epoch)return;
   rt.library=value;rt.libraryKeepRows=0;livePaint();
   await realRestorePaper(ref,epoch);
+  // a re-read skipped earlier (a write record was out, the page was busy) is tried on every refresh until it has run once
+  if(ref===rt.ref&&epoch===rt.epoch&&rt.paperDetail?.row?.work_id&&realCurrent(rt.paperDetail))await realDraftReread(ref,rt.paperDetail.row.work_id);
  }catch(error){if(epoch===rt.epoch){rt.error=error.message;rt.libraryError={code:error.message,afterRetry:error.afterRetry===true};livePaint();}}
 }
 // First page under the current hash, then the following pages until as many rows are back as before (bounded; a failure keeps what was read).
@@ -139,7 +141,6 @@ async function realRestorePaper(ref,epoch){
  if(await realFetchPaperRecord(ref,epoch,row.index,true)!==true)return;
  rt.paperKeep=null;
  if(keep.source){try{await realRead('stage1/sources/works/'+encodeURIComponent(keep.work),'sourceOffer');}catch(_){}}
- await realDraftReread(ref,keep.work);
 }
 // A saved reading draft (one read-paper job of the model history) is read as the reading view, checked as the Host page does
 // (web/projects.js openReadingDraft) and as project_stage1_claims.py _draft requires: the job is of this project, its current input
@@ -150,6 +151,8 @@ async function realReadDraft(row,work){
  if(!p||(r.project_ref!==undefined&&r.project_ref!==rt.ref)||r.input_version!==p.input_version||r.brief_sha256!==p.brief_sha256||(work!==null&&r.work_ref!==work))throw new Error('reading-draft-binding-differs');
  const ok=await realRead('stage1/reading/'+encodeURIComponent(r.output_ref),'readingView');
  if(ok&&(rt.readingView?.output_ref!==r.output_ref||rt.readingView?.draft_sha256!==r.reading_draft?.sha256)){rt.readingView=null;livePaint();throw new Error('reading-draft-binding-differs');}
+ // the draft of the last save is shown again: 「刚才的保存已经完成」 is no longer needed (the saved spans stay marked)
+ if(ok){realDraftKeepSettle();const k=realDraftKeep;if(k&&k.ref===rt.ref&&k.output_ref===r.output_ref&&!k.wait){k.done=false;k.failed=null;}}
  return ok;
 }
 // After a span or the notes of a draft are saved the ledger changes: the refresh drops the reading view (realSyncBasis) and reads the
@@ -172,7 +175,8 @@ function realDraftPending(work){realDraftKeepSettle();const k=realDraftKeep;retu
 async function realDraftReread(ref,work){
  realDraftKeepSettle();const k=realDraftKeep;
  if(!k||!k.done||k.tried||k.ref!==ref||k.work!==work||rt.readingView)return;
- // a write record is out (this or another tab, real-gate.js realWriteHoldStart) or the page is busy: not now; the next refresh tries again
+ // a write record is out (this or another tab, real-gate.js realWriteHoldStart) or the page is busy: not now; the next refresh tries
+ // again (realRefreshDetails), because tried is only set once the read is really sent
  if((typeof realWriteHoldActive==='function'&&realWriteHoldActive())||rt.busy||rt.pending||rt.workflowReading){livePaint();return;}
  k.tried=true;
  const row=(rt.modelHistory?.actions||[]).find(a=>(a.result||a).output_ref===k.output_ref);
@@ -408,7 +412,7 @@ document.addEventListener('click',async e=>{
   const paperButton=e.target.closest('[data-real-paper]');
   if(paperButton&&liveReal()){
    // a reading view of the same paper is kept (a draft names it by work_id, a saved-source review by work_ref); any other is dropped
-   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper,same=rt.library?.rows?.find(r=>String(r.index)===String(index))?.work_id;if(!same||(rt.readingView?.work_id??rt.readingView?.work_ref)!==same)rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
+   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper,same=rt.library?.rows?.find(r=>String(r.index)===String(index))?.work_id;realDraftKeepSettle();if(realDraftKeep&&realDraftKeep.work!==same){realDraftKeep.done=false;realDraftKeep.failed=null;}if(!same||(rt.readingView?.work_id??rt.readingView?.work_ref)!==same)rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
    await realFetchPaperRecord(ref,epoch,index,false);return;
   }
   const outputButton=e.target.closest('[data-real-output]');
