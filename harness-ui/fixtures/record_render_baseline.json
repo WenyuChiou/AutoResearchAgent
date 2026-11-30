@@ -1,0 +1,112 @@
+{
+ "about": "Rendering of the Harness record's result column by wiki-harness-record.js at e80d1c36 (before the accepted-truncation fields), for rows that do not carry them. test_wiki_v1_truncation_record.cjs checks the current code renders the same text, so narrowing the new formatting to its own fields stays true. Rows are shapes only; no real value.",
+ "rows": [
+  {
+   "value": {
+    "rounds": 2,
+    "recent_complete": true,
+    "blockers": 0
+   }
+  },
+  {
+   "value": {
+    "recent_complete": false,
+    "budget_exhausted": true
+   }
+  },
+  {
+   "value": {
+    "blockers": [
+     "a",
+     "b"
+    ],
+    "queries": [
+     "x"
+    ]
+   }
+  },
+  {
+   "value": {
+    "next_allowed_action": "screen"
+   }
+  },
+  {
+   "value": {
+    "access_state_counts": {
+     "open": 2
+    }
+   }
+  },
+  {
+   "value": {
+    "recent_complete": "other text"
+   }
+  },
+  {
+   "value": [
+    "p",
+    "q"
+   ]
+  },
+  {
+   "value": 5
+  },
+  {
+   "value": null,
+   "missing": "没有账本"
+  },
+  {
+   "value": {
+    "other_list": [
+     "z"
+    ]
+   }
+  },
+  {
+   "value": {
+    "blockers": []
+   }
+  }
+ ],
+ "out": {
+  "zh": [
+   "检索轮数 2 · 最近一轮完整 是 · 阻塞项 0",
+   "最近一轮完整 否 · 额度用尽 是",
+   "阻塞项 [\"a\",\"b\"] · 检索词 [\"x\"]",
+   "下一步允许 screen",
+   "访问状态 {\"open\":2}",
+   "最近一轮完整 other text",
+   "[\"p\",\"q\"]",
+   "5",
+   "还没有：没有账本",
+   "other_list [\"z\"]",
+   "阻塞项 []"
+  ],
+  "en": [
+   "Search rounds 2 · Latest round complete Yes · Blockers 0",
+   "Latest round complete No · Quota exhausted Yes",
+   "Blockers [\"a\",\"b\"] · Queries [\"x\"]",
+   "Next allowed action screen",
+   "Access status {\"open\":2}",
+   "Latest round complete other text",
+   "[\"p\",\"q\"]",
+   "5",
+   "None yet: 没有账本",
+   "other_list [\"z\"]",
+   "Blockers []"
+  ],
+  "tw": [
+   "檢索輪數 2 · 最近一輪完整 是 · 阻塞項 0",
+   "最近一輪完整 否 · 額度用盡 是",
+   "阻塞項 [\"a\",\"b\"] · 檢索詞 [\"x\"]",
+   "下一步允許 screen",
+   "存取狀態 {\"open\":2}",
+   "最近一輪完整 other text",
+   "[\"p\",\"q\"]",
+   "5",
+   "還沒有：没有账本",
+   "other_list [\"z\"]",
+   "阻塞項 []"
+  ]
+ }
+}
