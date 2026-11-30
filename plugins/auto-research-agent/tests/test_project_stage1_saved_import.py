@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 import atlas_test_paths  # noqa: F401
 from research_hub.source_fetch_saved import import_saved_public_source
@@ -227,6 +228,50 @@ class SavedSdkImportTests(unittest.TestCase):
 
         arguments["check_current"] = denied
         self.refuse(fixture, arguments)
+
+    def test_owner_refusal_precedes_the_writer_lock_file(self):
+        # The check right before ledger.writing is the only full check before
+        # the .writer-lock file is created (the pipeline no longer checks
+        # after start_source itself).
+        fixture, arguments, _, _ = self.local_import()
+
+        def denied():
+            raise SessionApiError("owner-lost", 409)
+
+        arguments["check_current"] = denied
+        root = fixture["ledger"].root
+        with patch.object(
+            type(fixture["ledger"]),
+            "writing",
+            side_effect=AssertionError("writer lock before the owner check"),
+        ):
+            self.refuse(fixture, arguments)
+        self.assertFalse((root / ".writer-lock").exists())
+
+    def test_owner_refusal_precedes_the_proposal_for_start_source(self):
+        # prepare's check is the only full check before the owner's
+        # start_source: a refused check returns no proposal at all.
+        directory = self.fixture_root / "refused-import"
+        directory.mkdir()
+        calls = []
+
+        def denied():
+            calls.append("check")
+            raise SessionApiError("owner-lost", 409)
+
+        with patch(
+            "research_workspace_native.project_stage1_saved_import._inspect",
+            side_effect=lambda *a: calls.append("inspect") or (None,) * 6,
+        ):
+            with self.assertRaises(SessionApiError):
+                prepare_saved_sdk_import(
+                    materials_root=self.fixture_root,
+                    result_path=directory / "source-fetch-result.json",
+                    expected_result_sha256="0" * 64,
+                    runtime_sha256="1" * 64,
+                    check_current=denied,
+                )
+        self.assertEqual(calls, ["inspect", "check"])
 
     def test_wrong_receipt_hash_or_captured_start_refuses_before_write(self):
         fixture, arguments, _, _ = self.local_import()
