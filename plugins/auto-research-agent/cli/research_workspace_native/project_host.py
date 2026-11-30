@@ -1117,6 +1117,8 @@ class ProjectHandler(AtlasHandler):
             self._reply(200, result)
         except SessionApiError as error:
             response = {"error": error.code}
+            if getattr(error, "detail", None) is not None:
+                response["detail"] = error.detail
             if called is not None:
                 kind, project_ref, body = called
                 try:

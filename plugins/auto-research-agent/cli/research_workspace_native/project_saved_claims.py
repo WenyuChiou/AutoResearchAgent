@@ -13,7 +13,7 @@ from .project_intake_contract import _text
 from .project_model_reading import saved_reading_snapshot
 from .project_source_levels import (
     UNKNOWN_SOURCE_LEVEL,
-    claim_exceeds_source,
+    require_within_source,
     source_level,
 )
 from .project_stage1_sources import source_record
@@ -205,8 +205,10 @@ class ProjectSavedClaimService:
             "saved-claim-review-fields",
             400,
         )
-        _check(
-            not claim_exceeds_source(review["evidence_level"], source_level(receipt)),
+        require_within_source(
+            review["evidence_level"],
+            source_level(receipt),
+            source["source_id"],
             "saved-claim-evidence-level-exceeds-source",
         )
         args = dict(

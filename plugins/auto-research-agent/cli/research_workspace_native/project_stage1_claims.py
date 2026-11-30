@@ -13,7 +13,7 @@ from stage1_ledger.sources import replay
 from .project_model import ProjectModelService, _output_ref
 from .project_model_reading import saved_reading_snapshot, validate_reading_draft
 from .project_intake_contract import _text
-from .project_source_levels import UNKNOWN_SOURCE_LEVEL, claim_exceeds_source
+from .project_source_levels import UNKNOWN_SOURCE_LEVEL, require_within_source
 from .session_api import _check, _hash
 
 FIELDS = {
@@ -215,6 +215,9 @@ class ProjectStage1ClaimService:
         # by the producer together with that snapshot.
         if snapshot is None:
             levels = {}
+        # A reused snapshot without its levels is a caller bug; refusing every
+        # claim as "exceeds source" would hide it.
+        _check(type(levels) is dict, "stage1-claim-source-levels-missing")
         view, snapshot = self._view(
             actor, ref, state, body["output_ref"], check_deadline, snapshot, levels
         )
@@ -259,11 +262,10 @@ class ProjectStage1ClaimService:
         source = next(
             s for s in snapshot["sources"] if s["source_id"] == span["source_id"]
         )
-        _check(
-            not claim_exceeds_source(
-                review["evidence_level"],
-                (levels or {}).get(span["source_id"], UNKNOWN_SOURCE_LEVEL),
-            ),
+        require_within_source(
+            review["evidence_level"],
+            levels.get(span["source_id"], UNKNOWN_SOURCE_LEVEL),
+            span["source_id"],
             "stage1-claim-evidence-level-exceeds-source",
         )
         raw = ledger.read_ref(source["text_ref"])
