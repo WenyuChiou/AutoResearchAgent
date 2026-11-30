@@ -160,10 +160,19 @@ def builders(nodes, key, **match):
     assert found, f"no returned dict builds {key!r} {match or ''}"
     # A dict among the same returns that shares at least half of a selected construction's keys (and two or more) is the same
     # answer built another way, e.g. with `key` renamed: it is returned too and must have the same keys. An error or replay
-    # answer of another shape shares few keys and is left out.
+    # answer of another shape shares few keys and is left out. A dict that spreads the same local (`{**receipt, ...}`, whose
+    # spread keys keys_of cannot see) is the same answer as well (review-615 P2-1).
+    spreads = set().union(*(spread_names(f) for f in found))
     similar = [n for n in dicts if all(n is not f for f in found)
-               and any(len(keys_of(n) & keys_of(f)) >= max(2, (len(keys_of(f)) + 1) // 2) for f in found)]
+               and (spread_names(n) & spreads or any(len(keys_of(n) & keys_of(f)) >= max(2, (len(keys_of(f)) + 1) // 2) for f in found))]
     return found + similar
+
+
+def spread_names(node):
+    """The locals a dict display spreads (`{**receipt, ...}` -> {"receipt"})."""
+    if isinstance(node, ast.Dict):
+        return {v.id for k, v in zip(node.keys, node.values) if k is None and isinstance(v, ast.Name)}
+    return {kw.value.id for kw in getattr(node, "keywords", []) if kw.arg is None and isinstance(kw.value, ast.Name)}
 
 
 def chain(node):
@@ -442,9 +451,10 @@ class Reading(unittest.TestCase):
         for queued in builders(nested_returned(execute), "model_status", model_status="queued"):
             self.assertEqual(keys_of(queued), {"model_status", "offer_ref", "calls_reserved"})
         # the answer: {**receipt, ..., "job": ...}
-        for final in builders(returned(execute), "job"):
+        for final in builders(returned(execute), "job"):  # with every other return that spreads the same receipt
             self.assertIsInstance(final, ast.Dict)
             self.assertIn(None, final.keys, "{**receipt, ...}")
+            self.assertEqual(keys_of(final), {"job"}, "the answer is {**receipt, <the queued result>, 'job': ...}")
         answer = self.kind["dispatch"]["answer"]
         self.assertEqual(set(answer), (receipt_keys() - {"request"}) | {"model_status", "offer_ref", "calls_reserved", "job"})
         self.assertEqual(answer["status"], "saved")

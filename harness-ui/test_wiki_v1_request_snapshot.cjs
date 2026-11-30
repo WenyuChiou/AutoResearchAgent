@@ -3,11 +3,15 @@
 // wikiChatPost, fetch and the wrappers around them as they were on 990116b6 (callee and the original text of each argument);
 // it is the raw scan of that commit and is not edited by hand.
 // The current files are scanned the same way and compared per file and callee as multisets of request shapes (see compare()
-// and requestShape in v1_scan_util.cjs): a local variable renamed inside an expression, a template string written as a concatenation, spacing,
-// comments, or a call moved inside the file do not fail; a different path or body field, a read that became a write, a call
-// gone, and a read, write or wrapper call that is new without being listed (ADDED_READS, ADDED_WRITES, ADDED_CALLEES; moved
-// reads in MOVED_READS) do. The only allowed extra is one last argument that hands over the control (`trigger`, `control`,
+// and requestShape in v1_scan_util.cjs): a temporary local renamed (a property chain's root, a name inside a concatenation),
+// a template string written as a concatenation, spacing, comments, or a call moved inside the file do not fail; a different
+// path, body field or field value name, another project ref, a read that became a write, a call gone, a page file gone
+// (REMOVED_FILES), and a read, write or wrapper call that is new without being listed (ADDED_READS, ADDED_WRITES,
+// ADDED_CALLEES; moved reads in MOVED_READS) do. Every listed call must exist in its file, so the lists stay exact.
+// The only allowed extra is one last argument that hands over the control (`trigger`, `control`,
 // `b`, `...rest`), and only on a call that already carries a body (two or more arguments): a read has no body and no control.
+// A body built inside a helper (realLedgerBody(), liveBound()) is only seen as that call: its fields are covered by
+// test_wiki_v1_write_flow.cjs, not here.
 // This compares call sites (what each call asks for), not a run of the pages; test_wiki_v1_write_flow.cjs runs the real
 // wrapper chain and the click handlers. To rebuild the fixture from main: V1_SNAPSHOT_BUILD=1 node test_wiki_v1_request_snapshot.cjs
 // (needs git and the 990116b6 commit). To check another checkout: V1_SNAPSHOT_ROOT=<harness-ui folder of that checkout>.
@@ -62,6 +66,8 @@ const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,bod
 // are the click's own; it was at the end of the file, where the old order-based comparison did not look).
 const ADDED_WRITES = {'renderer/src/real-runtime.js|livePost': ['tail,body,ref']};
 const REMOVED_WRITES = {};
+// Page files of 990116b6 that were deleted on purpose (with all their request calls). None so far.
+const REMOVED_FILES = [];
 
 // The differences between a baseline call list and the current one, as readable strings.
 // Every argument is compared by its request shape (requestShape in v1_scan_util.cjs): literal text, property names, object
@@ -83,7 +89,10 @@ function compare(baseline, current) {
  const shown = (callee, call) => `${callee}(${call.args.join(', ')})`;
  const take = (list, test) => { const at = list.findIndex(test); return at < 0 ? null : list.splice(at, 1)[0]; };
  for (const [file, old] of Object.entries(baseline)) {
-  if (!Object.hasOwn(current, file)) continue; // a file that no longer exists (current() keeps every scanned file, with or without calls)
+  if (!Object.hasOwn(current, file)) { // current() keeps every scanned file, with or without calls: this file is gone
+   if (!REMOVED_FILES.includes(file)) problems.push(`${file}: the file is gone with its ${old.length} request calls of 990116b6 (if removed on purpose, list it in REMOVED_FILES)`);
+   continue;
+  }
   const now = current[file];
   for (const callee of new Set(old.map(c => c.callee))) {
    const key = file + '|' + callee;
@@ -127,6 +136,18 @@ function compare(baseline, current) {
     const at = wanted.indexOf(call.args.map(requestShape).join(','));
     if (at < 0) problems.push(`${file}: new callee ${callee} called with (${call.args.join(', ')}) and not listed in ADDED_CALLEES['${file}|${callee}']`); else wanted.splice(at, 1);
    }
+  }
+ }
+ // every registered call must still exist in its file (a listed file deleted, or a listed request gone, is reported too)
+ const registered = [['ADDED_READS', ADDED_READS, c => c.args.length === 1], ['ADDED_WRITES', ADDED_WRITES, c => c.args.length >= 2],
+  ['ADDED_CALLEES', ADDED_CALLEES, () => true], ['MOVED_READS', Object.fromEntries(Object.entries(MOVED_READS).map(([k, v]) => [k, Object.values(v)])), c => c.args.length === 1]];
+ for (const [list, table, kind] of registered) for (const [key, texts] of Object.entries(table)) {
+  const [file, callee] = key.split('|');
+  if (!Object.hasOwn(current, file)) { problems.push(`${file}: listed in ${list}['${key}'] but the file is gone`); continue; }
+  const pool = current[file].filter(c => c.callee === callee && kind(c)).map(c => c.args.map(requestShape).join(','));
+  for (const text of texts) {
+   const at = pool.indexOf(requestShape(text));
+   if (at < 0) problems.push(`${file}: listed in ${list}['${key}'] but no such call: ${callee}(${text})`); else pool.splice(at, 1);
   }
  }
  return problems;
@@ -199,13 +220,26 @@ test('a write or read inserted anywhere is found, and the calls after it are sti
  const lost = compare(base, emptied);
  assert.equal(lost.length, base['renderer/src/control-intent.js'].length, lost.join('\n'));
  assert.ok(lost.every(line => line.startsWith('renderer/src/control-intent.js: ') && / is gone: /.test(line)));
+ // a deleted page file is reported (review-615 P2-2), and so is a deleted file that the lists name
+ const deleted = JSON.parse(JSON.stringify(now));
+ delete deleted['renderer/src/control-intent.js'];
+ assert.deepEqual(compare(base, deleted), [`renderer/src/control-intent.js: the file is gone with its ${base['renderer/src/control-intent.js'].length} request calls of 990116b6 (if removed on purpose, list it in REMOVED_FILES)`]);
+ const runtime = JSON.parse(JSON.stringify(now));
+ delete runtime[file];
+ const runtimeGone = compare(base, runtime);
+ assert.ok(runtimeGone.some(line => /real-runtime\.js: the file is gone/.test(line)) && runtimeGone.some(line => /listed in ADDED_WRITES\['renderer\/src\/real-runtime\.js\|livePost'\] but the file is gone/.test(line)), runtimeGone.join('\n'));
+ // a listed call that no longer exists is reported: the lists stay exact
+ const unlisted = JSON.parse(JSON.stringify(now));
+ const added = unlisted[file].findIndex(c => c.callee === 'livePost' && c.args.join(',') === 'tail,body,ref');
+ unlisted[file].splice(added, 1);
+ assert.deepEqual(compare(base, unlisted), [`${file}: listed in ADDED_WRITES['${file}|livePost'] but no such call: livePost(tail,body,ref)`]);
 });
 
 test('request shapes ignore local names, spacing and template-versus-concatenation, and keep paths, fields and called functions', () => {
  const same = (a, b) => assert.equal(requestShape(a), requestShape(b), a + '  vs  ' + b);
  const differ = (a, b) => assert.notEqual(requestShape(a), requestShape(b), a + '  vs  ' + b);
  same("'stage1/expansion-'+action", '`stage1/expansion-${kind}`');
- same("projectPath(ref,`stage1/screening/${p.input_version}/${value.next_offset}`)", "projectPath( r, 'stage1/screening/' + q.input_version + '/' + v.next_offset )");
+ same("projectPath(ref,`stage1/screening/${p.input_version}/${value.next_offset}`)", "projectPath( ref, 'stage1/screening/' + q.input_version + '/' + v.next_offset )");
  same('{...liveBound(),offer_ref:row.offer.offer_ref,confirmed:true}', '{ ...liveBound(), offer_ref: r.offer.offer_ref, /* note */ confirmed: true }');
  same("'/api/x'", '"/api/x"');
  differ("'stage1/expansion-'+action", "'stage1/expanded-'+action");
@@ -219,6 +253,15 @@ test('request shapes ignore local names, spacing and template-versus-concatenati
  differ('path', 'body');
  differ('path,body,...rest', 'path,body,...args');
  differ('/re/g', '/ra/g');
+ // which project and which value: context names (ref, tail, ...), a call's whole-name arguments and a field whose value is
+ // just a name keep the name (review-615 P1-1); the root of a property chain is still a local placeholder
+ differ("projectPath(ref,'x')", "projectPath(otherRef,'x')");
+ differ('projectPath(ref,tail)', 'projectPath(tail,ref)');
+ differ('{sha256:pin,project_ref:ref}', '{sha256:ref,project_ref:pin}');
+ differ('{input_version: inputVersion, brief_sha256: brief}', '{input_version: brief, brief_sha256: inputVersion}');
+ differ("'stage1/'+ref", "'stage1/'+other");
+ same('{a:x.y}', '{a:z.y}');
+ same("'stage1/expansion-'+action", "'stage1/expansion-'+act");
  // a line comment inside a multi-line argument does not hide the fields after it
  const scan = text => callsOf(text, ['livePost'])[0].args.map(requestShape);
  assert.deepEqual(scan("livePost('stage1/x', {\n confirmed: true, // the click\n offer_ref: row.offer_ref\n});"), ['`stage1/x`', '{confirmed:true,offer_ref:·.offer_ref}']);
@@ -231,6 +274,11 @@ test('request shapes ignore local names, spacing and template-versus-concatenati
  const call = copy[file].find(c => requestShape(c.args[0]) === requestShape("'stage1/expansion-'+action"));
  assert.ok(call, 'the expansion write');
  call.args[0] = call.args[0].startsWith('`') ? "'stage1/expansion-'+act" : '`stage1/expansion-${act}`';
- call.args[1] = call.args[1].replace(/\brow\./g, 'r.').replace(/\baction\b/g, 'act').replace(/\bnote\b/g, 'words');
+ call.args[1] = call.args[1].replace(/\brow\./g, 'r.').replace(/\baction\b/g, 'act');
  assert.deepEqual(compare(base, copy), []);
+ // but the name that is a field's whole value (user_input:note) is part of the request: renaming it is reported
+ const renamed = JSON.parse(JSON.stringify(copy));
+ const again = renamed[file].find(c => requestShape(c.args[0]) === requestShape("'stage1/expansion-'+action"));
+ again.args[1] = again.args[1].replace(/\bnote\b/g, 'words');
+ assert.equal(compare(base, renamed).length, 1);
 });

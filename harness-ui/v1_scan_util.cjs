@@ -146,7 +146,8 @@ function undefinedTriggers(src) {
  return problems;
 }
 
-// Call sites of the given function names: [{callee, line, args:[original text of each argument]}]. Arguments are split at
+// Call sites of the given function names: [{callee, line, args:[original text of each argument], open, close}] (open and
+// close: the offsets of the call's parentheses in src). Arguments are split at
 // the top-level commas of the stripped code and read back from the original text with its comments removed (a `// ...`
 // comment would otherwise swallow the rest of the argument once the whitespace is collapsed to one line).
 function callsOf(src, callees) {
@@ -169,25 +170,33 @@ function callsOf(src, callees) {
   if (last || args.length) args.push(last);
   const before = code.slice(0, open - m[2].length);
   if (/\b(?:async\s+)?function\s*\*?\s*$/.test(before.slice(-30)) || /=\s*async\s+function\s*$/.test(before.slice(-30))) continue;
-  out.push({callee: m[2], line: code.slice(0, m.index).split('\n').length, args});
+  out.push({callee: m[2], line: code.slice(0, m.index).split('\n').length, args, open, close});
  }
  return out;
 }
 
 // The request an argument text describes, without the parts that do not change the request: spacing, comments, the names of
-// local variables inside an expression, the quote style and template-string-versus-concatenation. Literal text (regular
-// expressions included) is kept; a local name inside an expression becomes `·`; property names, object keys, called
-// function names and the operators are kept:
+// temporary locals, the quote style and template-string-versus-concatenation. Literal text (regular expressions included),
+// property names, object keys, called function names and the operators are kept. A name keeps its real spelling when it
+// tells where the request goes or which value fills which place:
+//   * a context name (CONTEXT: ref, rt, app, tail, body, path, key, credential), wherever it stands;
+//   * a whole argument that is only a name, of the request call or of a call inside it: livePost(tail,body,ref),
+//     projectPath(otherRef,'x'), encodeURIComponent(id), `...rest`;
+//   * a field whose whole value is a name: {sha256:pin,project_ref:ref}; a shorthand key {ref}.
+// Every other name is a temporary local and becomes `·`: the root of a property chain (row in row.offer.offer_ref) and a
+// name inside a concatenation, template or operator expression ('stage1/expansion-'+action):
 //   'stage1/x/'+p.input_version   and   `stage1/x/${proj.input_version}`   ->  `stage1/x/${·.input_version}`
 //   {...liveBound(),offer_ref:row.offer.offer_ref}                         ->  {...liveBound(),offer_ref:·.offer.offer_ref}
-// An argument that is only a name (`tail`, `body`, `...rest`) keeps the name: nothing else tells which value goes where. A
-// shorthand key ({ref}) is a key and kept. A `+` chain with a string literal in it is read as one string; anything else is
-// rendered token by token. The text given should have no comments (callsOf removes them). Limits: `a.b` and `a?.b` stay
-// different; a parenthesised concatenation stays in its parentheses; two local names swapped inside one expression
-// (`${a}/${b}` -> `${b}/${a}`) look the same.
+// A `+` chain with a string literal in it is read as one string; anything else is rendered token by token. The text given
+// should have no comments (callsOf removes them). Limits: renaming a kept name (a field value, a whole argument) is a change
+// to register; a chain root swapped for another local (row.context.ref -> other.context.ref) and two temporary names swapped
+// inside one expression (`${a}/${b}` -> `${b}/${a}`) look the same; `a.b` and `a?.b` stay different.
 const KEEP = new Set(['true', 'false', 'null', 'undefined', 'this', 'typeof', 'new', 'void', 'in', 'of', 'instanceof', 'await', 'async',
  'function', 'return', 'NaN', 'Infinity', 'JSON', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Math', 'Date', 'Promise', 'Error',
  'encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'window', 'document', 'location', 'URLSearchParams', 'Set', 'Map', 'globalThis']);
+// Names that say where a request goes or what it carries, kept wherever they stand (also inside expressions and templates).
+const CONTEXT = new Set(['ref', 'rt', 'app', 'tail', 'body', 'path', 'key', 'credential']);
+const KEYWORD_CALL = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'await', 'function', 'void', 'new', 'in', 'of']);
 const PUNCT = ['...', '===', '!==', '**=', '??=', '||=', '&&=', '?.', '==', '!=', '<=', '>=', '&&', '||', '??', '=>', '**', '++', '--', '+=', '-='];
 const LOW = new Set(['?', ':', '||', '&&', '??', '===', '!==', '==', '!=', '<', '>', '<=', '>=', '=', '=>', 'in', 'instanceof', '+=', '-=']);
 function tokensOf(text) {
@@ -265,6 +274,8 @@ function renderSegment(seg, brace, whole = false) {
  if (whole && seg.length === 2 && seg[0].t === 'p' && seg[0].v === '...' && seg[1].t === 'id') return '...' + seg[1].v;
  const pieces = [[]], ops = [];
  for (const it of seg) { if ((it.t === 'p' || it.t === 'id') && LOW.has(it.v)) { ops.push(it.v); pieces.push([]); } else pieces.at(-1).push(it); }
+ // a key whose value is just a name ({sha256:pin,project_ref:ref}) keeps the name: it is the whole value of that field
+ if (brace && pieces.length === 2 && ops[0] === ':' && pieces[1].length === 1 && pieces[1][0].t === 'id') return renderPiece(pieces[0], true) + ':' + pieces[1][0].v;
  let out = '';
  pieces.forEach((piece, n) => { out += renderPiece(piece, brace && n === 0 && ops[0] === ':') + (n < ops.length ? (/^\w/.test(ops[n]) ? ' ' + ops[n] + ' ' : ops[n]) : ''); });
  return out;
@@ -293,12 +304,14 @@ function renderTokens(items, isKey) {
  items.forEach((it, k) => {
   const prev = items[k - 1], next = items[k + 1];
   let s;
-  if (it.t === 'g') s = it.open + renderItems(it.items, it.open === '{') + CLOSE[it.open];
+  // the arguments of a call inside the argument (projectPath(ref,tail)) are rendered like the call's own: a whole-name
+  // argument keeps its name
+  if (it.t === 'g') s = it.open + renderItems(it.items, it.open === '{', it.open === '(' && !!prev && prev.t === 'id' && !KEYWORD_CALL.has(prev.v)) + CLOSE[it.open];
   else if (it.t === 'str') s = renderString(it.parts.map(p => typeof p === 'string' ? p : {text: renderItems(groupsOf(p.tokens), false)}));
   else if (it.t === 'id') {
    const property = prev && prev.t === 'p' && (prev.v === '.' || prev.v === '?.');
    const called = next && next.t === 'g' && next.open === '(';
-   s = property || called || KEEP.has(it.v) || (isKey && items.length === 1) ? it.v : '·';
+   s = property || called || KEEP.has(it.v) || CONTEXT.has(it.v) || (isKey && items.length === 1) ? it.v : '·';
   } else s = it.v;
   if (/^[\w$]/.test(s) && /[\w$]$/.test(out)) out += ' ';
   out += s;
@@ -309,4 +322,4 @@ function requestShape(text) {
  return renderItems(groupsOf(tokensOf(text)), false, true);
 }
 
-module.exports = {strip, pair, functionsOf, blocksOf, undefinedTriggers, callsOf, requestShape};
+module.exports = {strip, pair, functionsOf, blocksOf, undefinedTriggers, callsOf, requestShape, tokensOf};
