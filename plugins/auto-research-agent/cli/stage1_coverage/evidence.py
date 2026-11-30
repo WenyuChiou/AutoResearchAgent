@@ -11,7 +11,9 @@ AGENT_ASSESSOR_PREFIXES = ("agent:", "ai:")
 
 
 def agent_assessor(assessor):
-    return isinstance(assessor, str) and assessor.startswith(AGENT_ASSESSOR_PREFIXES)
+    return isinstance(assessor, str) and assessor.strip().lower().startswith(
+        AGENT_ASSESSOR_PREFIXES
+    )
 
 
 class EvidenceReplay:
