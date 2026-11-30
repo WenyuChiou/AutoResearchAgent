@@ -290,7 +290,7 @@ async function wsAdvance() {
  if (outcome.state === 'error' && typeof wsProgLoad === 'function') wsProgLoad(true);
 }
 // ---------- batch reading (Stage 1 background continuation) ----------
-// Shapes: fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ ecc22ee9). The values below are
+// Shapes: fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ abfba9b9, PR #599). The values below are
 // the backend's; test_batch_reading_status_shapes.py checks them against the backend code.
 // run.resume_blocked.code and a refused POST's error (wiki_project_progression.py:372, :375; wiki_progression_attempts.py:118, :124;
 // wiki_project_progression_http.py:29-32, :652, :658).

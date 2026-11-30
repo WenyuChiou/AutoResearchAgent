@@ -1,7 +1,7 @@
 // Stage 1 batch reading (background continuation): the page recognises running and stopped, keeps reading the status while a run is
 // live (a cache keyed by the project revision showed 「running」 forever: attempts do not change the revision), redraws only when
 // status_version changes, and offers 「继续」 only when the backend says the run can resume. Every answer is a backend shape from
-// fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ ecc22ee9), whose keys and status values
+// fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ abfba9b9, PR #599), whose keys and status values
 // test_batch_reading_status_shapes.py checks against the backend code. The page's own code runs in vm contexts; no network.
 'use strict';
 const assert = require('node:assert/strict');
