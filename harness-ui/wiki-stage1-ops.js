@@ -316,7 +316,7 @@ async function wsAdvance() {
  if (outcome.state === 'error' && typeof wsProgLoad === 'function') wsProgLoad(true);
 }
 // ---------- batch reading (Stage 1 background continuation) ----------
-// Shapes: fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ abfba9b9, PR #599). The values below are
+// Shapes: fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ 24f27d1e, PR #599). The values below are
 // the backend's; test_batch_reading_status_shapes.py checks them against the backend code.
 // run.resume_blocked.code and a refused POST's error (wiki_project_progression.py:372, :375; wiki_progression_attempts.py:118, :124;
 // wiki_project_progression_http.py:29-32, :652, :658).
@@ -368,9 +368,12 @@ function wsBatchDetail(value) {
  if (est && Number.isFinite(est.estimated_seconds)) rows.push(v1t('估计还要约 {n} 分钟（假设每篇约 5 分钟，没有用真实数据测过；只提示，不拦）', {n: Math.ceil(est.estimated_seconds / 60)}));
  return `<ul class="ws-conn-sub" data-ws-batch>${rows.map(row => `<li>${row}</li>`).join('')}</ul>`;
 }
+// Stopping the service does not wait for the step: BackgroundAttempts.close waits JOIN_SECONDS = 10 (wiki_progression_attempts.py:24,
+// :283-321, PR #599 @ 24f27d1e); a step still running is recorded host-stopped-before-step-boundary (:316), its outcome may be unknown and
+// then blocks the resume (stage1-run-resume-outcome-unknown, wiki_project_progression_http.py:656-658). So the card promises neither.
 function wsBatchRunning(value) {
  const attempt = value?.run?.attempt;
- return {kind:'run', label:v1t('后台在跑'), text:v1t('后台正在按运行许可逐篇处理（第 {n} 次尝试），页面每几秒读一次进度。当前版本在页面上不能停止；要停，请本机操作者停掉服务，批量会在当前一步结束后停下，之后可以续跑。', {n: wsNum(attempt?.number)}),
+ return {kind:'run', label:v1t('后台在跑'), text:v1t('后台正在按运行许可逐篇处理（第 {n} 次尝试），页面每几秒读一次进度。当前版本在页面上不能停止。本机操作者停掉服务时，服务最多等 10 秒，正在进行的一步（例如一次模型阅读）多半会被打断：这一步的结果可能未知，它的外部额度可能已经用掉，不会自动重发。服务恢复后，页面会显示能不能续跑以及原因。', {n: wsNum(attempt?.number)}),
   button:null, detail:wsBatchDetail(value)};
 }
 function wsBatchStopped(value) {

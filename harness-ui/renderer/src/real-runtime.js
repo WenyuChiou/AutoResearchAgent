@@ -535,7 +535,11 @@ const REAL_BATCH_RUNNING='running'; // wiki_project_progression.py:344, :487 (fi
 // Called after every progression answer (wiki-stage1-ops.js wsProgHold): a running batch puts its hold in the shared list at once (other
 // tabs see it too). The hold is dropped only by an answer that settles it (read, not running; or the route is absent); a failed read or one
 // another hold kept back never drops it (review-601 P2-1, P3-5). Past the grant expiry the hold simply ends (realLongJobs).
-function realBatchSettled(prog){return !!prog&&(prog.state==='absent'||(prog.state==='read'&&!prog.unreadable&&prog.value?.status!==REAL_BATCH_RUNNING));}
+// Another batch of the same project may still run under another key (e.g. an older input version): the answer for this key is then
+// stopped or not-started with run.resume_blocked.code stage-progression-attempt-running (wiki_project_progression.py:340, :371-372).
+const REAL_BATCH_OTHER='stage-progression-attempt-running';
+function realBatchStillRunning(answer){return answer?.status===REAL_BATCH_RUNNING||answer?.run?.resume_blocked?.code===REAL_BATCH_OTHER;}
+function realBatchSettled(prog){return !!prog&&(prog.state==='absent'||(prog.state==='read'&&!prog.unreadable&&!realBatchStillRunning(prog.value)));}
 function realBatchSync(){
  realHoldsLoad();
  const ref=rt.ref,key='batch:'+ref,now=Date.now(),job=realLongJobs().find(j=>j.kind==='batch');
@@ -583,7 +587,7 @@ async function realBatchRead(ref,key,probe){
  const hold=realHolds.get(key);
  if(!answer){probe.failures++;probe.next=Date.now()+realBatchBackoff(probe.failures);if(typeof livePaint==='function')livePaint();return;}
  probe.failures=0;probe.next=Date.now()+REAL_BATCH_POLL_MS;
- if(answer.status===REAL_BATCH_RUNNING){
+ if(realBatchStillRunning(answer)){
   const expires=realUnixSeconds(answer.run?.budget?.grant?.expires_at);
   if(hold&&expires!==null)hold.until=expires*1000+REAL_HOLD_GRACE_S*1000;
  }else if(hold){realHolds.delete(key);realBatchProbes.delete(ref);realReadDue=true;}

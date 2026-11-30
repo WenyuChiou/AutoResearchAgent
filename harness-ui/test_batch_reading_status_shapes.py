@@ -1,6 +1,6 @@
 """The batch-reading status shapes the V1 page uses (fixtures/batch_reading_status_shapes.json) against the backend code.
 
-The background continuation lives on cc/stage1-run-grant-background-20261129 (PR #599, head abfba9b9; the fixture names the commit),
+The background continuation lives on cc/stage1-run-grant-background-20261129 (PR #599, head 24f27d1e; the fixture names the commit),
 not on main. This test parses the three backend files with ast and compares the dict keys and status literals they build with
 the fixture, so a renamed or dropped key the page reads fails here first (the style of test_long_job_shapes.py).
 

@@ -3,7 +3,7 @@
 // read the overview ever saw it stop: after F5, in a new tab or after switching project, nothing read the progression and the page stayed
 // paused until the grant expired (up to 3 hours). A failed status read dropped the hold, so the next overview read met the running batch.
 // Two builds of v1_feedback_harness.cjs sharing one storage stand for two tabs of one browser. Answers are backend shapes from
-// fixtures/batch_reading_status_shapes.json (PR #599 @ abfba9b9). No network.
+// fixtures/batch_reading_status_shapes.json (PR #599 @ 24f27d1e). No network.
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -123,4 +123,24 @@ test('a status read held back by another hold does not drop the batch hold (P3-5
  await h.run('wsProgLoad()'); await h.settle();
  assert.equal(h.run('rt.wsProg.state'), 'held');
  assert.equal(h.run('realHolds.has("batch:p")'), true, 'the batch hold stays');
+});
+
+// Follow-up review of b37d9818 (new P3): another batch of the same project still runs under another key (e.g. the old input version).
+// The answer for this key is then stopped or not-started with run.resume_blocked.code stage-progression-attempt-running
+// (wiki_project_progression.py:340 other = not live and self._runs.alive(ref), :371-372). That answer does not release the hold.
+test('an answer that says another batch of the project is still running does not release the hold (probe and own readback)', async () => {
+ const other = () => { const a = shape('stopped_resumable'); a.run.resumable = false; a.run.resume_blocked = {code: 'stage-progression-attempt-running'}; return a; };
+ const {storage, server, t1} = await started();
+ server.answer = () => ({status: 200, body: other()});
+ // the tab that started it (own readback)
+ await step(t1, t1.run('WS_PROG_POLL_MS'));
+ assert.equal(t1.run('rt.wsProg.value.status'), 'stopped');
+ assert.equal(t1.run('realHoldActive()'), true, 'own readback keeps the hold');
+ // a reloaded tab (probe)
+ const t2 = tab(storage, server, t1.clock.now);
+ await t2.run('liveRefresh')('p'); await t2.settle();
+ await tick(t2);
+ assert.ok(count(t2, PROG) >= 1);
+ assert.equal(t2.run('realHoldActive()'), true, 'probe keeps the hold');
+ assert.equal(count(t2, OVERVIEW), 0);
 });

@@ -1,7 +1,7 @@
 // Stage 1 batch reading (background continuation): the page recognises running and stopped, keeps reading the status while a run is
 // live (a cache keyed by the project revision showed 「running」 forever: attempts do not change the revision), redraws only when
 // status_version changes, and offers 「继续」 only when the backend says the run can resume. Every answer is a backend shape from
-// fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ abfba9b9, PR #599), whose keys and status values
+// fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ 24f27d1e, PR #599), whose keys and status values
 // test_batch_reading_status_shapes.py checks against the backend code. The page's own code runs in vm contexts; no network.
 'use strict';
 const assert = require('node:assert/strict');
@@ -208,4 +208,17 @@ test('a stop at an unsettled dispatch claim and a consent problem are named in w
  assert.match(auto.text, /派发记录/);
  assert.match(auto.text, /同意书已过期/);
  assert.doesNotMatch(auto.text, /原因代码见技术细节/);
+});
+
+// Follow-up review of b37d9818 (P2c): stopping the service does not wait for the step. BackgroundAttempts.close waits JOIN_SECONDS = 10
+// (wiki_progression_attempts.py:24, :283-321); a step still running is recorded host-stopped-before-step-boundary (:316), its outcome may be
+// unknown and blocks the resume (stage1-run-resume-outcome-unknown, wiki_project_progression_http.py:656-658). No promise either way.
+test('the running card promises no clean stop: it says stopping the service may cut the step short with an unknown result (zh, en, tw)', () => {
+ const promise = {zh: [/结束后停下/, /之后可以续跑/], en: [/can resume afterwards/i, /stops after (its|the) current step/i, /can be resumed later/i], tw: [/結束後停下/, /之後可以續跑/]};
+ const say = {zh: /页面上不能停止[\s\S]*打断[\s\S]*结果可能未知[\s\S]*额度可能已经用掉[\s\S]*能不能续跑/, en: /cannot be stopped from this page[\s\S]*cut[\s\S]*result may be unknown[\s\S]*budget may already be used[\s\S]*whether it can resume/i, tw: /頁面上不能停止[\s\S]*打斷[\s\S]*結果可能未知[\s\S]*額度可能已經用掉[\s\S]*能不能續跑/};
+ for (const lang of LANGS) {
+  const text = strip(row(lang, shape('running')).html);
+  for (const bad of promise[lang]) assert.doesNotMatch(text, bad, `${lang}: ${bad}`);
+  assert.match(text, say[lang], lang);
+ }
 });
