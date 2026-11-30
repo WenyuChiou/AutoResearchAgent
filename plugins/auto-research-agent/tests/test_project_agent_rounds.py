@@ -114,6 +114,35 @@ class AgentRoundTests(unittest.TestCase):
             )
         )
 
+    def test_agent_round_receipt_cannot_carry_a_truncation_acknowledgment(self):
+        planned = next(iter(self.ledger.coverage_state().queries))
+        event = self.base.observe(planned)
+        body, token = self.action(
+            "receipt",
+            dict(
+                truncated=True,
+                note="Agent receipt",
+                truncation_acknowledgment=dict(
+                    truncated_backends=[],
+                    rationale="Relevance-ranked; the narrower planned queries cover it.",
+                ),
+            ),
+            event,
+        )
+        before, history = (
+            self.ledger.events(),
+            self.intake.history("alice-token", self.ref),
+        )
+        with self.assertRaises(SessionApiError) as caught:
+            record_round(
+                self.stage1, "alice-token", self.ref, body, run_authorization=token
+            )
+        # Refused by the Host before any field check, Core replay or write.
+        self.assertEqual(caught.exception.code, "truncation-acknowledgment-human-only")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(self.ledger.events(), before)
+        self.assertEqual(self.intake.history("alice-token", self.ref), history)
+
     def test_human_and_review_operations_forgery_and_expiry_refuse_before_writes(self):
         body, token = self.action("close-round", {})
         before, history = (
