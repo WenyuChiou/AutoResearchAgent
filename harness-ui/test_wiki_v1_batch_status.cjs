@@ -121,3 +121,36 @@ test('a held read keeps the last answer instead of showing an error', async () =
  assert.equal(status(h), 'running', 'still the last answer');
  assert.equal(reads(h), 1, 'the source hold kept the status read back');
 });
+
+// ---------- the advance button (POST progression) ----------
+// The background branch answers the POST at once (wiki_project_progression.py:479-491, status running, started true). A running
+// answer puts the batch hold in place before anything else, so the overview read that followed every advance is skipped: it would
+// meet the first source fetch the run starts. Any other answer keeps the old flow (one refresh, then the answer is shown).
+const OVERVIEW = '/api/projects/p/overview';
+async function advance(body) {
+ const h = await live([{body: shape('running', Date.now())}]);
+ h.run(slice(read('wiki-stage1-ops.js'), '// The only write on this page', '// ---------- batch reading'));
+ const prev = h.server.override;
+ h.server.override = (url, init) => url === PROG && init.method === 'POST' ? {status: 200, body} : prev(url, init);
+ h.fetchLog.length = 0;
+ await h.run('wsAdvance()'); await h.settle();
+ return h;
+}
+test('advance answered running: the batch hold starts at once, no overview read follows, only the status read goes out', async () => {
+ const h = await advance(shape('started', Date.now()));
+ assert.equal(h.fetchLog.filter(r => r.url === PROG && r.method === 'POST').length, 1);
+ assert.equal(h.fetchLog.filter(r => r.url === OVERVIEW).length, 0, 'no overview read after a running answer');
+ assert.equal(h.run('realHoldActive()'), true, 'held from the answer on');
+ assert.equal(status(h), 'running');
+ h.clock.now += h.run('WS_PROG_POLL_MS'); h.fireTimers(); await h.settle();
+ assert.equal(h.fetchLog.filter(r => r.url === PROG && r.method === 'GET').length, 1, 'the status poll is let through');
+ assert.equal(h.fetchLog.filter(r => r.url === OVERVIEW).length, 0, 'still no overview read');
+});
+test('advance answered anything else: one overview refresh and the answer shown, as before', async () => {
+ for (const name of ['saved', 'in_progress']) {
+  const h = await advance(shape(name, Date.now()));
+  assert.equal(h.fetchLog.filter(r => r.url === OVERVIEW).length, 1, name + ': the refresh after the write');
+  assert.equal(h.run('realHoldActive()'), false, name);
+  assert.equal(status(h), shape(name).status, name);
+ }
+});

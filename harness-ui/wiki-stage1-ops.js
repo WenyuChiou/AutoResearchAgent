@@ -282,6 +282,13 @@ async function wsAdvance() {
  }
  rt.busy = false;
  rt.wsProg = outcome;
+ // A running answer (the background branch answers at once, wiki_project_progression.py:479-491): the batch hold starts now and the
+ // overview read is skipped, since it would meet the first source fetch the run starts. The status poll reads the revision later.
+ if (outcome.state === 'read' && outcome.value?.status === 'running') {
+  rt.wsProg = {...outcome, revision:p.revision, at:Date.now()};
+  wsProgHold(); wsProgSchedule(); livePaint();
+  return;
+ }
  await liveRefresh(ref, {list:true});
  // The answer stands for the revision the refresh just read; a background run it started is then polled (wsProgSchedule).
  rt.wsProg = {...outcome, key:wsProgKey(), revision:rt.overview?.project?.revision, at:Date.now()};
