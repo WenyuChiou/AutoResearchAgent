@@ -238,11 +238,15 @@ class StartWikiRealTests(unittest.TestCase):
     def test_out_of_range_caps_give_a_readable_message_and_start_nothing(self):
         base = ["-ConfirmReal", "START-REAL", "-PrintCommand"]
         cases = (("-SourceCapSeconds", "0", "real-bad-source-cap"), ("-SourceCapSeconds", "301", "real-bad-source-cap"),
-                 ("-ModelCapSeconds", "0", "real-bad-model-cap"), ("-ModelCapSeconds", "601", "real-bad-model-cap"))
+                 ("-ModelCapSeconds", "0", "real-bad-model-cap"), ("-ModelCapSeconds", "601", "real-bad-model-cap"),
+                 ("-SourceCapSeconds", "abc", "real-bad-source-cap"), ("-SourceCapSeconds", "99999999999999", "real-bad-source-cap"),
+                 ("-ModelCapSeconds", "abc", "real-bad-model-cap"), ("-ModelCapSeconds", "-5", "real-bad-model-cap"),
+                 ("-ModelCapSeconds", "99999999999999", "real-bad-model-cap"))
         for name, bad, tag in cases:
             code, out = self.run_script(self.real_args(extra=base + [name, bad]))
             self.assertEqual(code, 2, out)
             self.assertIn(tag, out)
+            self.assertIn("300" if "source" in tag else "600", out, "the message names the upper limit")
             self.assertNotIn("ARA-COMMAND: ", out)
         self.assert_nothing_created()
 
