@@ -43,10 +43,11 @@ const hold = (h, ref = 'p', ms = 100000) => h.run(`realHolds.set('k', {ref: '${r
 const LOCKED = [/^\/api\/projects$/, /^\/api\/projects\/$/, /^\/api\/projects\/actions\/$/, /^\/api\/v9\/chat\/state$/,
  // materials_http.py:16-21 material_project -> projects.read under the intake lock (project_intake.py:736): held (GET read, POST register/import/upload)
  /^\/api\/v9\/materials$/, /^\/api\/v9\/files\/$/, /^\/api\/v9\/(register|import-packet|upload\/(start|chunk|finish))$/];
-const LOCKED_TAILS = ['connections', 'harness-record/stage-', 'history', 'models/actions', 'models/native', 'models/outputs/', 'overview', 'progression', 'stage1-run-grant',
+const LOCKED_TAILS = ['connections', 'harness-record/stage-', 'history', 'models/actions', 'models/actions/', 'models/native', 'models/outputs/', 'overview', 'progression', 'stage1-run-grant',
  'stage1/atlas/', 'stage1/screening-detail/', 'stage1/screening/', 'stage2', 'stage2/actions', 'stage2/continuation', 'stage2/selection', 'stage3/planning', 'stage3/planning/', 'stage3/planning/decide'];
 // tails that the code only POSTs to (never a GET): nothing to gate
-const WRITE_ONLY_TAILS = ['models/retire'];
+// stage1/reading-review: real-runtime.js builds its path only to recognise the reply of its own POST (realNotesStart)
+const WRITE_ONLY_TAILS = ['models/retire', 'stage1/reading-review'];
 // not project-store routes (materials, uploads, chat actions, the V7 native case): no gate; none of them is a project GET
 // upload/abort is a cancel (it takes the lock only for a quick project read, materials_http.py:82-84) and stays reachable; packets/, workflows/,
 // workflow/prepare and draft call store methods only (materials_http.py:52-54, 64-69, no material_project); /api/v7/stage1/ is the V7 native case,
