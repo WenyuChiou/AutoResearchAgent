@@ -73,3 +73,7 @@
  #harness-trace-workbench-v6 [data-v1] .v1-files-wrap:has(.v1-preview) { grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); align-items:start; }
 }
 #harness-trace-workbench-v6 [data-v1] .v1-env-raw summary { min-height:36px; display:flex; align-items:center; cursor:pointer; font-size:13px; color:var(--v1-sub); }
+/* #589 review markers (v1ReviewTag, wiki-v1-text.js): who made the screening decision. Agent and unrecorded are never styled as a person's review. */
+#harness-trace-workbench-v6 .v1-review { display:inline-block; margin-left:6px; padding:0 6px; border-radius:4px; font-size:12px; font-weight:400; color:#24413d; background:#e6efed; }
+#harness-trace-workbench-v6 .v1-review-agent { color:#5a3d00; background:#fbefd5; }
+#harness-trace-workbench-v6 .v1-review-unknown { color:#4b4b4b; background:#eceae4; }

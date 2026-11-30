@@ -55,6 +55,7 @@ By default it only registers the query runtime, public sources and the model, an
 
 - `-QueryRuntime` is the backend's `--stage1-query-runtime` config file (aliases `-ConfigFile` and `-ConfigSha256`). The script only computes its sha256 and compares it with your value; a different hash is refused.
 - `-CodexHome` must already hold `config.toml`. `-MaterialsRoot` is optional, defaults to `<data directory>\materials`, and must already exist; the script does not create it.
+- `-SourceCapSeconds` (1 to 300, default 300) is the deadline of one source acquisition. A real run needs 300 s because fetching, parsing and registration share that one deadline and each full verification takes seconds; the script passes `--source-cap-seconds 300` explicitly.
 - The script only passes paths on. It never reads, writes or prints the content of those files (the exceptions: the sha256 above, and the five numbers it reads from the run limits file to show in the confirmation). Credentials stay in your own `CODEX_HOME`; none are in the script.
 - Before starting it prints that the Wiki will go online, call a model and the quota limits, and asks for the confirmation word `START-REAL`; non-interactive runs use `-ConfirmReal START-REAL`. A wrong or missing word starts nothing. To see the command line first, add `-PrintCommand` (prints only; nothing is started or created).
 - These options only register things; every step is still authorized in the page.
