@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "cli"))
-from research_workspace_native.bootstrap import BootstrapSession
+from research_workspace_native.bootstrap import BootstrapSession, _account
 from research_workspace_native import bootstrap_context, recording, transport
 from research_workspace_native.controller import InjectedSessionController
 from research_workspace_native.frame_journal import FrameJournal
@@ -460,6 +460,75 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.channel.messages()[-1]["method"], "account/read")
         self.assertEqual(
             self.state()["intents"]["new-session"]["status"], "intent-recorded"
+        )
+
+    def account_frame(self):
+        return [
+            f["message"]["result"]
+            for f in self.state()["bootstrap"]["frames"]
+            if f["kind"] == "response" and f["message"].get("id") == "1"
+        ]
+
+    def test_known_workspace_name_key_is_accepted_and_recorded(self):
+        boot = self.bootstrap()
+        account = dict(
+            type="chatgpt",
+            email=None,
+            planType="plus",
+            workspaceName="synthetic-workspace",
+        )
+        self.responses(account=dict(requiresOpenaiAuth=True, account=account))
+        boot.open_thread(dict(name="synthetic-client", version="1"))
+        self.assertEqual(
+            self.account_frame(),
+            [dict(requiresOpenaiAuth=True, account=account)],
+        )
+
+    def test_unknown_account_key_is_still_rejected_and_never_dispatches(self):
+        boot = self.bootstrap()
+        account = dict(
+            type="chatgpt",
+            email=None,
+            planType="plus",
+            workspaceName="synthetic-workspace",
+            unexpectedKey=1,
+        )
+        self.responses(account=dict(requiresOpenaiAuth=True, account=account))
+        with self.assertRaisesRegex(ValueError, "bootstrap failed"):
+            boot.open_thread(dict(name="synthetic-client", version="1"))
+        self.assertEqual(self.channel.messages()[-1]["method"], "account/read")
+
+    def test_legacy_three_key_account_record_is_byte_identical(self):
+        boot = self.bootstrap()
+        account = dict(type="chatgpt", email="synthetic@example.invalid", planType="pro")
+        self.responses(account=dict(requiresOpenaiAuth=False, account=account))
+        boot.open_thread(dict(name="synthetic-client", version="1"))
+        (recorded,) = self.account_frame()
+        self.assertEqual(
+            json.dumps(recorded, sort_keys=True, separators=(",", ":")),
+            '{"account":{"email":"synthetic@example.invalid","planType":"pro",'
+            '"type":"chatgpt"},"requiresOpenaiAuth":false}',
+        )
+
+    def test_account_validator_known_and_unknown_keys(self):
+        base = dict(type="chatgpt", email=None, planType="plus")
+        self.assertTrue(_account(base))
+        self.assertTrue(_account(dict(base, workspaceName="")))
+        self.assertTrue(_account(dict(base, workspaceName="synthetic-workspace")))
+        for bad in (None, 3, ["x"], {"a": 1}, True):
+            self.assertFalse(_account(dict(base, workspaceName=bad)))
+        self.assertFalse(_account(dict(base, unexpectedKey="x")))
+        self.assertFalse(_account(dict(type="chatgpt", email=None, workspaceName="w")))
+        # The extra key is only known for chatgpt accounts.
+        self.assertFalse(_account(dict(type="apiKey", workspaceName="w")))
+        self.assertFalse(
+            _account(
+                dict(
+                    type="amazonBedrock",
+                    usesCodexManagedCredentials=True,
+                    workspaceName="w",
+                )
+            )
         )
 
     def test_elevated_effective_sandbox_fails_and_retains_attempt(self):

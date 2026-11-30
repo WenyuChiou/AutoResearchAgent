@@ -27,6 +27,10 @@ def _cwd_matches(observed, requested, *, windows=None):
     return observed == requested
 
 
+# Explicitly known extra keys of the chatgpt account object; any other key fails.
+_CHATGPT_OPTIONAL_KEYS = frozenset({"workspaceName"})
+
+
 def _account(value):
     if value is None:
         return True
@@ -42,7 +46,11 @@ def _account(value):
         )
     return (
         kind == "chatgpt"
-        and set(value) == {"type", "email", "planType"}
+        and {"type", "email", "planType"} <= set(value)
+        and set(value) - {"type", "email", "planType"} <= _CHATGPT_OPTIONAL_KEYS
+        # Codex 0.172.0 adds workspaceName; 0.153.0 omits it. A present value
+        # is recorded verbatim in the retained frame and must be a string.
+        and ("workspaceName" not in value or isinstance(value["workspaceName"], str))
         and (value["email"] is None or isinstance(value["email"], str))
         and value["planType"]
         in {
