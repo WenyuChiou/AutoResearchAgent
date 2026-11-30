@@ -70,6 +70,22 @@ function sourceView(work_ref, ledger) {
   findings: Object.fromEntries(FINDINGS.map(k => [k, 'Unknown'])), roles: [], stage1_complete: false, scientific_acceptance: false, model_calls: 0,
   reading_review_offer: {offer_ref: 'source-reading-' + '6'.repeat(32), offer_sha256: sha('6'), grants_execution: false, stage1_complete: false}};
 }
+// POST stage1/claim 200. Shape taken from a real run's reply, kind=stage1-claim (synthetic values): the receipt of
+// project_stage1_claims.py claim (the producer's dict at :312-319) through stage1._mutate and project_intake.py _receipt (:136-143).
+const claimSaved = (body, ledger) => ({project_ref: 'p', key: body.key, kind: 'stage1-claim', request_sha256: sha('a'), status: 'saved', recorded_at: '2000-01-01T00:00:00+00:00',
+ claim_event_id: 'e000009', ledger_state_sha256: ledger, reading_locator: {claim_id: 'e000009', end: 18, quote: 'quote ' + body.evidence_index, source_id: 'src-a', start: 10, text_sha256: sha('7')},
+ reading_registration_complete: false, scientific_acceptance: false, stage1_complete: false, replayed: false, execution_authorized: false});
+// POST stage1/reading-review 200. Shape taken from a real run's reply, kind=stage1-reading-registry (synthetic values): the
+// registry entry returned by project_stage1_records.py _register save (:222-227) through intake._perform and _receipt.
+const readingSaved = body => ({key: body.key, kind: 'stage1-reading-registry', project_ref: 'p', recorded_at: '2000-01-01T00:00:00+00:00',
+ registry_entry: {basis: {binding: {brief_sha256: sha('b'), input_version: 1, plan_manifest_sha256: sha('c'), project_id: 'p', settings_sha256: sha('d')}, core_run_id: 'run-synthetic', manifest_sha256: sha('e'), materials_root: 'materials-synthetic', run_ref: 'run-ref-synthetic'},
+  payload: {candidate_event_id: 'e000001', claims: [], classification: body.review.classification, decision_event_id: 'e000002', findings: body.review.findings, registered_by: 'human', review_event_id: null,
+   roles: body.review.roles, schema_version: '1.0.0', source_ids: ['src-a'], version_id: 'v-w1', work_id: 'w1'}, ref: 'stage1-reading-registry-' + 'f'.repeat(64), sha256: sha('f')},
+ request_sha256: sha('a'), status: 'saved', replayed: false, execution_authorized: false});
+// 409 for a save that already exists. Shape taken from a real run's reply to a second reading-review (synthetic values): the error and
+// the known-unsent receipt (project_stage1_records.py _register reserve :217-221 saved-reading-entry-already-registered; the claim
+// counterpart is project_stage1_claims.py _prepare :218 stage1-claim-evidence-already-reviewed).
+const refusal = (kind, error, key) => ({error, receipt: {project_ref: 'p', key, kind, request_sha256: sha('a'), status: 'known-unsent', error, recorded_at: '2000-01-01T00:00:00+00:00', replayed: false, execution_authorized: false}});
 // GET models/actions and models/actions/{offset}: project_model.py history -> _public_job rows (key, project_ref, input_version,
 // brief_sha256, operation, status, work_ref, output_ref, reading_draft), 32 a page, oldest first, next_offset and job_count
 let jobSeq = 0;
@@ -109,10 +125,15 @@ async function paperPage({delivered = false, jobs = JOBS(), existing = false} = 
    return v ? {status: 200, body: view} : {status: 409, body: {error: 'stage1-claim-reading-draft-unavailable'}};
   }
   if ((m = url.match(/^\/api\/projects\/p\/stage1\/source-reading\/([\w-]+)$/)) && init.method === 'GET') { h.reads.push(url); return {status: 200, body: sourceView(m[1], h.server.ledger)}; }
-  if (init.method === 'POST' && /\/stage1\/(claim|reading-review)$/.test(url)) {
+  if (init.method === 'POST' && (m = url.match(/\/stage1\/(claim|reading-review)$/))) {
    h.posts.push({url, body: init.body});
-   if (h.ledgerMoves) h.server.ledger = sha(String(h.posts.length + 1)); // a saved claim or reading appends to the ledger: its state hash changes
-   return {status: 200, body: {status: 'saved'}};
+   const claim = m[1] === 'claim', notesKey = init.body.output_ref || init.body.work_ref;
+   // the service refuses a second save of the same span or the same notes; nothing is written (409, no ledger change)
+   if (claim && h.reviewedSpans?.has(init.body.evidence_index)) return {status: 409, body: refusal('stage1-claim', 'stage1-claim-evidence-already-reviewed', init.body.key)};
+   if (!claim && h.registeredNotes?.has(notesKey)) return {status: 409, body: refusal('stage1-reading-registry', 'saved-reading-entry-already-registered', init.body.key)};
+   if (h.ledgerMoves) h.server.ledger = sha(String(h.posts.length + 1)); // a saved claim appends to the ledger: its state hash changes
+   (claim ? (h.reviewedSpans ||= new Set()).add(init.body.evidence_index) : (h.registeredNotes ||= new Set()).add(notesKey));
+   return {status: 200, body: claim ? claimSaved(init.body, h.server.ledger) : readingSaved(init.body)};
   }
   return undefined;
  };
@@ -419,7 +440,7 @@ test('P2-2: after a span is saved the draft comes back by itself; the saved span
  assert.match(html, /data-ws-span-saved/);
  const saved = buttonOf(html, 'data-v7-workflow="claim-save" data-v7-index="0"');
  assert.match(saved, /disabled/);
- assert.match(strip(saved), /这条刚才已经保存；同一条不能再保存/);
+ assert.match(strip(saved), /这条已经保存过；同一条不能再保存/);
  assert.match(strip(html.slice(html.indexOf('data-ws-span-saved') - 30, html.indexOf('data-ws-span-saved') + 400)), /已保存/);
  assert.match(html, /data-v7-claim-text="1"/, 'the other span is still open');
  assert.match(strip(html), /其他片段里没保存的文字会清空，请一条一条保存/);
@@ -583,7 +604,7 @@ test('R2-3: a span saved in this page session shows as saved beside the delivere
  assert.doesNotMatch(html, /data-v7-claim-text/);
  const btn = buttonOf(html, 'data-v7-workflow="claim-save" data-v7-index="0"');
  assert.match(btn, /disabled/);
- assert.match(strip(btn), /这条刚才已经保存；同一条不能再保存/);
+ assert.match(strip(btn), /这条已经保存过；同一条不能再保存/);
  assert.match(h.run(`wsEvidenceReview({quote: 'quote 1', source_id: 'src-b', text: 'U'}, 'w1')`), /data-v7-claim-text="1"/, 'an unsaved span keeps its form');
 });
 
@@ -623,4 +644,101 @@ test('R2-5: 「刚才的保存已经完成」 goes away once the draft is back, 
  await h.open(1);
  await h.open(0);
  assert.doesNotMatch(card(h), /data-ws-draft-after-save/, 'another paper was chosen: the line is not brought back later');
+});
+
+// ---------------------------------------------------------------- replies seen in a real run (shapes only)
+const saveNotes = async h => { h.dom.querySelector('[data-v7-reading-confirm]').checked = true; await h.press({'data-v7-workflow': 'reading-save'}); await h.settle(); h.paint(); };
+test('R3: the 200 reply shapes count as saved (top-level status), for a span and for notes', async () => {
+ const h = await paperPage();
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ h.dom.querySelector('[data-v7-claim-text="1"]').value = 'Claim B';
+ h.dom.querySelector('[data-v7-claim-relation="1"]').value = 'supports';
+ h.dom.querySelector('[data-v7-claim-section="1"]').value = 'Results';
+ await h.press({'data-v7-workflow': 'claim-save', 'data-v7-index': '1'});
+ assert.equal(h.run('realLastPost').value.kind, 'stage1-claim');
+ assert.match(card(h), /data-ws-span-saved/);
+ await saveNotes(h);
+ assert.equal(h.run('realLastPost').value.kind, 'stage1-reading-registry');
+ assert.equal(h.run('realNotesSavedFor(rt.readingView)'), 'saved');
+});
+
+test('R3: after a 200 reading-review the notes form says 「阅读笔记已保存」 and its save stays disabled for that draft', async () => {
+ const h = await paperPage();
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ await saveNotes(h);
+ let html = card(h);
+ assert.match(html, /data-ws-notes-saved="saved"/);
+ assert.match(strip(html), /已保存 阅读笔记已保存/);
+ let btn = buttonOf(html, 'data-v7-workflow="reading-save"');
+ assert.match(btn, /disabled/);
+ assert.match(btn, /data-ws-blocked/, 'ticking the confirm box does not enable it again');
+ assert.match(strip(btn), /阅读笔记已保存/);
+ // reading the same draft again keeps it marked; another paper's draft is not marked
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ assert.match(card(h), /data-ws-notes-saved="saved"/);
+ await h.open(1);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '2'});
+ assert.doesNotMatch(card(h), /data-ws-notes-saved/);
+ assert.doesNotMatch(buttonOf(card(h), 'data-v7-workflow="reading-save"'), /data-ws-blocked/);
+});
+
+test('R3: 409 saved-reading-entry-already-registered is an outcome, not an error: plain words, the form marked, no error line', async () => {
+ const h = await paperPage();
+ h.registeredNotes = new Set([OUT_W1]); // registered before this page session (e.g. the Host page)
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ await saveNotes(h);
+ assert.equal(h.posts.at(-1).url, '/api/projects/p/stage1/reading-review');
+ assert.equal(h.rt.error, '', 'no page error line');
+ const html = card(h), act = html.match(/<small class="ws-act[^>]*>[\s\S]*?<\/small>/)?.[0] || '';
+ assert.match(act, /data-ws-act="done"/);
+ assert.match(act, /role="status"/);
+ assert.doesNotMatch(act, /ws-err|ws-tag ws-err|结果未知|服务拒绝/);
+ assert.match(strip(act), /已保存过 这篇的阅读笔记已经登记过了，不用再保存。/);
+ assert.match(act, /saved-reading-entry-already-registered/, 'the code stays in the technical details');
+ assert.match(html, /data-ws-notes-saved="already"/);
+ assert.match(buttonOf(html, 'data-v7-workflow="reading-save"'), /disabled/);
+ // a saved-source review of the paper is keyed by its work_ref
+ const s = await paperPage();
+ s.registeredNotes = new Set(['w1']);
+ await s.open(0);
+ await s.press({'data-v7-workflow': 'source-review'});
+ await saveNotes(s);
+ assert.equal(s.posts.at(-1).body.work_ref, 'w1');
+ assert.match(card(s), /data-ws-notes-saved="already"/);
+ // the saved-source review of another paper is not marked by it
+ await s.open(1);
+ await s.press({'data-v7-workflow': 'source-review'});
+ assert.equal(s.rt.readingView.work_ref, 'w2');
+ assert.doesNotMatch(card(s), /data-ws-notes-saved/);
+ for (const lang of ['en', 'tw']) {
+  h.app.lang = lang;
+  const text = strip(h.paint() && card(h).match(/<small class="ws-act[^>]*>[\s\S]*?<\/small>/)[0]);
+  assert.ok(!text.includes('\u2060'), lang);
+  if (lang === 'en') assert.match(text, /Already saved This paper’s reading notes are already registered/);
+ }
+});
+
+test('R3: 409 stage1-claim-evidence-already-reviewed: 「这条证据已经审阅过了」, not an error, and the span is marked saved', async () => {
+ const h = await paperPage();
+ h.reviewedSpans = new Set([0]);
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ h.dom.querySelector('[data-v7-claim-text="0"]').value = 'Claim A';
+ h.dom.querySelector('[data-v7-claim-relation="0"]').value = 'supports';
+ h.dom.querySelector('[data-v7-claim-section="0"]').value = 'Intro';
+ await h.press({'data-v7-workflow': 'claim-save', 'data-v7-index': '0'});
+ assert.equal(h.rt.error, '');
+ const html = card(h);
+ assert.match(html, /data-ws-span-saved/);
+ assert.doesNotMatch(html, /data-v7-claim-text="0"/);
+ const act = html.match(/<small class="ws-act[^>]*>[\s\S]*?<\/small>/)?.[0] || '';
+ assert.match(act, /data-ws-act="done"/);
+ assert.match(strip(act), /这条证据已经审阅过了/);
+ assert.equal(h.rt.readingView?.output_ref, OUT_W1, 'nothing changed, so the draft stays as it is');
+ // another refusal is still an error
+ h.rt.act = {...h.rt.act, code: 'stage1-claim-offer-differs'};
+ assert.match(h.run('wsActText(rt.act)'), /ws-err/);
 });

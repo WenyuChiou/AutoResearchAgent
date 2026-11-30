@@ -188,6 +188,9 @@ function wsActSlowText(a) {
  const wait = esc(v1t('已等待 {n} 秒', {n})).replace(n, `<span data-ws-act-since="${t0}">${waited}</span>`);
  return `${esc(wsHeavyWrite(a) ? v1t('这类写入要做完整校验，可能需要一两分钟。请不要重复点。') : v1t('服务较忙，仍在等待。请不要重复点。'))} ${wait}`;
 }
+// Refusals that only say the thing is already saved (real-runtime.js REAL_ALREADY_SAVED): shown as an outcome, not as an error.
+const wsActAlready = v1Lazy({'saved-reading-entry-already-registered': '这篇的阅读笔记已经登记过了，不用再保存。', 'stage1-claim-evidence-already-reviewed': '这条证据已经审阅过了'});
+const wsActIsAlready = a => a?.state === 'fail' && Object.hasOwn(wsActAlready, String(a.code ?? ''));
 function wsActText(a, reason) {
  if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + wsActSlowText(a) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
  if (a.state === 'done' && ['dispatched', 'queued', 'accepted'].includes(a.outcome) && wsLongPause()) return `${wsTag('run', v1t('正在等结果'))} ${esc(wsLongPauseText())} ${wsRefreshBtn()}`;
@@ -200,6 +203,7 @@ function wsActText(a, reason) {
  if (a.state === 'done' && a.outcome === 'accepted') return `${wsTag('part', v1t('已受理'))} ${esc(v1t('已受理，结果待确认：服务收下了这次提交，还没给出最终结果。先点「刷新进度」确认，不要重复点。'))}`;
  if (a.state === 'done') return `${wsTag('done')} ${esc(wsActDone(a))}${a.note ? ' ' + esc(v1t('但刷新最新状态时出了问题：{why}', {why: a.note})) : ''}`;
  if (a.state === 'not-sent') { const [why, next] = wsActNotSent(a, reason); return `${wsTag('block')} ${esc(why)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}`; }
+ if (wsActIsAlready(a)) return `${wsTag('done', v1t('已保存过'))} ${esc(wsActAlready[a.code])}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(String(a.code))}</code></details>`;
  if (a.state === 'fail') {
   const code = String(a.code ?? ''), [reason, next] = wsActReasonFor(code) || (a.tail === 'stage1/query-restore-owner' && /^[a-z][a-z0-9-]*$/.test(code) ? [v1t('恢复没有完成。服务给的原因码：{code}', {code}), v1t('把这个原因码交给后台；它也在技术细节里。')] : wsActKind(a.kind));
   return `${a.kind === 'submit' && !wsActReasonFor(code) ? wsTag('block', v1t('结果未知')) : wsTag('err')} ${esc(reason)}${next ? ' ' + esc(v1t('下一步：{next}', {next})) : ''}<details class="ws-tech"><summary>${v1t('技术细节')}</summary><code>${esc(code)}</code></details>`;
@@ -213,7 +217,8 @@ function wsActSlot(attrs, reason) {
  if (!a || a.ref !== rt.ref || !a.id || a.id !== wsActIdFromAttrs(attrs)) return {html: '', busy: false};
  if ((a.outcome === 'dispatched' || a.outcome === 'queued') && a.state === 'done' && !a.waiting && !a.waitTimedOut && !wsInflight() && !wsLongPause()) return {html: '', busy: false}; // it has finished: the page shows the result, not the wait
  const html = wsActText(a, reason);
- return html ? {html: `<small class="ws-act ws-act-${a.state}" role="${a.state === 'busy' || a.state === 'done' ? 'status' : 'alert'}" data-ws-act="${a.state}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
+ const shown = wsActIsAlready(a) ? 'done' : a.state;
+ return html ? {html: `<small class="ws-act ws-act-${shown}" role="${shown === 'busy' || shown === 'done' ? 'status' : 'alert'}" data-ws-act="${shown}">${html}</small>`, busy: a.state === 'busy'} : {html: '', busy: false};
 }
 // A read that did not give the page what it needs (the paper record, the candidate list) says so where the result would be.
 function wsReadError(err) {
@@ -1343,7 +1348,7 @@ function wsDraftEvidence(view, lock, workId) {
  const span = (o, i) => {
   const head = `<summary>${v1t('审阅证据片段 {n}', {n: esc(Number.isInteger(o.evidence_index) ? o.evidence_index + 1 : i + 1)})}`;
   const quote = `<blockquote>${esc(o.quote ?? v1t('未提供'))}</blockquote><p class="wiki-s1-muted">${v1t('来源编号：{n}', {n: esc(o.source_id ?? v1t('未提供'))})}</p>`;
-  if (saved.has(o.evidence_index)) return `<details class="ws-evrev" data-ws-span-saved>${head} ${wsTag('done', v1t('已保存'))}</summary>${quote}${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${i}"`, v1t('这条刚才已经保存；同一条不能再保存'))}</details>`;
+  if (saved.has(o.evidence_index)) return `<details class="ws-evrev" data-ws-span-saved>${head} ${wsTag('done', v1t('已保存'))}</summary>${quote}${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${i}"`, v1t('这条已经保存过；同一条不能再保存'))}</details>`;
   // existing_claim_id only says the draft links this span to a claim already in the ledger (project_model_reading.py checks the link);
   // that claim may be agent-written and unreviewed, and the backend accepts a human review of the span, so the form stays.
   const existing = o.existing_claim_id ? `<p class="wiki-s1-muted" data-ws-span-existing>${v1t('草稿把这段原文关联到记录里已有的一条主张（可能是代理写的，不一定有人审过）。在这里保存，会另记一条你审阅过的主张。')}</p>` : '';
@@ -1372,11 +1377,15 @@ function wsNotes(workId) {
  const source = view.source_mode === 'saved-source-review', notes = source ? view : view.draft, offer = view.reading_review_offer;
  if (!notes) return `<p class="wiki-s1-muted">${v1t('还没有阅读。')}</p>`;
  const lock = wsLock();
+ // notes saved in this page session (real-runtime.js realNotesSavedFor): said on the form, and the save stays disabled
+ const notesSaved = typeof realNotesSavedFor === 'function' ? realNotesSavedFor(view) : null;
+ const notesSavedText = notesSaved === 'already' ? v1t('这篇的阅读笔记已经登记过了，不用再保存。') : v1t('阅读笔记已保存');
  return `<div class="ws-notes" data-v7-reading-review><p class="wiki-s1-muted">${v1t('原始输出保持不变，只保存你确认的注释；无法核实的字段写「未提供」。')}</p>
  <details><summary>${v1t('查看来源与原文')}</summary><pre class="live-record">${esc(JSON.stringify(source ? {sources:view.sources, claims:view.claims} : view.draft, null, 2))}</pre></details>
  <details open><summary>${v1t('编辑阅读笔记')}</summary>${wsNoteGroups.map(([title, fields]) => `<h5>${title}</h5><div class="ws-grid">${fields.map(([group, key]) => `<label>${wsFieldNames[key]}<textarea rows="2" maxlength="4096" data-v7-note="${group}.${key}" placeholder="${v1t('未提供')}">${esc(notes[group]?.[key] ?? '')}</textarea></label>`).join('')}</div>`).join('')}
  <label class="ws-check"><input type="checkbox" data-v7-reading-confirm data-ws-gate-confirm> ${v1t('我已审阅这些注释；保存不代表 Stage 1 完成')}</label>
- ${wsBtn(v1t('保存审阅笔记'), 'data-v7-workflow="reading-save" data-ws-needs-confirm' + (offer?.offer_ref ? '' : ' data-ws-blocked'), lock || (!offer?.offer_ref ? v1t('现在还不能做这一步：服务没有给出保存审阅笔记的操作') : v1t('请先勾选「我已审阅这些注释」')))}</details>${source ? '' : wsDraftEvidence(view, lock, workId)}</div>`;
+ ${notesSaved ? `<p class="wiki-s1-muted" role="status" data-ws-notes-saved="${notesSaved}">${wsTag('done', v1t('已保存'))} ${esc(notesSavedText)}</p>` : ''}
+ ${wsBtn(v1t('保存审阅笔记'), 'data-v7-workflow="reading-save" data-ws-needs-confirm' + (offer?.offer_ref && !notesSaved ? '' : ' data-ws-blocked'), lock || (notesSaved ? notesSavedText : !offer?.offer_ref ? v1t('现在还不能做这一步：服务没有给出保存审阅笔记的操作') : v1t('请先勾选「我已审阅这些注释」')))}</details>${source ? '' : wsDraftEvidence(view, lock, workId)}</div>`;
 }
 function wsPaperProcess(workId) {
  if (!workId) return '';
@@ -1443,7 +1452,7 @@ function wsEvidenceReview(claim, workId, pick) {
  const tag = scope ? `<span class="ws-tag ws-idle">${scope}</span>` : '';
  if (wsReadonly()) return tag;
  if (at >= 0 && dup) return `${tag}<p class="wiki-s1-muted" data-ws-evrev-dup>${v1t('这段引文和上面一条证据相同，审阅表单在上面那一条下。')}</p>`;
- if (at >= 0 && (typeof realDraftSaved === 'function' ? realDraftSaved(view) : new Set()).has(offers[at].evidence_index)) return `${tag}<details class="ws-evrev" data-ws-span-saved><summary>${v1t('审阅这条证据')} ${wsTag('done', v1t('已保存'))}</summary>${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${at}"`, v1t('这条刚才已经保存；同一条不能再保存'))}</details>`;
+ if (at >= 0 && (typeof realDraftSaved === 'function' ? realDraftSaved(view) : new Set()).has(offers[at].evidence_index)) return `${tag}<details class="ws-evrev" data-ws-span-saved><summary>${v1t('审阅这条证据')} ${wsTag('done', v1t('已保存'))}</summary>${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${at}"`, v1t('这条已经保存过；同一条不能再保存'))}</details>`;
  if (at < 0) return `${tag}<details class="ws-evrev"><summary>${v1t('审阅这条证据')}</summary><p class="wiki-s1-muted">${v1t('这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅这篇的阅读草稿」。无法核实的字段保持「未提供」。')}</p></details>`;
  const lock = wsLock();
  return `${tag}<details class="ws-evrev" open><summary>${v1t('审阅这条证据')}</summary>

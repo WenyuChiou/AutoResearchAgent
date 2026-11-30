@@ -164,11 +164,33 @@ function realDraftKeepStart(view,tail,index){
  const k=same?realDraftKeep:{ref:rt.ref,work:view.work_id,output_ref:view.output_ref,saved:new Set(),done:false};
  k.wait={path:projectPath(rt.ref,tail),index,last:realLastPost};k.tried=false;k.failed=null;realDraftKeep=k;
 }
+// Saved: the reply's top-level status is 'saved' (stage1-claim: project_stage1_claims.py claim -> stage1._mutate receipt;
+// stage1-reading-registry: project_stage1_records.py _register -> intake._perform, project_intake.py _receipt). A span the service
+// says was already reviewed (409 stage1-claim-evidence-already-reviewed, project_stage1_claims.py _prepare) is marked saved too,
+// but nothing changed, so the draft is not read again for it.
 function realDraftKeepSettle(){
  const k=realDraftKeep,w=k?.wait;if(!w||realLastPost===w.last)return;
  if(realLastPost?.path===w.path&&realLastPost.ok&&realLastPost.value?.status==='saved'){if(w.index!==null)k.saved.add(w.index);k.done=true;}
+ else if(realLastPost?.path===w.path&&!realLastPost.ok&&realLastPost.code==='stage1-claim-evidence-already-reviewed'&&w.index!==null)k.saved.add(w.index);
  k.wait=null;
 }
+// Reading notes saved in this page session, per draft (output_ref) or saved-source review (work_ref): after a 200 'saved', or after
+// 409 saved-reading-entry-already-registered (project_stage1_records.py _register reserve: the entry is already in the registry).
+// The notes form then says so and its save button stays disabled. Page session only: a reload forgets it.
+const realNotesSaved=new Map();
+let realNotesWait=null;
+const realNotesKey=v=>v?(v.source_mode==='saved-source-review'?rt.ref+'|work|'+v.work_ref:rt.ref+'|draft|'+v.output_ref):'';
+function realNotesStart(view){realNotesWait={key:realNotesKey(view),path:projectPath(rt.ref,'stage1/reading-review'),last:realLastPost};}
+function realNotesSettle(){
+ const w=realNotesWait;if(!w||realLastPost===w.last)return;
+ if(realLastPost?.path===w.path&&realLastPost.ok&&realLastPost.value?.status==='saved')realNotesSaved.set(w.key,'saved');
+ else if(realLastPost?.path===w.path&&!realLastPost.ok&&realLastPost.code==='saved-reading-entry-already-registered')realNotesSaved.set(w.key,'already');
+ realNotesWait=null;
+}
+function realNotesSavedFor(view){realNotesSettle();return realNotesSaved.get(realNotesKey(view))||null;}
+// The two "already saved" refusals are outcomes, not errors: the page error line (rt.error, set by livePost) is cleared for them.
+const REAL_ALREADY_SAVED=new Set(['saved-reading-entry-already-registered','stage1-claim-evidence-already-reviewed']);
+function realAlreadySavedSettle(before){realNotesSettle();realDraftKeepSettle();if(realLastPost!==before&&realLastPost&&!realLastPost.ok&&REAL_ALREADY_SAVED.has(realLastPost.code)&&rt.error===realLastPost.code){rt.error='';livePaint();}}
 function realDraftSaved(view){realDraftKeepSettle();const k=realDraftKeep;return k&&view&&k.ref===rt.ref&&k.output_ref===view.output_ref?k.saved:new Set();}
 // The card of this paper says the save went through while its draft is not shown (not read again yet, or the read could not be made).
 function realDraftPending(work){realDraftKeepSettle();const k=realDraftKeep;return k&&k.done&&k.ref===rt.ref&&k.work===work?k:null;}
@@ -1062,12 +1084,15 @@ document.addEventListener('click',async e=>{
    const review={classification:{},findings:{},roles:v.source_mode==='saved-source-review'?v.roles:[]};for(const [group,keys]of Object.entries(realNoteFields))for(const key of keys)review[group][key]=realText(form.querySelector(`[data-v7-note="${group}.${key}"]`).value);
    const binding=v.source_mode==='saved-source-review'?{work_ref:v.work_ref,source_snapshot_sha256:v.source_snapshot_sha256}:{output_ref:v.output_ref,draft_sha256:v.draft_sha256};
    if(v.source_mode!=='saved-source-review')realDraftKeepStart(v,'stage1/reading-review',null);
-   return await livePost('stage1/reading-review',{...realLedgerBody(),...binding,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
+   realNotesStart(v);const before=realLastPost;
+   const sent=await livePost('stage1/reading-review',{...realLedgerBody(),...binding,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
+   realAlreadySavedSettle(before);return sent;
   }
   if(action==='claim-save'){
    const v=rt.readingView,o=v?.offers?.[index];if(!realCurrent(v)||!o)return;const get=name=>document.querySelector(`[data-v7-claim-${name}="${index}"]`).value;
-   realDraftKeepStart(v,'stage1/claim',o.evidence_index); // a field refused by realText sends nothing; the next save starts its own record
-   return await livePost('stage1/claim',{...realLedgerBody(),output_ref:v.output_ref,draft_sha256:v.draft_sha256,evidence_index:o.evidence_index,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review:{claim_text:realText(get('text')),section:realText(get('section')),relation:get('relation'),evidence_level:get('level')}});
+   realDraftKeepStart(v,'stage1/claim',o.evidence_index);const before=realLastPost; // a field refused by realText sends nothing; the next save starts its own record
+   const sent=await livePost('stage1/claim',{...realLedgerBody(),output_ref:v.output_ref,draft_sha256:v.draft_sha256,evidence_index:o.evidence_index,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review:{claim_text:realText(get('text')),section:realText(get('section')),relation:get('relation'),evidence_level:get('level')}});
+   realAlreadySavedSettle(before);return sent;
   }
   if(action==='checkpoint'&&s.ledger)return await livePost('stage1/checkpoint',realLedgerBody());
   if(action==='prepare'){
