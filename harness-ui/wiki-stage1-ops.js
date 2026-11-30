@@ -177,7 +177,9 @@ function realHoldMount(app){
 }
 // Writes that run the backend's full ledger validation under the intake lock (1-2 minutes on real data). Named by the request tail
 // (the request kinds of runtime.js liveReceiptBound plus the delivery steps); models/authorize only for a paper reading.
-const WS_HEAVY_WRITES = new Set(['models/actions', 'stage1/claim', 'stage1/source-claim', 'stage1/coverage', 'stage1/checkpoint', 'stage1/prepare-delivery', 'stage1/recover-delivery', 'stage1/deliver']);
+// stage1/reading-review registers the notes through project_stage1_records.py register_reading, which replays the ledger
+// (project_stage1.py _ledger) under the intake lock like stage1/claim.
+const WS_HEAVY_WRITES = new Set(['models/actions', 'stage1/claim', 'stage1/source-claim', 'stage1/reading-review', 'stage1/coverage', 'stage1/checkpoint', 'stage1/prepare-delivery', 'stage1/recover-delivery', 'stage1/deliver']);
 function wsHeavyWrite(a) { return WS_HEAVY_WRITES.has(a.tail) || (a.tail === 'models/authorize' && a.operation === 'read-paper'); }
 // The second line of a slow write: what kind of wait it is (no promised duration) and the seconds waited so far, which count up on the
 // page (real-runtime.js, data-ws-act-since).
@@ -1251,8 +1253,52 @@ function wsSourceState(d) {
  if (failures.length) return ['err', v1t('失败'), failures.map((job, i) => `${v1t('第 {n} 次：{n2}', {n: i + 1, n2: wsPlain(job.failure?.code || job.followup?.failure?.code)})}`).join(v1t('；')), failures.map(job => job.failure?.code || job.followup?.failure?.code)];
  return ['idle', v1t('未获取'), ''];
 }
-function wsNotes(view) {
- if (!view || !realCurrent(view)) return `<p class="wiki-s1-muted">${v1t('还没有阅读。')}</p>`;
+// The reading view (rt.readingView) names its paper: a model draft (GET stage1/reading/{output_ref}, project_stage1_claims.py _view)
+// by work_id, a saved-source review (GET stage1/source-reading/{work}, project_reading_review.py _source_view) by work_ref.
+// A view of another paper is never shown under this one.
+function wsReadingViewFor(workId) {
+ const view = rt.readingView;
+ if (!view || !workId || !realCurrent(view)) return null;
+ return (view.source_mode === 'saved-source-review' ? view.work_ref : view.work_id) === workId ? view : null;
+}
+// This paper's saved model reading draft: the latest read-paper job in the model history (GET models/actions, project_model.py
+// _public_job, oldest first) whose work_ref is this paper, with an output_ref and a saved reading draft (the Host page,
+// web/projects.js, gates its draft button on the same two). Its index is what the reading-draft handler of real-runtime.js reads.
+const WS_HEX64 = /^[0-9a-f]{64}$/;
+function wsReadingDraftIndex(workId) {
+ const actions = rt.modelHistory?.actions || [];
+ for (let i = actions.length - 1; i >= 0; i--) {
+  const r = actions[i]?.result || actions[i];
+  if (r?.operation === 'read-paper' && r.work_ref === workId && WS_HEX64.test(r.output_ref || '') && WS_HEX64.test(r.reading_draft?.sha256 || '')) return i;
+ }
+ return -1;
+}
+function wsReadingDraftMissing() {
+ if (!rt.modelHistory) return v1t('现在还不能做这一步：页面没有读到 Codex 任务记录');
+ // the history route returns 32 jobs per page, oldest first; the page reads the first page only
+ if (rt.modelHistory.next_offset !== null && rt.modelHistory.next_offset !== undefined) return v1t('页面读到的前 32 条 Codex 任务里没有这篇的阅读草稿；更晚的任务这里还读不到');
+ return v1t('这篇还没有保存的 Codex 阅读草稿：先运行一次已授权的 Codex 阅读');
+}
+// One form per evidence span the model draft offers (the old realReadingReview form, now on the paper card). The fields keep the
+// data-v7-claim-* names the claim-save handler of real-runtime.js reads by index. After a delivery the same spans can be reviewed
+// beside the delivered evidence (wsEvidenceReview, same names), so the forms are only here before a delivery: one copy per page.
+function wsDraftEvidence(view, lock) {
+ const offers = view.offers || [];
+ if (!offers.length) return '';
+ if (typeof wikiS1Index === 'function' && wikiS1Index()) return `<p class="wiki-s1-muted" data-ws-draft-evidence-delivered>${v1t('已经有交付：证据片段的审阅表单在这篇的证据条目下，这里不再重复。')}</p>`;
+ return `<div class="ws-draft-evidence" data-ws-draft-evidence><h5>${v1t('证据片段审阅')}</h5><p class="wiki-s1-muted">${v1t('每条片段单独保存你核对后的主张和关系；原始输出不变，无法核实就选「无法核实」。')}</p>
+ ${offers.map((o, i) => `<details class="ws-evrev"><summary>${v1t('审阅证据片段 {n}', {n: esc(Number.isInteger(o.evidence_index) ? o.evidence_index + 1 : i + 1)})}</summary>
+ <blockquote>${esc(o.quote ?? v1t('未提供'))}</blockquote><p class="wiki-s1-muted">${v1t('来源编号：{n}', {n: esc(o.source_id ?? v1t('未提供'))})}</p>
+ <label>${v1t('此片段支持或反对的主张')}<textarea data-v7-claim-text="${i}" rows="2" maxlength="4096"></textarea></label>
+ <label>${v1t('关系')}<select data-v7-claim-relation="${i}" data-ws-relation>${wsRelationOptions.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+ <label>${v1t('证据范围')}<select data-v7-claim-level="${i}"><option value="abstract">${v1t('摘要')}</option><option value="full-text">${v1t('全文')}</option></select></label>
+ <label>${v1t('章节位置')}<input data-v7-claim-section="${i}" maxlength="4096"></label>
+ <label class="ws-check"><input type="checkbox" data-ws-claim-confirm> ${v1t('我已审阅这条证据')}</label>
+ ${wsBtn(v1t('保存这条证据审阅'), `data-v7-workflow="claim-save" data-v7-index="${i}" data-ws-needs-claim`, lock || v1t('请先选关系'))}</details>`).join('')}</div>`;
+}
+function wsNotes(workId) {
+ const view = wsReadingViewFor(workId);
+ if (!view) return `<p class="wiki-s1-muted">${v1t('还没有阅读。')}</p>`;
  const source = view.source_mode === 'saved-source-review', notes = source ? view : view.draft, offer = view.reading_review_offer;
  if (!notes) return `<p class="wiki-s1-muted">${v1t('还没有阅读。')}</p>`;
  const lock = wsLock();
@@ -1260,7 +1306,7 @@ function wsNotes(view) {
  <details><summary>${v1t('查看来源与原文')}</summary><pre class="live-record">${esc(JSON.stringify(source ? {sources:view.sources, claims:view.claims} : view.draft, null, 2))}</pre></details>
  <details open><summary>${v1t('编辑阅读笔记')}</summary>${wsNoteGroups.map(([title, fields]) => `<h5>${title}</h5><div class="ws-grid">${fields.map(([group, key]) => `<label>${wsFieldNames[key]}<textarea rows="2" maxlength="4096" data-v7-note="${group}.${key}" placeholder="${v1t('未提供')}">${esc(notes[group]?.[key] ?? '')}</textarea></label>`).join('')}</div>`).join('')}
  <label class="ws-check"><input type="checkbox" data-v7-reading-confirm data-ws-gate-confirm> ${v1t('我已审阅这些注释；保存不代表 Stage 1 完成')}</label>
- ${wsBtn(v1t('保存审阅笔记'), 'data-v7-workflow="reading-save" data-ws-needs-confirm' + (offer?.offer_ref ? '' : ' data-ws-blocked'), lock || (!offer?.offer_ref ? v1t('现在还不能做这一步：服务没有给出保存审阅笔记的操作') : v1t('请先勾选「我已审阅这些注释」')))}</details></div>`;
+ ${wsBtn(v1t('保存审阅笔记'), 'data-v7-workflow="reading-save" data-ws-needs-confirm' + (offer?.offer_ref ? '' : ' data-ws-blocked'), lock || (!offer?.offer_ref ? v1t('现在还不能做这一步：服务没有给出保存审阅笔记的操作') : v1t('请先勾选「我已审阅这些注释」')))}</details>${source ? '' : wsDraftEvidence(view, lock)}</div>`;
 }
 function wsPaperProcess(workId) {
  if (!workId) return '';
@@ -1276,7 +1322,7 @@ function wsPaperProcess(workId) {
  const jobs = Object.values(source?.jobs || {});
  const p = rt.overview.project;
  const allowed = (realActionEnvelope(source) ? grants : []).filter(g => g.work_ref === workId && g.status === 'authorized' && g.input_version === p.input_version && g.brief_sha256 === p.brief_sha256 && g.expires_at * 1000 > Date.now() && !jobs.some(j => j.grant_ref === g.grant_ref));
- const offers = realModelOffers(), reading = offers.filter(o => realReadingExecutable(o) && (!o.work_ref || o.work_ref === workId));
+ const offers = realModelOffers(), reading = offers.filter(o => realReadingExecutable(o) && (!o.work_ref || o.work_ref === workId)), draftAt = wsReadingDraftIndex(workId);
  const [sourceKind, sourceLabel, sourceNote, sourceCodes] = wsSourceState(d);
  const offer = rt.sourceOffer && rt.sourceOffer.work_ref === workId ? rt.sourceOffer : null;
  const sourceOff = source ? '' : v1t('来源获取现在不可用');
@@ -1294,14 +1340,15 @@ function wsPaperProcess(workId) {
   <section class="ws-grant"><span class="ws-label">${v1t('授权：公开来源获取')}</span><p><b>${v1t('会做：')}</b>${v1t('只读取这一份公开来源。')}<b>${v1t('不会做：')}</b>${v1t('不读别的来源、不调用模型。')}</p>${wsBtn(v1t('授权此公开来源获取'), 'data-v7-workflow="source-authorize"', lock || consentOff || sourceOff || (offer.runner_connected === true && offer.offer_ref && offer.offer_sha256 ? '' : v1t('不在授权范围：这份来源现在没有可用的获取许可')))}</section>` : ''}
   ${allowed.map(g => `<div class="ws-actions">${wsBtn(v1t('执行已授权来源获取'), `data-v7-workflow="source-execute" data-v7-index="${grants.indexOf(g)}"`, lock || consentOff)}</div>`).join('')}`}
   ${sourceKind === 'err' ? `<p class="ws-amber">${esc(sourceNote)}</p>` : ''}</details>
- <div class="ws-step"><h5>${v1t('Codex 阅读')} <span class="ws-tag ws-idle">${rt.readingView && realCurrent(rt.readingView) ? v1t('已有阅读') : v1t('还没有阅读')}</span></h5>
+ <div class="ws-step"><h5>${v1t('Codex 阅读')} <span class="ws-tag ws-idle">${wsReadingViewFor(workId) ? v1t('已有阅读') : v1t('还没有阅读')}</span></h5>
   <p>${v1t('阅读条件：{n}', {n: esc(d.reading_offer?.available ? v1t('已有可读来源') : (d.reading_offer?.blocked_reason ? wsPlain(d.reading_offer.blocked_reason) : v1t('要先获取到可读来源')))})}</p>${d.reading_offer?.available ? '' : wsRaw(d.reading_offer?.blocked_reason)}
   <section class="ws-grant"><span class="ws-label">${v1t('授权：Codex 阅读')}</span><p>${v1t('只读取这份已保存来源；这段说明保存到授权记录，')}<b>${v1t('不会改 Harness 的阅读提示词')}</b>${v1t('。')}</p>${wsModelExpiry('read-paper')}
   <label>${v1t('本次阅读授权说明')}<textarea data-v7-reading-consent rows="2" maxlength="4096" placeholder="${v1t('确认本次只读取这份已保存来源；此说明保存到授权记录。')}"></textarea></label>
   ${wsBtn(v1t('授权一次 Codex 阅读'), 'data-v7-workflow="reading-authorize"', lock || (consentOff ? v1t('这个课题没有同意读取公开来源，读不到来源，所以不能读全文') : realReadingOffer(d) ? '' : v1t('阅读还没有可用的来源或额度')))}
   ${reading.map(o => wsBtn(v1t('运行已授权 Codex 阅读'), `data-v7-workflow="reading-execute" data-v7-index="${offers.indexOf(o)}"`, lock)).join('')}
-  ${wsBtn(v1t('审阅已保存来源笔记'), 'data-v7-workflow="source-review"', lock || (d.reading_offer?.available ? '' : v1t('要先获取到可读来源')))}</section>
-  ${wsNotes(rt.readingView)}</div>
+  ${wsBtn(v1t('审阅已保存来源笔记'), 'data-v7-workflow="source-review"', lock || (d.reading_offer?.available ? '' : v1t('要先获取到可读来源')))}
+  ${wsBtn(v1t('审阅这篇的阅读草稿'), 'data-v7-workflow="reading-draft"' + (draftAt >= 0 ? ` data-v7-index="${draftAt}"` : ''), lock || (draftAt >= 0 ? '' : wsReadingDraftMissing()))}</section>
+  ${wsNotes(workId)}</div>
  <div class="ws-step" data-ws-expansion-slot></div></section>`;
 }
 // Candidate list shown before a delivery exists (DESIGN 8.8).
@@ -1323,7 +1370,7 @@ function wsEvidenceReview(claim, workId) {
  const scope = ({abstract:v1t('依据摘要'), 'full-text':v1t('依据全文')})[claim.evidence_level];
  const tag = scope ? `<span class="ws-tag ws-idle">${scope}</span>` : '';
  if (wsReadonly()) return tag;
- if (at < 0) return `${tag}<details class="ws-evrev"><summary>${v1t('审阅这条证据')}</summary><p class="wiki-s1-muted">${v1t('这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅已保存来源笔记」。无法核实的字段保持「未提供」。')}</p></details>`;
+ if (at < 0) return `${tag}<details class="ws-evrev"><summary>${v1t('审阅这条证据')}</summary><p class="wiki-s1-muted">${v1t('这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅这篇的阅读草稿」。无法核实的字段保持「未提供」。')}</p></details>`;
  const lock = wsLock();
  return `${tag}<details class="ws-evrev" open><summary>${v1t('审阅这条证据')}</summary>
  <label>${v1t('此片段支持或反对的主张')}<textarea data-v7-claim-text="${at}" rows="2" maxlength="4096">${esc(claim.text || '')}</textarea></label>

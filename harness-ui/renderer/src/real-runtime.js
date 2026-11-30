@@ -339,7 +339,8 @@ async function realFetchPaperRecord(ref,epoch,index,restore){
 document.addEventListener('click',async e=>{
   const paperButton=e.target.closest('[data-real-paper]');
   if(paperButton&&liveReal()){
-   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
+   // a reading view of the same paper is kept (a draft names it by work_id, a saved-source review by work_ref); any other is dropped
+   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper,same=rt.library?.rows?.find(r=>String(r.index)===String(index))?.work_id;if(!same||(rt.readingView?.work_id??rt.readingView?.work_ref)!==same)rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
    await realFetchPaperRecord(ref,epoch,index,false);return;
   }
   const outputButton=e.target.closest('[data-real-output]');

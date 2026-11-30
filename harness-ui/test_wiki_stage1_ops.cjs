@@ -289,7 +289,8 @@ rt.paperDetail.row.work_id = 'other';
 assert.match(ctx.wsPaperProcess('w1'), /读取这篇的处理/);
 rt.paperDetail.row.work_id = 'w1';
 // Reading notes: three groups, saved text stays, reason before the confirm box is ticked.
-rt.readingView = {project_ref:'project-a', source_mode:'saved-source-review', classification:{topic_cluster:'T <x>'}, findings:{question:'Q'}, sources:[], claims:[], reading_review_offer:{offer_ref:'o'}, offers:[]};
+// a saved-source view names its paper by work_ref (project_reading_review.py _source_view); one of another paper is not shown
+rt.readingView = {project_ref:'project-a', source_mode:'saved-source-review', work_ref:'w1', classification:{topic_cluster:'T <x>'}, findings:{question:'Q'}, sources:[], claims:[], reading_review_offer:{offer_ref:'o'}, offers:[]};
 card = ctx.wsPaperProcess('w1');
 for (const group of ['分类', '内容', '和本课题的关系']) assert.match(card, new RegExp('<h5>' + group + '</h5>'));
 assert.match(card, /data-v7-note="classification\.topic_cluster" placeholder="未提供">T &lt;x&gt;/);
