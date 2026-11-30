@@ -78,7 +78,7 @@ const wikiRecBlockedNote = '只数已保存的失败记录；在写入之前就�
 // action's `error`, else its status). Code -> plain Chinese; the raw value stays in the technical details. Every code below
 // is a string the backend really uses; the comment gives where. Codes not listed here fall back to wikiRecBlockedUnknown.
 const wikiRecBlockedReasons = new Map([
- ['stage1-run-grant-expired', '运行许可剩余时间不够做这一步，或已过期，所以没有再继续。需要重新授权，许可不会自动续期'], // harness-ui/wiki_project_progression_http.py:81
+ ['stage1-run-grant-expired', '运行许可剩余时间不够做这一步，或已过期，所以没有再继续。需要重新授权，许可不会自动续期'], // harness-ui/wiki_project_progression_http.py:227
  ['source-grant-expired', '取得原文的许可剩余时间不够做这一步，或已过期'], // project_stage1_source_service.py:659
  ['project-expansion-grant-expired', '扩展检索的许可剩余时间不够做这一步，或已过期'], // project_expansions.py:158
  ['project-query-seal-expired', '检索授权剩余时间不够做这一步，或已过期'], // project_query_permit.py:258

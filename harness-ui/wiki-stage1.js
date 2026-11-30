@@ -109,14 +109,14 @@ function wikiS1SourceList(state) {
  </div><p class="wiki-s1-muted">${v1t('筛选结果 · {n}（共 {length} 篇）', {n: counts.filter(([label,count])=>label!==v1t('未提供')||count).map(([label,count])=>label+' '+count).join(' · '), length: sources.length})}</p>
  <div class="wiki-s1-list" ${sources.length>=30?'data-s1-long-list':''}>${sources.map(row=>`<button type="button" data-s1-paper="${esc(row.paper.work_id)}" aria-pressed="${row.paper.work_id===state.selected}">
  <span class="wiki-s1-muted">${row.number}</span><span><strong>${esc(row.paper.title)}</strong><small>${v1t('{n} {n2} · {length} 条证据', {n: wikiS1PaperMeta(row), n2: row.groups.map(g=>`<span><i style="--s1-color:${g.color}"></i>${esc(g.title)}</span>`).join(' '), length: row.claims.length})}</small></span>
- <span class="wiki-s1-decision">${wikiS1Decisions[row.decision?.status] || wikiS1Decisions.missing}</span></button>`).join('') || `<p>${v1t('这个分组没有来源。')}</p>`}</div>`;
+ <span class="wiki-s1-decision">${wikiS1Decisions[row.decision?.status] || wikiS1Decisions.missing}${v1ReviewTag(v1ReviewOfPaper(row.paper))}</span></button>`).join('') || `<p>${v1t('这个分组没有来源。')}</p>`}</div>`;
 }
 
 function wikiS1Selected(state) {
  const row = wikiS1VisibleSources(state).find(item=>item.paper.work_id===state.selected);
  if (!row) return `<p>${v1t('当前分组没有可查看的来源。')}</p>`;
  return `<article class="wiki-s1-selection"><small>${v1t('已选中 · 来源 {number}', {number: row.number})}</small><h3>${esc(row.paper.title)}</h3>
- <p>${wikiS1PaperMeta(row)}</p><button type="button" class="hs-button" data-s1-tab="evidence">${v1t('看这篇的证据')}</button></article>`;
+ <p>${wikiS1PaperMeta(row)}</p>${v1ReviewTag(v1ReviewOfPaper(row.paper))}<button type="button" class="hs-button" data-s1-tab="evidence">${v1t('看这篇的证据')}</button></article>`;
 }
 
 // DESIGN 2.5「平面视图提示」, 3.2: shown only while the view was switched to 2D automatically, on every repaint.
