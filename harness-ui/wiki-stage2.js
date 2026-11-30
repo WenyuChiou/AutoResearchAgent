@@ -359,7 +359,7 @@ function wikiS2InputTable() {
  const rows = index.papers.map(paper => {
   const key = JSON.stringify([paper.work_id, paper.version_id]);
   const claims = (index.claims || []).filter(claim => claim.work_id === paper.work_id && claim.version_id === paper.version_id);
-  return `<tr><th scope="row">${esc(paper.title)}</th><td>${decisions[latest.get(key)?.status] || v1t('未提供')}</td><td>${claims.length ? v1t('{n} 条保存的证据', {n: claims.length}) : v1t('还没有阅读记录')}</td><td><span class="wiki-s2-missing">${v1t('未提供')}</span></td></tr>`;
+  return `<tr><th scope="row">${esc(paper.title)}</th><td>${decisions[latest.get(key)?.status] || v1t('未提供')}${v1ReviewTag(v1ReviewOfPaper(paper))}</td><td>${claims.length ? v1t('{n} 条保存的证据', {n: claims.length}) : v1t('还没有阅读记录')}</td><td><span class="wiki-s2-missing">${v1t('未提供')}</span></td></tr>`;
  }).join('');
  return `<section class="wiki-s2-empty" data-s2-input><h2>${v1t('Stage 1 输入文献')}</h2><p>${v1t('这是交接过来的输入，Stage 2 的研究方向还没有生成。')}</p>
   <div class="wiki-s2-scroll"><table class="wiki-s2-compare"><thead><tr><th scope="col">${v1t('标题')}</th><th scope="col">${v1t('筛选')}</th><th scope="col">${v1t('阅读')}</th><th scope="col">${v1t('已记录的限制')}</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
