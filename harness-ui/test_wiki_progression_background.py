@@ -34,11 +34,16 @@ class Slices:
         self.test, self.script = test, list(script or [])
         self.calls, self.lock = [], threading.Lock()
         self.gate = None  # threading.Event: block inside the next slice
+        # Set once a slice has started, before it blocks on the gate: tests that
+        # act while "a step is in flight" wait for it instead of racing the
+        # background thread's start (it could otherwise see the stop flag first).
+        self.entered = threading.Event()
 
     def __call__(self, credential, ref, **kwargs):
         with self.lock:
             self.calls.append(kwargs)
             step = self.script.pop(0) if self.script else "partial"
+        self.entered.set()
         if self.gate is not None:
             self.gate.wait(30)
         if step == "derive":
@@ -137,6 +142,9 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
                 again["run"]["resume_blocked"]["code"],
                 "stage-progression-attempt-running",
             )
+        # The one attempt's first slice has started (it may not have yet when
+        # the POSTs return: the attempt runs on a background thread).
+        self.assertTrue(self.slices.entered.wait(10), "slice did not start")
         self.assertEqual(len(self.slices.calls), 1)
         self.slices.gate.set()
         self.settle()
@@ -444,10 +452,12 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         self.create(max_actions=8)
         self.slices.gate = threading.Event()
         self.post()
+        self.assertTrue(self.slices.entered.wait(10), "slice did not start")
         result = {}
         closer = threading.Thread(target=lambda: result.update(self.service.close(10)))
         closer.start()
-        time.sleep(0.2)
+        # Release the step only after close has raised the stop flag.
+        self.assertTrue(self.service._runs._stop.wait(10), "close did not start")
         self.slices.gate.set()  # the step in flight finishes; no new step starts
         closer.join(15)
         self.assertEqual(result, dict(threads_joined=True, active_attempt_threads=0))
@@ -462,6 +472,8 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
         self.create(max_actions=8)
         self.slices.gate = threading.Event()
         key = self.post()[1]["key"]
+        # The step is in flight (blocked on the gate) before close starts waiting.
+        self.assertTrue(self.slices.entered.wait(10), "slice did not start")
         shutdown = self.service.close(0.2)  # a step is in flight: not killed
         self.assertEqual(shutdown, dict(threads_joined=False, active_attempt_threads=1))
         (row,) = attempts_store.load(self.intake, self.ref, key)
