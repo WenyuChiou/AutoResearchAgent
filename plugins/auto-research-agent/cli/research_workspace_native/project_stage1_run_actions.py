@@ -218,8 +218,13 @@ class ProjectStage1RunActions:
         )
         context = self.records._context(self.ref, body["ledger_state_sha256"])
         # This is the original _register content key, not a new alias receipt.
+        # Agent adoptions are registered with their structured actor.
         return "stage1-reading-registry-" + sha(
-            canonical(self.records._entry(context, saved["reading"]))
+            canonical(
+                self.records._entry(
+                    context, dict(saved["reading"], registered_by="agent")
+                )
+            )
         )
 
     def prepare(self, snapshot, operation, extra):

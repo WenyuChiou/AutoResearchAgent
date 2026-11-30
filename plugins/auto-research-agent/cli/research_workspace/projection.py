@@ -78,6 +78,7 @@ def validate_index(index):
         if screened(index):
             for paper in legacy["papers"]:
                 paper.pop("reading_status")
+                paper.pop("review_provenance", None)
         validate_index(legacy)
         return index
     if index.get("schema_version") == "3.0.0":

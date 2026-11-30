@@ -113,11 +113,16 @@ def _source_bytes(root, source, paper, *, host_replay=None):
     return _metadata_snapshot(paper, source, result), metadata_result
 
 
-def _literature_projection(papers, included):
-    return [
-        {"origin": "stage1", **copy.deepcopy(papers[work_id])}
-        for work_id in sorted(included)
-    ]
+def _literature_projection(records, included):
+    # Legacy "human-reviewed" labels are replaced by the recorded actor.
+    from stage1_deliverable.review_provenance import LEGACY_READING_STATUS
+    from stage2_common.core_source import stage2_literature
+
+    literature = stage2_literature(records, included)
+    # Only already activated packets may keep the legacy label (read-only).
+    if any(row.get("reading_status") == LEGACY_READING_STATUS for row in literature):
+        raise Stage2Error("stage2-import-legacy-human-review-label")
+    return literature
 
 
 def _comparison_text(handoff):
@@ -162,6 +167,13 @@ def _unresolved(records, unavailable, included):
             and claim["relation"] in {"pending", "unclear", "unverifiable", "context"}
         )
     )
+    from stage1_deliverable.review_provenance import review_notices
+    from stage2_common.core_source import stage2_literature
+
+    # Recomputed from the packet literature, so ideation replacement keeps them.
+    # Callers that summarize only coverage/claims pass no paper catalog.
+    if "papers" in records:
+        rows.extend(review_notices(stage2_literature(records, included)))
     return rows
 
 
@@ -205,7 +217,7 @@ def _project_stage1(deliverable_root, output, records, included, *, host_replay=
             if result["status"] != "available":
                 unavailable[source_id] = result["status"]
 
-    literature = _literature_projection(papers, included)
+    literature = _literature_projection(records, included)
     evidence = [
         {
             "origin": "stage1",

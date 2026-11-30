@@ -722,6 +722,7 @@ class ProjectStage1ExecutionService:
                     closest=value["closest"],
                     assessor="ai:" + self.permit["model"],
                     rationale=value["rationale"],
+                    assessor_type="agent",
                 )
                 review_id = reviewed["event_id"] if type(reviewed) is dict else reviewed
             else:
@@ -803,6 +804,7 @@ class ProjectStage1ExecutionService:
                 expected_ledger_state_sha256=body["ledger_state_sha256"],
                 registration_key=body["key"],
                 check_current=check_deadline,
+                registered_by="agent",
             )
             return self.intake.action(credential, body["key"], project_ref=ref)
 
