@@ -6,11 +6,13 @@
 // exists); `trigger` as an object key (`trigger:`) and as a property (`.trigger`) is ignored.
 'use strict';
 
-// Blank out comments, strings, template text and regex literals (keeping ${ ... } code of templates).
-function strip(src) {
+// Blank out comments, strings, template text and regex literals (keeping ${ ... } code of templates). With
+// commentsOnly, only the comments are blanked (strings, templates and regular expressions keep their text).
+function strip(src, commentsOnly = false) {
  const out = src.split('');
  let i = 0;
- const blank = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+ const always = (from, to) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
+ const blank = commentsOnly ? () => {} : always;
  const template = start => { // src[start] is the backtick; returns the index after the closing one
   let k = start + 1;
   while (k < src.length) {
@@ -39,8 +41,8 @@ function strip(src) {
  let prev = '';
  while (i < src.length) {
   const c = src[i], d = src[i + 1];
-  if (c === '/' && d === '/') { let k = i; while (k < src.length && src[k] !== '\n') k++; blank(i, k); i = k; continue; }
-  if (c === '/' && d === '*') { const k = src.indexOf('*/', i + 2); const e = k < 0 ? src.length : k + 2; blank(i, e); i = e; continue; }
+  if (c === '/' && d === '/') { let k = i; while (k < src.length && src[k] !== '\n') k++; always(i, k); i = k; continue; }
+  if (c === '/' && d === '*') { const k = src.indexOf('*/', i + 2); const e = k < 0 ? src.length : k + 2; always(i, e); i = e; continue; }
   if (c === '`') { i = template(i); prev = '`'; continue; }
   if (c === '"' || c === "'") { i = quote(i); prev = c; continue; }
   if (c === '/' && (/[(,=:[!&|?{};+\-*%<>~^]|^$/.test(prev) || /\b(?:return|typeof|case|in|of)\s*$/.test(src.slice(Math.max(0, i - 8), i)))) { // a regular expression literal
@@ -145,9 +147,11 @@ function undefinedTriggers(src) {
 }
 
 // Call sites of the given function names: [{callee, line, args:[original text of each argument]}]. Arguments are split at
-// the top-level commas of the stripped code and read back from the original text.
+// the top-level commas of the stripped code and read back from the original text with its comments removed (a `// ...`
+// comment would otherwise swallow the rest of the argument once the whitespace is collapsed to one line).
 function callsOf(src, callees) {
  const code = strip(src);
+ src = strip(src, true);
  const out = [];
  const re = new RegExp('(^|[^\\w$.])(' + callees.join('|') + ')\\s*\\(', 'g');
  for (const m of code.matchAll(re)) {
@@ -171,13 +175,16 @@ function callsOf(src, callees) {
 }
 
 // The request an argument text describes, without the parts that do not change the request: spacing, comments, the names of
-// local variables, the quote style and template-string-versus-concatenation. Literal text is kept, a local name becomes `·`,
-// property names, object keys, called function names and the operators are kept:
+// local variables inside an expression, the quote style and template-string-versus-concatenation. Literal text (regular
+// expressions included) is kept; a local name inside an expression becomes `·`; property names, object keys, called
+// function names and the operators are kept:
 //   'stage1/x/'+p.input_version   and   `stage1/x/${proj.input_version}`   ->  `stage1/x/${·.input_version}`
 //   {...liveBound(),offer_ref:row.offer.offer_ref}                         ->  {...liveBound(),offer_ref:·.offer.offer_ref}
-// A shorthand key ({ref}) is a key and kept. A `+` chain with a string literal in it is read as one string; anything else is
-// rendered token by token. Limits: `a.b` and `a?.b` stay different; a parenthesised concatenation stays in its parentheses;
-// two local names swapped (f(a,b) -> f(b,a)) look the same.
+// An argument that is only a name (`tail`, `body`, `...rest`) keeps the name: nothing else tells which value goes where. A
+// shorthand key ({ref}) is a key and kept. A `+` chain with a string literal in it is read as one string; anything else is
+// rendered token by token. The text given should have no comments (callsOf removes them). Limits: `a.b` and `a?.b` stay
+// different; a parenthesised concatenation stays in its parentheses; two local names swapped inside one expression
+// (`${a}/${b}` -> `${b}/${a}`) look the same.
 const KEEP = new Set(['true', 'false', 'null', 'undefined', 'this', 'typeof', 'new', 'void', 'in', 'of', 'instanceof', 'await', 'async',
  'function', 'return', 'NaN', 'Infinity', 'JSON', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Math', 'Date', 'Promise', 'Error',
  'encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'window', 'document', 'location', 'URLSearchParams', 'Set', 'Map', 'globalThis']);
@@ -221,6 +228,12 @@ function tokensOf(text) {
   if (word) { out.push({t: 'id', v: word[0]}); i += word[0].length; continue; }
   const num = /^(?:0[xX][\da-fA-F]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)/.exec(text.slice(i));
   if (num) { out.push({t: 'num', v: num[0]}); i += num[0].length; continue; }
+  const last = out.at(-1);
+  if (c === '/' && (!last || (last.t === 'p' && !')]'.includes(last.v)) || (last.t === 'id' && ['return', 'typeof', 'case', 'in', 'of'].includes(last.v)))) {
+   let k = i + 1, cls = false; // a regular expression literal: kept as written
+   while (k < text.length && text[k] !== '\n') { if (text[k] === '\\') k++; else if (text[k] === '[') cls = true; else if (text[k] === ']') cls = false; else if (text[k] === '/' && !cls) break; k++; }
+   if (text[k] === '/') { k++; while (/[a-z]/.test(text[k] || '')) k++; out.push({t: 're', v: text.slice(i, k)}); i = k; continue; }
+  }
   const p = PUNCT.find(x => text.startsWith(x, i)) || c;
   out.push({t: 'p', v: p}); i += p.length;
  }
@@ -239,13 +252,17 @@ const CLOSE = {'(': ')', '[': ']', '{': '}'};
 function renderString(parts) {
  return '`' + parts.map(p => typeof p === 'string' ? p.replace(/[`\\]/g, '\\$&').replace(/\$\{/g, '\\${') : '${' + p.text + '}').join('') + '`';
 }
-function renderItems(items, brace) { // a comma list
+function renderItems(items, brace, whole = false) { // a comma list; whole: these are the call's own arguments
  const segments = [[]];
  for (const it of items) { if (it.t === 'p' && it.v === ',') segments.push([]); else segments.at(-1).push(it); }
- return segments.map(seg => renderSegment(seg, brace)).join(',');
+ return segments.map(seg => renderSegment(seg, brace, whole)).join(',');
 }
-function renderSegment(seg, brace) {
+function renderSegment(seg, brace, whole = false) {
  if (brace && seg.length === 1 && seg[0].t === 'id') return seg[0].v; // shorthand key {ref}
+ // an argument that is only a name (`tail`, `body`, `...rest`) keeps it: with nothing else in the argument, the name is
+ // all that says which value goes where (savedPost(tail,body,ref) and savedPost(body,tail,ref) are different calls)
+ if (whole && seg.length === 1 && seg[0].t === 'id') return seg[0].v;
+ if (whole && seg.length === 2 && seg[0].t === 'p' && seg[0].v === '...' && seg[1].t === 'id') return '...' + seg[1].v;
  const pieces = [[]], ops = [];
  for (const it of seg) { if ((it.t === 'p' || it.t === 'id') && LOW.has(it.v)) { ops.push(it.v); pieces.push([]); } else pieces.at(-1).push(it); }
  let out = '';
@@ -289,7 +306,7 @@ function renderTokens(items, isKey) {
  return out;
 }
 function requestShape(text) {
- return renderItems(groupsOf(tokensOf(text)), false);
+ return renderItems(groupsOf(tokensOf(text)), false, true);
 }
 
 module.exports = {strip, pair, functionsOf, blocksOf, undefinedTriggers, callsOf, requestShape};

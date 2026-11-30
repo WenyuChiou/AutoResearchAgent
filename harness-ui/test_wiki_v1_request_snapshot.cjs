@@ -3,7 +3,7 @@
 // wikiChatPost, fetch and the wrappers around them as they were on 990116b6 (callee and the original text of each argument);
 // it is the raw scan of that commit and is not edited by hand.
 // The current files are scanned the same way and compared per file and callee as multisets of request shapes (see compare()
-// and requestShape in v1_scan_util.cjs): a local variable renamed, a template string written as a concatenation, spacing,
+// and requestShape in v1_scan_util.cjs): a local variable renamed inside an expression, a template string written as a concatenation, spacing,
 // comments, or a call moved inside the file do not fail; a different path or body field, a read that became a write, a call
 // gone, and a read, write or wrapper call that is new without being listed (ADDED_READS, ADDED_WRITES, ADDED_CALLEES; moved
 // reads in MOVED_READS) do. The only allowed extra is one last argument that hands over the control (`trigger`, `control`,
@@ -27,9 +27,10 @@ const listFiles = root => [
  ...fs.readdirSync(root).filter(n => /^(wiki-.*|v9-.*|stage2_display)\.js$/.test(n)),
  ...(fs.existsSync(path.join(root, 'renderer/src')) ? fs.readdirSync(path.join(root, 'renderer/src')).filter(n => n.endsWith('.js')).map(n => 'renderer/src/' + n) : [])
 ];
-const snapshot = read => {
+// keepEmpty: a scanned file without calls is kept (as []), so a file whose calls are all gone is compared, not skipped.
+const snapshot = (read, keepEmpty = false) => {
  const out = {};
- for (const [file, src] of read()) { const calls = callsOf(src, CALLEES).map(c => ({callee: c.callee, args: c.args})); if (calls.length) out[file] = calls; }
+ for (const [file, src] of read()) { const calls = callsOf(src, CALLEES).map(c => ({callee: c.callee, args: c.args})); if (calls.length || keepEmpty) out[file] = calls; }
  return out;
 };
 
@@ -82,7 +83,7 @@ function compare(baseline, current) {
  const shown = (callee, call) => `${callee}(${call.args.join(', ')})`;
  const take = (list, test) => { const at = list.findIndex(test); return at < 0 ? null : list.splice(at, 1)[0]; };
  for (const [file, old] of Object.entries(baseline)) {
-  if (!Object.hasOwn(current, file)) continue; // a file that no longer exists has no calls to compare
+  if (!Object.hasOwn(current, file)) continue; // a file that no longer exists (current() keeps every scanned file, with or without calls)
   const now = current[file];
   for (const callee of new Set(old.map(c => c.callee))) {
    const key = file + '|' + callee;
@@ -132,12 +133,14 @@ function compare(baseline, current) {
 }
 
 const baseline = () => JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
-const current = () => snapshot(function* () { for (const n of listFiles(ROOT)) yield [n, fs.readFileSync(path.join(ROOT, n), 'utf8')]; });
+const current = () => snapshot(function* () { for (const n of listFiles(ROOT)) yield [n, fs.readFileSync(path.join(ROOT, n), 'utf8')]; }, true);
 
 test('every request call keeps the request it sent on main 990116b6 (only the control argument may be added)', () => {
  const base = baseline(), now = current();
  const entries = Object.values(base).reduce((sum, calls) => sum + calls.length, 0);
  assert.ok(entries >= 80, 'the baseline holds the real calls (' + entries + ')');
+ const scanned = Object.values(now).reduce((sum, calls) => sum + calls.length, 0);
+ assert.ok(Object.keys(now).length > 0 && scanned >= 80, `the scan found the page files (${Object.keys(now).length} files, ${scanned} calls under ${ROOT})`);
  assert.deepEqual(compare(base, now), [], 'request calls that changed against 990116b6:');
 });
 
@@ -190,6 +193,12 @@ test('a write or read inserted anywhere is found, and the calls after it are sti
  const at = gone[file].findIndex(c => c.callee === 'livePost' && requestShape(c.args[0]) === requestShape("'stage1/checkpoint'"));
  gone[file].splice(at, 1);
  assert.deepEqual(compare(base, gone), [`${file}: livePost write is gone: livePost('stage1/checkpoint', realLedgerBody()) (if removed on purpose, list it in REMOVED_WRITES['${file}|livePost'])`]);
+ // a file that is still there but lost every call is compared (all its calls are reported gone), not skipped
+ const emptied = JSON.parse(JSON.stringify(now));
+ emptied['renderer/src/control-intent.js'] = [];
+ const lost = compare(base, emptied);
+ assert.equal(lost.length, base['renderer/src/control-intent.js'].length, lost.join('\n'));
+ assert.ok(lost.every(line => line.startsWith('renderer/src/control-intent.js: ') && / is gone: /.test(line)));
 });
 
 test('request shapes ignore local names, spacing and template-versus-concatenation, and keep paths, fields and called functions', () => {
@@ -205,6 +214,16 @@ test('request shapes ignore local names, spacing and template-versus-concatenati
  differ('{ref}', '{project}');
  differ('{...liveBound(),x:1}', '{...realLedgerBody(),x:1}');
  differ("projectPath(ref,'overview')", "otherPath(ref,'overview')");
+ // an argument that is only a name keeps it: swapped or replaced pass-through arguments are different calls
+ differ('tail,body,ref', 'body,tail,ref');
+ differ('path', 'body');
+ differ('path,body,...rest', 'path,body,...args');
+ differ('/re/g', '/ra/g');
+ // a line comment inside a multi-line argument does not hide the fields after it
+ const scan = text => callsOf(text, ['livePost'])[0].args.map(requestShape);
+ assert.deepEqual(scan("livePost('stage1/x', {\n confirmed: true, // the click\n offer_ref: row.offer_ref\n});"), ['`stage1/x`', '{confirmed:true,offer_ref:·.offer_ref}']);
+ assert.notDeepEqual(scan("livePost('stage1/x', {\n confirmed: true, // the click\n offer_ref: row.offer_ref\n});"),
+  scan("livePost('stage1/x', {\n confirmed: true, // the click\n offer_sha256: row.offer_ref, drop: 1\n});"));
  // in the real files: a local renamed in a write and a concatenation written as a template still match the baseline
  const base = baseline(), now = current();
  const copy = JSON.parse(JSON.stringify(now));

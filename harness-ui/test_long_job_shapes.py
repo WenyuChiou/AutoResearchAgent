@@ -98,19 +98,47 @@ def value_of(node, key):
     return Ellipsis
 
 
-def returned(fn):
-    """The dict constructions a function returns (its own returns, not nested functions')."""
+def is_dict(node):
+    return isinstance(node, ast.Dict) or (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict")
+
+
+def own_nodes(fn):
+    """The nodes of fn itself, not of the functions defined inside it."""
     out = []
 
     def visit(node):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 continue
-            if isinstance(child, ast.Return) and isinstance(child.value, (ast.Dict, ast.Call)):
-                out.append(child.value)
+            out.append(child)
             visit(child)
 
     visit(fn)
+    return out
+
+
+def local_values(fn, name):
+    """The values fn assigns to the local `name` (`name = ...`)."""
+    return [n.value for n in own_nodes(fn) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)]
+
+
+def bound_name(fn, node):
+    """The local name fn assigns the construction `node` to, or None."""
+    for n in own_nodes(fn):
+        if isinstance(n, ast.Assign) and n.value is node and isinstance(n.targets[0], ast.Name):
+            return n.targets[0].id
+    return None
+
+
+def returned(fn):
+    """The dict constructions a function returns (its own returns, not nested functions'): `return {...}` / `return dict(...)`
+    and `return name` where name is a local bound to a dict construction (each construction once)."""
+    out = []
+    for node in own_nodes(fn):
+        if isinstance(node, ast.Return) and isinstance(node.value, (ast.Dict, ast.Call)):
+            out.append(node.value)
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
+            out += [v for v in local_values(fn, node.value.id) if is_dict(v) and all(v is not o for o in out)]
     return out
 
 
@@ -127,10 +155,15 @@ def builders(nodes, key, **match):
     """The dict constructions among nodes that build `key` (and whose literal fields equal `match`). At least one must exist;
     the callers then require every one of them to have the fixture's keys, so an added early return of another shape (an
     error answer, a replay) does not matter, and a second construction of the same answer with other keys still fails."""
-    found = [n for n in nodes if (isinstance(n, ast.Dict) or getattr(n.func, "id", None) == "dict")
-             and key in keys_of(n) and all(value_of(n, k) == v for k, v in match.items())]
+    dicts = [n for n in nodes if is_dict(n)]
+    found = [n for n in dicts if key in keys_of(n) and all(value_of(n, k) == v for k, v in match.items())]
     assert found, f"no returned dict builds {key!r} {match or ''}"
-    return found
+    # A dict among the same returns that shares at least half of a selected construction's keys (and two or more) is the same
+    # answer built another way, e.g. with `key` renamed: it is returned too and must have the same keys. An error or replay
+    # answer of another shape shares few keys and is left out.
+    similar = [n for n in dicts if all(n is not f for f in found)
+               and any(len(keys_of(n) & keys_of(f)) >= max(2, (len(keys_of(f)) + 1) // 2) for f in found)]
+    return found + similar
 
 
 def chain(node):
@@ -167,15 +200,19 @@ def prefixed(node, prefix):
 
 
 def field_test(node, key, op, value):
-    """`r.get(key) == value` or `r[key] == value` (op ast.Eq / ast.Is), on any name r."""
+    """`r.get(key) == value` or `r[key] == value` (op ast.Eq / ast.Is) on a name r: returns r, else None."""
     if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], op)):
-        return False
+        return None
     left, right = node.left, node.comparators[0]
     if not (isinstance(right, ast.Constant) and type(right.value) is type(value) and right.value == value):
-        return False
-    if isinstance(left, ast.Call) and getattr(left.func, "attr", None) == "get" and left.args:
-        return literal(left.args[0]) == key
-    return isinstance(left, ast.Subscript) and literal(left.slice) == key
+        return None
+    if isinstance(left, ast.Call) and getattr(left.func, "attr", None) == "get" and left.args and literal(left.args[0]) == key:
+        target = left.func.value
+    elif isinstance(left, ast.Subscript) and literal(left.slice) == key:
+        target = left.value
+    else:
+        return None
+    return target.id if isinstance(target, ast.Name) else None
 
 
 def dicts_with(fn, **match):
@@ -237,7 +274,10 @@ def page_list(name):
 def js_mask(src, start=0):
     """Two copies of src[start:] the same length: `code` with comments and string/template text blanked (the ${...} code of a
     template is kept), and `bare` with only the comments blanked. A '/' after an operator or an opening bracket starts a
-    regular expression literal (blanked in both); after a name or a closing bracket it is division."""
+    regular expression literal (blanked in both); after a name or a closing bracket it is division. Limit: a regular
+    expression right after `)` (`if(a) /x/.test(a)`) is read as division, so its text is scanned as code; a brace in it can
+    only make the cut longer or shorter, which makes a needle check fail, not pass wrongly (none of the page functions
+    read here has one)."""
     src = src[start:]
     code, bare = list(src), list(src)
 
@@ -324,11 +364,14 @@ def js_mask(src, start=0):
 
 
 def page_function(name):
-    """The text of the page function `name` (from `function name(` to its matching closing brace), comments removed and
-    whitespace dropped, so a reformat, a comment or a closing brace at the start of a line inside it does not change it."""
-    start = PAGE.index("function " + name + "(")
-    code, bare = js_mask(PAGE, start)
-    params = code.index("(")
+    """The page function `name` (from `function name(` to its matching closing brace) as (text, in_code): text is its source
+    with comments removed and whitespace dropped (so a reformat, a comment or a closing brace at the start of a line does
+    not change it), in_code[i] tells whether text[i] is code (False inside a string or template text). The declaration is
+    found in the masked code, so the same words in a comment or a string elsewhere are not taken for it."""
+    code, bare = js_mask(PAGE)
+    found = re.search(r"\bfunction\s+" + re.escape(name) + r"\s*\(", code)
+    assert found, "page function missing: " + name
+    params = found.end() - 1
     depth = 0
     for k in range(params, len(code)):
         depth += code[k] == "("
@@ -343,7 +386,20 @@ def page_function(name):
         if depth == 0:
             break
     assert depth == 0, "unbalanced braces in " + name
-    return compact(bare[:end + 1])
+    keep = [k for k in range(found.start(), end + 1) if not bare[k].isspace()]
+    return "".join(bare[k] for k in keep), [not code[k].isspace() for k in keep]
+
+
+def page_has(function_text, needle):
+    """needle (whitespace dropped, quote style ignored) occurs in the function's code: some occurrence starts outside a string."""
+    text, in_code = function_text
+    text, needle = text.replace('"', "'"), compact(needle).replace('"', "'")
+    at = text.find(needle)
+    while at >= 0:
+        if in_code[at]:
+            return True
+        at = text.find(needle, at + 1)
+    return False
 
 
 def compact(text):
@@ -353,9 +409,7 @@ def compact(text):
 def receipt_keys():
     """Keys of the intake receipt of a committed write as the POST answer carries it."""
     perform = function(Intake._perform)
-    built = [n.value for n in ast.walk(perform) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "receipt"
-             and (isinstance(n.value, ast.Dict) or (isinstance(n.value, ast.Call) and getattr(n.value.func, "id", None) == "dict"))
-             and value_of(n.value, "status") == "intent-recorded"]
+    built = dicts_with(perform, status="intent-recorded")  # found by content, whatever the local is called
     # the receipt recorded with the intent (one construction: the answer's keys come from it)
     assert len(built) == 1, f"{len(built)} constructions of the intent-recorded receipt in ProjectIntakeService._perform"
     keys = keys_of(built[0])
@@ -464,7 +518,8 @@ class SourceFetch(unittest.TestCase):
         gated = []
         for node in ast.walk(http):
             if isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And):
-                if all(any(field_test(v, *w) for v in node.test.values) for w in wanted):
+                objects = [{field_test(v, *w) for v in node.test.values} - {None} for w in wanted]
+                if set.intersection(*objects):  # the three checks read the same answer
                     gated += [kw for n in node.body for kw in ast.walk(n) if isinstance(kw, ast.keyword) and kw.arg == "dispatch"
                               and isinstance(kw.value, ast.Call) and getattr(kw.value.func, "attr", None) == "submit_saved"]
         self.assertTrue(gated, "handle_sources: dispatch=...submit_saved(...) inside `if ... status == 'saved' and job_status == 'queued' and replayed is False`")
@@ -528,8 +583,13 @@ class SourceFollowup(unittest.TestCase):
         deadline = [kw.value for kw in start[0].keywords if kw.arg == "original_deadline_utc"] if isinstance(start[0], ast.Call) else \
             [v for k, v in zip(start[0].keys, start[0].values) if k is not None and literal(k) == "original_deadline_utc"]
         self.assertEqual(len(deadline), 1, "the processing-intent follow-up sets original_deadline_utc")
-        self.assertTrue(resolves(self.pipeline, deadline[0], lambda n: (chain(n) or ("", ()))[1] == ("transport_request", "deadline_utc")),
-                        "original_deadline_utc is the job's transport_request.deadline_utc: " + ast.unparse(deadline[0]))
+        # the job row is the name the function also reads ["job_binding_sha256"] from (only the source job carries it; an
+        # offer or a grant does not), whatever the local is called
+        job_rows = {chain(n)[0] for n in ast.walk(self.pipeline) if isinstance(n, ast.Subscript) and chain(n) and chain(n)[1][:1] == ("job_binding_sha256",)}
+        self.assertTrue(job_rows, "run_saved reads the source job's job_binding_sha256")
+        from_job = lambda n: bool(chain(n)) and chain(n)[1] == ("transport_request", "deadline_utc") and chain(n)[0] in job_rows  # noqa: E731
+        self.assertTrue(resolves(self.pipeline, deadline[0], from_job),
+                        "original_deadline_utc is the source job's transport_request.deadline_utc: " + ast.unparse(deadline[0]))
         self.assertEqual(updates_with(self.pipeline, status="parser-observation-saved"), [set(self.kind["inflight"]["parsed"]["followup_patch"])])
         self.assertEqual(updates_with(self.pipeline, status="source-core-registered"), [set(self.kind["terminal"]["success"]["followup_patch"])])
         failed = dicts_with(self.pipeline, status="execution-unknown")
@@ -555,13 +615,13 @@ class Bootstrap(unittest.TestCase):
 
     def test_view_and_job_statuses(self):
         read = function(self.Service.read)
-        built = [n.value for n in ast.walk(read) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "result"
-                 and (isinstance(n.value, ast.Dict) or (isinstance(n.value, ast.Call) and getattr(n.value.func, "id", None) == "dict"))]
-        self.assertTrue(built)
-        keys = keys_of(built[0])
+        # the returned view that carries the jobs (found by content, whatever the local is called) and what is added to it
+        view = builders(returned(read), "jobs")[0]
+        keys = keys_of(view)
+        name = bound_name(read, view)
         added = set()
         for node in ast.walk(read):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "update" and getattr(node.func.value, "id", None) == "result":
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "update" and getattr(node.func.value, "id", None) == name:
                 added |= {kw.arg for kw in node.keywords if kw.arg}
         q = self.kind["inflight"]["overview"]["stage1"]["query_execution"]
         self.assertTrue(set(q) <= keys | added | {"query_history", "query_offer"}, set(q) - keys - added)
@@ -612,17 +672,16 @@ class Query(unittest.TestCase):
 class PageFields(unittest.TestCase):
     def test_the_page_reads_these_fields(self):
         """The recognition code reads exactly the fields the tests above tie to the backend."""
-        # each needle must appear in the code of the function (cut by brace matching, comments removed); whitespace and the
-        # quote style do not matter, the names do
-        norm = lambda text: compact(text).replace('"', "'")  # noqa: E731
-        dispatch = norm(page_function("realDispatchStarted"))
+        # each needle must appear in the code of the function (cut by brace matching, comments removed, not inside a string);
+        # whitespace and the quote style do not matter, the names do
+        dispatch = page_function("realDispatchStarted")
         for needle in ("answer.status!=='saved'", "answer.replayed!==false", "answer.job_status==='queued'", "answer.dispatch?.submitted===true",
                        "answer.model_status==='queued'", "answer.job.status", "answer.query_status==='bootstrap-queued'", "answer.query_status==='dispatch-unobserved'"):
-            self.assertIn(norm(needle), dispatch, "realDispatchStarted")
-        jobs = norm(page_function("realLongJobs"))
+            self.assertTrue(page_has(dispatch, needle), "realDispatchStarted reads " + needle)
+        jobs = page_function("realLongJobs")
         for needle in ("f?.original_deadline_utc", "se.source_saved_pipeline_registered===true", "grants?.[j.grant_ref]?.expires_at", "m?.active_jobs",
                        "j.reservation_seconds", "j?.started_at", "j?.operation==='plan-search'", "q.query_history?.history", "s.stage1_status"):
-            self.assertIn(norm(needle), jobs, "realLongJobs")
+            self.assertTrue(page_has(jobs, needle), "realLongJobs reads " + needle)
 
 
 if __name__ == "__main__":
