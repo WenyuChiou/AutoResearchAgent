@@ -165,6 +165,8 @@ class GuideBoundaryTests(unittest.TestCase):
             "codex-exec-json-v1",
             "execution_authorized=false",
             "Never invent a user answer",
+            "Install the lock before the first command",
+            "only `stage1_operator` answers `--help` on a bare Python",
         ):
             with self.subTest(sentence=sentence):
                 self.assertIn(sentence, text)

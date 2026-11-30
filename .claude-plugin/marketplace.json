@@ -3,6 +3,9 @@
   "owner": {
     "name": "WenyuChiou"
   },
+  "metadata": {
+    "description": "Local marketplace for the AutoResearchAgent research harness plugin."
+  },
   "plugins": [
     {
       "name": "auto-research-agent",

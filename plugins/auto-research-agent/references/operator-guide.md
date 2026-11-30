@@ -74,8 +74,11 @@ On Windows PowerShell use `$env:PYTHONPATH = "<repo>\plugins\auto-research-agent
 uv run --no-project --python 3.11 --with-requirements plugins/auto-research-agent/requirements-test.txt python -m stage1_ledger --help
 ```
 
-- `--help` on every tool works without the full lock. Commands that read PDFs
-  or call `research_hub` need the corresponding packages.
+- Install the lock before the first command. Without it even `--help` fails
+  with `ModuleNotFoundError` on 16 of the 17 tools: 15 import `jsonschema` at
+  start-up and `stage1_deliverable` imports `docx` (`python-docx`); only
+  `stage1_operator` answers `--help` on a bare Python. Commands that read PDFs
+  or call `research_hub` need the rest of the lock as well.
 - Keep run directories and private outputs outside the Git checkout. Several
   tools refuse an output inside Git.
 

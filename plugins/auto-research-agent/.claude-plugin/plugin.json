@@ -3,5 +3,8 @@
   "version": "0.1.0",
   "description": "Literature evidence and experimental Stage 2 direction checking for AutoResearchAgent.",
   "repository": "https://github.com/WenyuChiou/AutoResearchAgent",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "author": {
+    "name": "AutoResearchAgent contributors"
+  }
 }
