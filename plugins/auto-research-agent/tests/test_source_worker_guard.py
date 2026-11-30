@@ -755,6 +755,135 @@ class CheapJobCheckTests(unittest.TestCase):
             self.check(cheap=False)
 
 
+class GateStructureTests(unittest.TestCase):
+    """Each gate the security argument names must run the FULL verification.
+
+    A gate edited to ``full=False`` (cheap) would pass every behavior test, so
+    these read the source: for each action, the nearest guard before it in
+    ``_run`` must be a full pass.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        source = Path(source_worker_runner.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        cls.run_fn = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "_run"
+        )
+        cls.guards = sorted(
+            (
+                node
+                for node in ast.walk(cls.run_fn)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_guard"
+            ),
+            key=lambda node: node.lineno,
+        )
+
+    @staticmethod
+    def is_cheap(call):
+        return any(
+            keyword.arg == "full"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value is False
+            for keyword in call.keywords
+        )
+
+    def statement_line(self, text):
+        lines = [
+            node.lineno
+            for node in ast.walk(self.run_fn)
+            if isinstance(node, ast.stmt) and text in ast.unparse(node).split("\n")[0]
+        ]
+        self.assertTrue(lines, "no statement starting with " + text)
+        return min(lines)
+
+    def nearest_guard_before(self, line):
+        before = [g for g in self.guards if g.lineno < line]
+        self.assertTrue(before, "no guard before line %d" % line)
+        return before[-1]
+
+    def assert_full_before(self, text):
+        guard = self.nearest_guard_before(self.statement_line(text))
+        self.assertFalse(
+            self.is_cheap(guard),
+            "the guard before %r (line %d) must be a full verification"
+            % (text, guard.lineno),
+        )
+
+    def test_the_child_is_launched_only_after_a_full_verification(self):
+        self.assert_full_before("self._child_launched = True")
+
+    def test_the_receipt_is_read_only_after_a_full_verification(self):
+        self.assert_full_before("_acquisition(")
+
+    def test_the_result_is_marked_complete_only_after_a_full_verification(self):
+        self.assert_full_before("row.update(status='complete-observed'")
+
+    def test_the_process_is_resumed_only_after_a_full_verification(self):
+        self.assert_full_before("process.resume()")
+
+    def test_the_final_guards_before_the_outcome_are_full(self):
+        # The guards with the extended `end` deadline run after cleanup, right
+        # before the observation is handed back and the outcome is written.
+        final = [
+            g
+            for g in self.guards
+            if len(g.args) > 1
+            and isinstance(g.args[1], ast.Name)
+            and g.args[1].id == "end"
+        ]
+        self.assertEqual(len(final), 2)
+        self.assertFalse(any(self.is_cheap(g) for g in final))
+
+    def test_the_launch_resume_and_receipt_gates_exist_in_order(self):
+        order = [
+            self.statement_line("self._child_launched = True"),
+            self.statement_line("process.resume()"),
+            self.statement_line("_acquisition("),
+        ]
+        self.assertEqual(order, sorted(order))
+
+    def test_the_service_saves_the_job_only_after_a_full_verification(self):
+        from research_workspace_native import project_stage1_source_service as mod
+
+        source = Path(mod.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        dispatch = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "dispatch_pending"
+        )
+        finish = next(
+            node
+            for node in ast.walk(dispatch)
+            if isinstance(node, ast.FunctionDef) and node.name == "finish"
+        )
+        full_calls = [
+            node
+            for node in ast.walk(finish)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "current"
+        ]
+        cheap_calls = [
+            node
+            for node in ast.walk(finish)
+            if isinstance(node, ast.Attribute) and node.attr == "cheap"
+        ]
+        self.assertEqual((len(full_calls), len(cheap_calls)), (1, 0))
+        # and the only cheap uses in the whole job are the two after the run
+        cheap_uses = [
+            node
+            for node in ast.walk(dispatch)
+            if isinstance(node, ast.Attribute) and node.attr == "cheap"
+        ]
+        self.assertEqual(len(cheap_uses), 3)  # definition + two post-run checks
+
+
 class PublicCodeTests(unittest.TestCase):
     def test_the_poison_codes_reach_the_page(self):
         for code in (
