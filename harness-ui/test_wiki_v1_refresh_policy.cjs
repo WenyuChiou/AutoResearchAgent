@@ -7,7 +7,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {build} = require('./v1_feedback_harness.cjs');
+const {build, read, slice} = require('./v1_feedback_harness.cjs');
+const B = require('./v1_batch_status_fixtures.cjs');
 const F = require('./v1_long_job_fixtures.cjs');
 
 const OVERVIEW = '/api/projects/p/overview';
@@ -110,6 +111,39 @@ test('unknown: an active model job whose models.jobs row is missing (older than 
  await tick(g, 20000);
  assert.equal(overviews(g), 1);
  COVERED.add('unknown');
+});
+// The Stage 1 batch reading (background continuation, fixtures/batch_reading_status_shapes.json): the page learns of it from the
+// progression status (wiki-stage1-ops.js), not from the overview.
+test('batch: a running background batch is held like a reading until its grant expires, only the status read goes out, and the stop releases it with one read', async () => {
+ const g = await start();
+ const ops = read('wiki-stage1-ops.js');
+ g.run(slice(ops, '// Every status the progression route returns', 'function wsTag('));
+ g.run(slice(ops, '// ---------- progression (auto-advance) readback', '// The only write on this page'));
+ const PROG = '/api/projects/p/progression', progs = () => g.fetchLog.filter(r => r.url === PROG).length;
+ let answer = B.shape('running', g.clock.now);
+ const overview = g.server.override;
+ g.server.override = (url, init) => url === PROG && init.method === 'GET' ? {status: 200, body: answer} : overview(url, init);
+ await g.run('wsProgLoad()'); await g.settle();
+ assert.equal(g.run('realLongJobs().map(j => j.kind).join()'), 'batch');
+ assert.equal(g.run('realHoldActive()'), true, 'held');
+ assert.equal(g.run('[...realHolds.values()].find(h => h.kind === "batch").until'), (answer.run.budget.grant.expires_at + 10) * 1000, 'until the grant expires (+ grace)');
+ for (let i = 0; i < 30; i++) { await tick(g, 10000); g.fireTimers(); await g.settle(); }
+ assert.equal(overviews(g), 0, 'five minutes of a running batch: no overview read');
+ assert.ok(progs(g) >= 30, 'the status read went out every poll (a batch-only hold lets it through)');
+ // a source fetch the batch started shows up: now the status read is held too
+ g.run('realHolds.set("source:x", {ref: "p", kind: "source", until: Date.now() + 60000, estimated: false, origin: "overview", afterRead: false})');
+ const before = progs(g);
+ g.clock.now += 8000; g.fireTimers(); await g.settle();
+ assert.equal(progs(g), before, 'with a source hold in flight the status read waits');
+ g.run('realHolds.delete("source:x")');
+ answer = B.shape('stopped_blocked', g.clock.now);
+ g.clock.now += 8000; g.fireTimers(); await g.settle();
+ assert.equal(g.run('realHoldActive()'), false, 'the stop releases the hold');
+ await tick(g, 10000);
+ assert.equal(overviews(g), 1, 'and the overview is read once');
+ await tick(g, 10000); await tick(g, 10000);
+ assert.equal(overviews(g), 1, 'nothing in flight: no more reads');
+ COVERED.add('batch');
 });
 test('a known reading does not carry the unrecognized-job line', async () => {
  const g = await start(h => F.reading(h.clock.now, 'running'));
@@ -217,6 +251,6 @@ test('ordinary writes (a screening decision, saving the scope) read /overview at
 
 test('every row of the policy table is covered by a test above', () => {
  const table = Object.keys(build().run('REAL_LONG_POLICY'));
- assert.deepEqual([...table].sort(), ['bootstrap', 'query', 'reading', 'source', 'sourceFollowup', 'unknown']);
+ assert.deepEqual([...table].sort(), ['batch', 'bootstrap', 'query', 'reading', 'source', 'sourceFollowup', 'unknown']);
  for (const kind of table) assert.ok(COVERED.has(kind), 'no test for ' + kind);
 });
