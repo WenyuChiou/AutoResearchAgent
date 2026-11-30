@@ -176,8 +176,19 @@ function realHoldMount(app){
   if(html){const host=app.el.querySelector('.hs-content')||app.el;if(typeof host.insertAdjacentHTML==='function')host.insertAdjacentHTML('afterbegin',html);}
  }catch(_){}
 }
+// Writes that run the backend's full ledger validation under the intake lock (1-2 minutes on real data). Named by the request tail
+// (the request kinds of runtime.js liveReceiptBound plus the delivery steps); models/authorize only for a paper reading.
+const WS_HEAVY_WRITES = new Set(['models/actions', 'stage1/claim', 'stage1/source-claim', 'stage1/coverage', 'stage1/checkpoint', 'stage1/prepare-delivery', 'stage1/recover-delivery', 'stage1/deliver']);
+function wsHeavyWrite(a) { return WS_HEAVY_WRITES.has(a.tail) || (a.tail === 'models/authorize' && a.operation === 'read-paper'); }
+// The second line of a slow write: what kind of wait it is (no promised duration) and the seconds waited so far, which count up on the
+// page (real-runtime.js, data-ws-act-since).
+function wsActSlowText(a) {
+ const n = '\u0001', t0 = Number(a.t0) || Date.now(), waited = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+ const wait = esc(v1t('已等待 {n} 秒', {n})).replace(n, `<span data-ws-act-since="${t0}">${waited}</span>`);
+ return `${esc(wsHeavyWrite(a) ? v1t('这类写入要做完整校验，可能需要一两分钟。请不要重复点。') : v1t('服务较忙，仍在等待。请不要重复点。'))} ${wait}`;
+}
 function wsActText(a, reason) {
- if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + esc(v1t('服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。')) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
+ if (a.state === 'busy') return `${wsTag('run')} ${esc(v1t('正在提交，请稍等'))}${a.slow ? ' ' + wsActSlowText(a) : ''}${a.again ? ' ' + esc(v1t('刚才又点了一下，没有再发；上一次提交的结果会显示在这里。')) : ''}`;
  if (a.state === 'done' && ['dispatched', 'queued', 'accepted'].includes(a.outcome) && wsLongPause()) return `${wsTag('run', v1t('正在等结果'))} ${esc(wsLongPauseText())} ${wsRefreshBtn()}`;
  if (a.state === 'done' && a.waiting) return `${wsTag('run', v1t('正在等结果'))} ${esc(v1t('正在等结果：服务已收下这次提交，页面会定期读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。', {n: a.reads || 1}))}`;
  if (a.state === 'done' && a.waitTimedOut) return `${wsTag('block', v1t('还没有结果'))} ${esc(v1t('等了 {n} 分钟（作业暂停读取的时间不算），结果仍然没有出现：服务还没有给出这次提交的结果，页面不再为这次提交自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。', {n: a.waitMinutes || 5}))} ${wsRefreshBtn()}`;
@@ -277,7 +288,8 @@ async function wsProgLoad(force=false) {
   else next = {key, state:'error', code:value.error || 'HTTP ' + response.status};
  } catch (error) {
   // The long-job gate (renderer/src/real-gate.js) held the read back: keep the last answer and try again later.
-  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : wsProgFailed(old, key, String(error.message || error));
+  // A write in flight (real-gate.js realWriteHoldBlocks) holds it too; an error answer (a failed advance) is kept, not replaced.
+  next = error?.v1Held ? (old?.state === 'read' || old?.state === 'error' ? {...old} : {key, state:'held', by:error.v1HeldBy === 'write' ? 'write' : 'job'}) : wsProgFailed(old, key, String(error.message || error));
  }
  if (ref !== rt.ref || wsProgKey() !== key) return;
  next.revision = revision; next.at = Date.now();
@@ -408,7 +420,7 @@ function wsAuto() {
   if (Object.hasOwn(wsResumeBlocked, prog.code)) return {kind:'block', label:v1t('不能续跑'), text:wsResumeBlocked[prog.code], button:null, installed:true, blocked:true, raw:prog.code};
   return {kind:'err', label:v1t('出错'), text:v1t('读取或推进时出错，没有重复执行'), button:null, installed:true, raw:prog.code};
  }
- if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
+ if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:prog.by === 'write' ? v1t('有一次提交正在保存，推进状态稍后再读') : v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
  const status = prog.value.status;
  const out = {installed:true, raw:status};
  // The last answer was running and the reads since failed: the hold stays, and the page says it cannot read the progress now.
