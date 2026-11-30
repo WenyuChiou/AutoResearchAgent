@@ -70,39 +70,55 @@ function sourceView(work_ref, ledger) {
   findings: Object.fromEntries(FINDINGS.map(k => [k, 'Unknown'])), roles: [], stage1_complete: false, scientific_acceptance: false, model_calls: 0,
   reading_review_offer: {offer_ref: 'source-reading-' + '6'.repeat(32), offer_sha256: sha('6'), grants_execution: false, stage1_complete: false}};
 }
-// GET models/actions: project_model.py history -> _public_job rows, oldest first
-const job = (operation, work_ref, output_ref, draftSha, status = 'content-review-pending') => ({kind: 'model-operation', project_ref: 'p', operation, status,
- work_ref, output_ref, output_sha256: sha('8'), output_preview: 'preview', ...(draftSha ? {reading_draft: {sha256: draftSha, bytes: 100, snapshot_sha256: sha('4'), work_id: work_ref, version_id: 'v-' + work_ref, evidence_count: 2}} : {})});
+// GET models/actions and models/actions/{offset}: project_model.py history -> _public_job rows (key, project_ref, input_version,
+// brief_sha256, operation, status, work_ref, output_ref, reading_draft), 32 a page, oldest first, next_offset and job_count
+let jobSeq = 0;
+const job = (operation, work_ref, output_ref, draftSha, status = 'content-review-pending', binding = {}) => ({kind: 'model-operation', project_ref: 'p', operation, status,
+ key: 'job-' + (++jobSeq), input_version: 1, brief_sha256: sha('b'), ...binding, work_ref, output_ref, output_sha256: sha('8'), output_preview: 'preview', ...(draftSha ? {reading_draft: {sha256: draftSha, bytes: 100, snapshot_sha256: sha('4'), work_id: work_ref, version_id: 'v-' + work_ref, evidence_count: 2}} : {})});
 
 // One tab with the page's own code: the request part (harness), the per-paper part of the ops page and the fake service.
-async function paperPage({delivered = false, history} = {}) {
+const JOBS = () => [job('plan-search', null, sha('0'), null), job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD), job('read-paper', 'w2', OUT_W2, DRAFT_W2), job('read-paper', 'w1', OUT_W1, DRAFT_W1), job('read-paper', 'w1', null, null, 'failed')];
+async function paperPage({delivered = false, jobs = JOBS(), existing = false} = {}) {
  const h = build();
  const c = h.context;
- Object.assign(c, {wikiS1Relations: {}, wikiS1Checks: {}, wikiS1Check: () => 'unchecked', wikiS1VisibleSources: () => [], wikiS1Evidence: () => '',
+ c.window.RESEARCH_PROJECTS.models = true; // the page reads models/native and models/actions on every refresh
+ h.jobs = jobs;
+ Object.assign(c, {wikiS1Relations: {}, wikiS1Checks: {}, wikiS1Check: () => 'unchecked', wikiS1VisibleSources: () => [], wikiS1Evidence: () => c.wsTestPrevEvidence || '',
   wikiS1Selected: () => '', wsOpsActive: () => true, wikiS1Index: () => (delivered ? {papers: []} : null)});
  const ops = read('wiki-stage1-ops.js');
- h.run(slice(ops, 'function wsPlain(', '// ---------- hooks into'));
+ h.run(slice(ops, 'const wsCodeWords = ', '// ---------- hooks into'));
  // the per-paper section; the harness already declared wsScreenNames
  h.run(slice(ops, '// ---------- 8.8 / 8.9', "// Loading a paper's record").replace(/^const wsScreenNames = .*$/m, ''));
  h.run(slice(ops, '// Loading a paper', '// Radio / checkbox gates'));
- const ledger = h.server.ledger;
  h.reads = []; h.posts = [];
  h.server.override = (url, init) => {
   let m;
+  if (url === '/api/projects/p/models/native') return {status: 200, body: {project_ref: 'p', revision: 1, native_actions: [], jobs: []}};
+  if ((m = url.match(/^\/api\/projects\/p\/models\/actions(?:\/(\d+))?$/)) && init.method === 'GET') {
+   if (m[1] !== undefined) h.reads.push(url);
+   const offset = Number(m[1] || 0), total = h.jobs.length;
+   return {status: 200, body: {project_ref: 'p', revision: 1, actions: h.jobs.slice(offset, offset + 32), authorizations: {}, offset, next_offset: offset + 32 < total ? offset + 32 : null, order: 'oldest-first', job_count: total, authorization_count: 0, automatic_resend: false}};
+  }
   if ((m = url.match(/^\/api\/projects\/p\/stage1\/reading\/([0-9a-f]{64})$/)) && init.method === 'GET') {
    h.reads.push(url);
+   if (h.readingRefused) return {status: 409, body: {error: h.readingRefused}};
    const v = {[OUT_W1]: [DRAFT_W1, 'w1'], [OUT_W1_OLD]: [DRAFT_W1_OLD, 'w1'], [OUT_W2]: [DRAFT_W2, 'w2']}[m[1]];
-   return v ? {status: 200, body: draftView(m[1], v[0], v[1], ledger)} : {status: 409, body: {error: 'stage1-claim-reading-draft-unavailable'}};
+   const view = v && draftView(m[1], v[0], v[1], h.server.ledger);
+   if (view && existing) view.offers[1].existing_claim_id = 'claim-event-1';
+   if (view && h.draftShaServed) view.draft_sha256 = h.draftShaServed;
+   return v ? {status: 200, body: view} : {status: 409, body: {error: 'stage1-claim-reading-draft-unavailable'}};
   }
-  if ((m = url.match(/^\/api\/projects\/p\/stage1\/source-reading\/([\w-]+)$/)) && init.method === 'GET') { h.reads.push(url); return {status: 200, body: sourceView(m[1], ledger)}; }
-  if (init.method === 'POST' && /\/stage1\/(claim|reading-review)$/.test(url)) { h.posts.push({url, body: init.body}); return {status: 200, body: {status: 'saved'}}; }
+  if ((m = url.match(/^\/api\/projects\/p\/stage1\/source-reading\/([\w-]+)$/)) && init.method === 'GET') { h.reads.push(url); return {status: 200, body: sourceView(m[1], h.server.ledger)}; }
+  if (init.method === 'POST' && /\/stage1\/(claim|reading-review)$/.test(url)) {
+   h.posts.push({url, body: init.body});
+   if (h.ledgerMoves) h.server.ledger = sha(String(h.posts.length + 1)); // a saved claim or reading appends to the ledger: its state hash changes
+   return {status: 200, body: {status: 'saved'}};
+  }
   return undefined;
  };
  await h.run('liveRefresh')('p');
  h.rt.library = {project_ref: 'p', input_version: 1, projection_sha256: sha('c'), offset: 0, next_offset: null, total: 2,
   rows: [{index: 0, work_id: 'w1', title: 'Paper one', screening_status: 'not-screened', source_status: 'available'}, {index: 1, work_id: 'w2', title: 'Paper two', screening_status: 'not-screened', source_status: 'available'}]};
- h.rt.modelHistory = history || {project_ref: 'p', revision: 1, actions: [job('plan-search', null, sha('0'), null), job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD), job('read-paper', 'w2', OUT_W2, DRAFT_W2), job('read-paper', 'w1', OUT_W1, DRAFT_W1), job('read-paper', 'w1', null, null, 'failed')],
-  offset: 0, next_offset: null, order: 'oldest-first', job_count: 5};
  h.fetchLog.length = 0;
  // the page repaints by rendering the candidate panel again and mounting it
  h.paint = () => { h.html = h.run('wsCandidatePanel()'); h.dom = mount(h.html); h.documentStub.querySelector = selector => h.dom.querySelector(selector); return h.html; };
@@ -131,16 +147,13 @@ test('the draft button reads this paper\'s latest saved read-paper draft through
  assert.match(buttonOf(card(h), 'data-v7-workflow="reading-draft"'), /data-v7-index="2"/);
 });
 
-test('no saved draft for this paper: the button is disabled and says why (and says so when the history list is cut)', async () => {
- const none = await paperPage({history: {project_ref: 'p', actions: [job('read-paper', 'w2', OUT_W2, DRAFT_W2), job('read-paper', 'w1', OUT_W1, null), job('read-paper', 'w1', null, null, 'failed')], next_offset: null}});
+test('no saved draft for this paper: the button is disabled and says why', async () => {
+ const none = await paperPage({jobs: [job('read-paper', 'w2', OUT_W2, DRAFT_W2), job('read-paper', 'w1', OUT_W1, null), job('read-paper', 'w1', null, null, 'failed')]});
  await none.open(0);
  let btn = buttonOf(card(none), 'data-v7-workflow="reading-draft"');
  assert.match(btn, /disabled/);
  assert.doesNotMatch(btn, /data-v7-index/, 'no index is offered for a job that does not exist');
  assert.match(strip(btn), /这篇还没有保存的 Codex 阅读草稿：先运行一次已授权的 Codex 阅读/);
- const cut = await paperPage({history: {project_ref: 'p', actions: [job('read-paper', 'w2', OUT_W2, DRAFT_W2)], next_offset: 32}});
- await cut.open(0);
- assert.match(strip(buttonOf(card(cut), 'data-v7-workflow="reading-draft"')), /前 32 条 Codex 任务里没有这篇的阅读草稿/);
  const unread = await paperPage();
  unread.rt.modelHistory = null;
  await unread.open(0);
@@ -251,24 +264,52 @@ test('a reading view of another paper is not shown; the same paper clicked again
  assert.equal(h.rt.readingView, null, 'another paper: the view is dropped');
 });
 
-test('after a delivery the span forms are only beside the delivered evidence: never two fields with the same data-v7-claim-* on the page', async () => {
+test('after a delivery a span matching a delivered evidence item is reviewed beside it, the others stay on the card; no field name twice', async () => {
  const h = await paperPage({delivered: true});
+ // this paper's delivered evidence: one item quotes span 1 (quote 0); span 2 (quote 1) matches nothing delivered
+ h.app.wikiS1 = {sources: [{paper: {work_id: 'w1'}, claims: [{quote: 'quote 0', source_id: 'src-a', text: 'T'}]}]};
  await h.open(0);
  await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
- // the delivered-source page shows the selected paper's evidence (wikiS1Evidence, with wsEvidenceReview) and its card (wikiS1Selected)
- const page = h.run(`wsEvidenceReview({quote: 'quote 0', source_id: 'src-a', text: 'T', evidence_level: 'abstract'}, 'w1') + wsEvidenceReview({quote: 'quote 1', source_id: 'src-b', text: 'U'}, 'w1') + wsPaperProcess('w1')`);
+ const cardHtml = h.run(`wsPaperProcess('w1')`);
+ assert.match(cardHtml, /data-ws-draft-evidence-delivered/);
+ assert.match(strip(cardHtml), /已经有交付：引文和某条交付证据相同的片段，在「证据」页那条证据旁边审阅；其余片段在这里审阅。/);
+ assert.doesNotMatch(cardHtml, /data-v7-claim-text="0"/, 'span 1 is reviewed beside its delivered item');
+ assert.match(cardHtml, /data-v7-claim-text="1"/, 'span 2 matches no delivered item, so its form stays on the card');
+ assert.match(cardHtml, /data-v7-reading-review/, 'the notes form stays on the card');
+ // the evidence page with that item, and the card, put together: each field name once
+ const page = h.run(`wsEvidenceReview({quote: 'quote 0', source_id: 'src-a', text: 'T', evidence_level: 'abstract'}, 'w1')`) + cardHtml;
  const dom = mount(page);
  for (const i of [0, 1]) for (const name of ['text', 'relation', 'level', 'section']) assert.equal(dom.all(`[data-v7-claim-${name}="${i}"]`).length, 1, `data-v7-claim-${name}="${i}" once`);
- assert.equal(dom.all('[data-v7-workflow="claim-save"]').length, 2);
- assert.match(page, /data-ws-draft-evidence-delivered/);
- assert.match(strip(page), /已经有交付：证据片段的审阅表单在这篇的证据条目下，这里不再重复。/);
- assert.match(page, /data-v7-reading-review/, 'the notes form stays on the card');
+ assert.equal(dom.all('[data-v7-workflow="claim-save"]').length, 2, 'every span has one entry');
+ // every span matched: the card has the note only
+ h.app.wikiS1.sources[0].claims.push({quote: 'quote 1', source_id: 'src-b'});
+ const all = h.run(`wsPaperProcess('w1')`);
+ assert.match(all, /data-ws-draft-evidence-delivered/);
+ assert.doesNotMatch(all, /data-v7-claim-text/);
  // before a delivery the card alone has exactly one copy too (checked on the whole candidate panel)
  const before = await paperPage();
  await before.open(0);
  await before.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
  for (const i of [0, 1]) for (const name of ['text', 'relation', 'level', 'section']) assert.equal(before.dom.all(`[data-v7-claim-${name}="${i}"]`).length, 1);
  assert.equal(before.dom.all('[data-v7-reading-review]').length, 1);
+ assert.doesNotMatch(before.html, /data-ws-draft-evidence-delivered/);
+});
+
+test('two delivered evidence items with the same quote: one form, the second says where it is (P3-1)', async () => {
+ const h = await paperPage({delivered: true});
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ const claims = [{quote: 'quote 0', source_id: 'src-a', text: 'T'}, {quote: 'quote 0', source_id: 'src-a', text: 'T again'}];
+ h.context.wikiS1VisibleSources = () => [{paper: {work_id: 'w1'}, claims}];
+ h.context.wsTestPrevEvidence = claims.map((c, i) => `<article>item ${i}`).join('</article>') + '</article>';
+ const html = h.run(`wikiS1Evidence(null, {selected: 'w1', check: 'all'})`);
+ const dom = mount(html);
+ for (const name of ['text', 'relation', 'level', 'section']) assert.equal(dom.all(`[data-v7-claim-${name}="0"]`).length, 1, `data-v7-claim-${name}="0" once`);
+ assert.match(html, /data-ws-evrev-dup/);
+ assert.match(strip(html), /这段引文和上面一条证据相同，审阅表单在上面那一条下。/);
+ // a draft of another paper gives no forms beside this paper's evidence
+ h.rt.readingView = draftView(OUT_W2, DRAFT_W2, 'w2', h.server.ledger);
+ assert.doesNotMatch(h.run(`wikiS1Evidence(null, {selected: 'w1', check: 'all'})`), /data-v7-claim-text/);
 });
 
 test('delivered evidence without a loaded draft points to the draft button, not to the saved-source notes (which have no spans)', async () => {
@@ -301,4 +342,194 @@ test('stage1/reading-review and stage1/claim are heavy writes; both go out throu
  assert.equal(h.posts.at(-1).url, '/api/projects/p/stage1/claim');
  assert.equal(held, true, 'and while stage1/claim is out');
  assert.equal(h.run("typeof realWriteHoldActive === 'function' && realWriteHoldActive()"), false, 'released afterwards');
+});
+
+// ---------------------------------------------------------------- review follow-ups
+test('P2-1: a draft of an older input version or brief is not offered: the button is disabled and says why', async () => {
+ const old = await paperPage({jobs: [job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD, undefined, {input_version: 0}), job('read-paper', 'w1', OUT_W1, DRAFT_W1, undefined, {brief_sha256: sha('9')})]});
+ await old.open(0);
+ const btn = buttonOf(card(old), 'data-v7-workflow="reading-draft"');
+ assert.match(btn, /disabled/);
+ assert.doesNotMatch(btn, /data-v7-index/);
+ assert.match(strip(btn), /这篇的阅读草稿是按旧的输入版本或研究简述做的，不能在现在的版本上审阅/);
+ // a job of another project is not this project's draft either
+ const other = await paperPage({jobs: [job('read-paper', 'w1', OUT_W1, DRAFT_W1, undefined, {project_ref: 'q'})]});
+ await other.open(0);
+ assert.match(buttonOf(card(other), 'data-v7-workflow="reading-draft"'), /disabled/);
+ // the current one is still found when an older version comes later in the list
+ const mixed = await paperPage({jobs: [job('read-paper', 'w1', OUT_W1, DRAFT_W1), job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD, undefined, {input_version: 0})]});
+ await mixed.open(0);
+ assert.match(buttonOf(card(mixed), 'data-v7-workflow="reading-draft"'), /data-v7-index="0"/);
+});
+
+test('P2-1: the reading-draft handler checks the job (version, paper from the card) and the view that comes back', async () => {
+ const h = await paperPage({jobs: [job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD, undefined, {input_version: 0}), job('read-paper', 'w2', OUT_W2, DRAFT_W2), job('read-paper', 'w1', OUT_W1, DRAFT_W1)]});
+ await h.open(0);
+ // an old-version job: nothing is read, the page says why
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '0'});
+ assert.deepEqual(h.reads, []);
+ assert.equal(h.rt.readingView, null);
+ assert.equal(h.rt.error, 'reading-draft-binding-differs');
+ // from the card of w1, the job of w2 is refused; the old task-list path (no paper given) still reads it
+ h.rt.error = '';
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '1', 'data-v7-work': 'w1'});
+ assert.deepEqual(h.reads, []);
+ assert.equal(h.rt.error, 'reading-draft-binding-differs');
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '1'});
+ assert.deepEqual(h.reads, ['/api/projects/p/stage1/reading/' + OUT_W2]);
+ assert.equal(h.rt.readingView.work_id, 'w2');
+ // the service answers with another draft than the job's: the view is dropped and the error shown
+ h.draftShaServed = sha('0');
+ h.rt.error = '';
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '2', 'data-v7-work': 'w1'});
+ assert.equal(h.reads.at(-1), '/api/projects/p/stage1/reading/' + OUT_W1);
+ assert.equal(h.rt.readingView, null);
+ assert.equal(h.rt.error, 'reading-draft-binding-differs');
+ assert.doesNotMatch(card(h), /data-v7-reading-review/);
+ // and the card button carries its paper
+ assert.match(buttonOf(card(h), 'data-v7-workflow="reading-draft"'), /data-v7-work="w1"/);
+});
+
+// one span saved: the ledger moves, the refresh drops the view and reads the paper again, then the draft is read again by itself
+async function savedSpan(options = {}) {
+ const h = await paperPage(options);
+ h.ledgerMoves = true;
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3', 'data-v7-work': 'w1'});
+ h.reads.length = 0;
+ h.dom.querySelector('[data-v7-claim-text="0"]').value = 'Claim A';
+ h.dom.querySelector('[data-v7-claim-relation="0"]').value = 'supports';
+ h.dom.querySelector('[data-v7-claim-section="0"]').value = 'Intro';
+ const ledger = h.server.ledger;
+ if (options.refuse) h.readingRefused = options.refuse;
+ await h.press({'data-v7-workflow': 'claim-save', 'data-v7-index': '0'});
+ await h.settle(); h.paint();
+ assert.notEqual(h.server.ledger, ledger, 'the fake service moved the ledger');
+ assert.equal(h.rt.overview.stage1.ledger.state_sha256, h.server.ledger, 'and the page read the new state');
+ return h;
+}
+
+test('P2-2: after a span is saved the draft comes back by itself; the saved span shows 「已保存」 with its button disabled', async () => {
+ const h = await savedSpan();
+ assert.deepEqual(h.reads, ['/api/projects/p/stage1/reading/' + OUT_W1], 'the same draft read once more, automatically');
+ assert.equal(h.rt.readingView?.ledger_state_sha256, h.server.ledger);
+ const html = card(h);
+ assert.doesNotMatch(html, /data-v7-claim-text="0"/, 'the saved span has no fields');
+ assert.match(html, /data-ws-span-saved/);
+ const saved = buttonOf(html, 'data-v7-workflow="claim-save" data-v7-index="0"');
+ assert.match(saved, /disabled/);
+ assert.match(strip(saved), /这条刚才已经保存；同一条不能再保存/);
+ assert.match(strip(html.slice(html.indexOf('data-ws-span-saved') - 30, html.indexOf('data-ws-span-saved') + 400)), /已保存/);
+ assert.match(html, /data-v7-claim-text="1"/, 'the other span is still open');
+ assert.match(strip(html), /其他片段里没保存的文字会清空，请一条一条保存/);
+ assert.doesNotMatch(html, /data-ws-draft-after-save/, 'the draft is back, so no fallback line');
+ // the next refresh does not read it again (once)
+ h.reads.length = 0;
+ await h.run('liveRefresh')('p'); await h.settle();
+ assert.deepEqual(h.reads, []);
+ // a saved reading note also brings the draft back
+ const n = await paperPage();
+ n.ledgerMoves = true;
+ await n.open(0);
+ await n.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3', 'data-v7-work': 'w1'});
+ n.reads.length = 0;
+ n.dom.querySelector('[data-v7-reading-confirm]').checked = true;
+ await n.press({'data-v7-workflow': 'reading-save'});
+ await n.settle(); n.paint();
+ assert.deepEqual(n.reads, ['/api/projects/p/stage1/reading/' + OUT_W1]);
+ assert.ok(n.rt.readingView);
+});
+
+test('a span the draft links to an existing claim (existing_claim_id) says so and keeps its form: the backend accepts a human review of it', async () => {
+ const h = await paperPage({existing: true});
+ await h.open(0);
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3'});
+ const html = card(h);
+ assert.match(html, /data-ws-span-existing/);
+ assert.match(strip(html), /草稿把这段原文关联到记录里已有的一条主张（可能是代理写的，不一定有人审过）/);
+ for (const name of ['text', 'relation', 'level', 'section']) assert.match(html, new RegExp(`data-v7-claim-${name}="1"`), `span 1 keeps ${name}`);
+ const btn = buttonOf(html, 'data-v7-workflow="claim-save" data-v7-index="1"');
+ assert.match(btn, /data-ws-needs-claim/, 'the save button is gated like any other span, not blocked');
+ assert.doesNotMatch(html, /已有证据主张/);
+ assert.match(html, /data-v7-claim-text="0"/);
+});
+
+test('P2-2: when the draft cannot be read again the card says the save went through and how to continue', async () => {
+ const h = await savedSpan({refuse: 'stage1-claim-reading-draft-unavailable'});
+ assert.equal(h.reads.length, 1, 'tried once');
+ assert.equal(h.rt.readingView, null);
+ const html = card(h);
+ assert.match(html, /data-ws-draft-after-save/);
+ assert.match(strip(html), /刚才的保存已经完成。.*请点「审阅这篇的阅读草稿」继续/);
+ assert.match(html, /stage1-claim-reading-draft-unavailable/, 'the raw code in the technical details');
+ for (const lang of ['en', 'tw']) {
+  h.app.lang = lang;
+  const line = h.paint().slice(h.html.indexOf('data-ws-draft-after-save'), h.html.indexOf('</p>', h.html.indexOf('data-ws-draft-after-save')));
+  assert.ok(!line.includes('⁠'), lang + ': translated');
+ }
+ h.app.lang = 'zh';
+ // pressing the button reads it (the service can read it again now) and the saved span is marked
+ h.readingRefused = null; h.paint();
+ await h.press({'data-v7-workflow': 'reading-draft', 'data-v7-index': '3', 'data-v7-work': 'w1'});
+ assert.match(card(h), /data-ws-span-saved/);
+ assert.doesNotMatch(card(h), /data-ws-draft-after-save/);
+});
+
+test('P2-2: the automatic re-read waits while a write record is out (#618), and goes out once it is gone', async () => {
+ const h = await savedSpan({refuse: 'x'});
+ // set up the state the refresh leaves: save done, view dropped, not tried yet
+ h.readingRefused = null; h.reads.length = 0;
+ h.run('realDraftKeep.tried = false; realDraftKeep.failed = null; rt.readingView = null;');
+ const key = h.run("realWriteHoldStart('p', 'stage1/coverage')");
+ await h.run('realDraftReread')('p', 'w1'); await h.settle(); h.paint();
+ assert.deepEqual(h.reads, [], 'no read while a write is out');
+ assert.match(card(h), /data-ws-draft-after-save/, 'the card says the save went through meanwhile');
+ h.run('realWriteHoldEnd')(key);
+ await h.run('realDraftReread')('p', 'w1'); await h.settle(); h.paint();
+ assert.deepEqual(h.reads, ['/api/projects/p/stage1/reading/' + OUT_W1]);
+ assert.match(card(h), /data-ws-span-saved/);
+});
+
+test('P2-3: more than 32 jobs: 「读取更多 Codex 任务」 reads the next page, the draft is found there, and the pages survive a refresh', async () => {
+ const filler = Array.from({length: 33}, () => job('plan-search', null, sha('0'), null));
+ const h = await paperPage({jobs: [...filler.slice(0, 32), job('read-paper', 'w2', OUT_W2, DRAFT_W2), ...filler.slice(32), job('read-paper', 'w1', OUT_W1, DRAFT_W1)]});
+ assert.equal(h.rt.modelHistory.actions.length, 32, 'a refresh reads the first page');
+ await h.open(0);
+ let html = card(h);
+ assert.match(strip(buttonOf(html, 'data-v7-workflow="reading-draft"')), /前 32 条 Codex 任务里没有这篇的阅读草稿；后面的任务可以点「读取更多 Codex 任务」接着读/);
+ assert.match(buttonOf(html, 'data-v7-workflow="history-more"'), /data-v7-index="32"/);
+ assert.match(strip(buttonOf(html, 'data-v7-workflow="history-more"')), /读取更多 Codex 任务/);
+ await h.press({'data-v7-workflow': 'history-more', 'data-v7-index': '32'});
+ assert.deepEqual(h.reads, ['/api/projects/p/models/actions/32']);
+ assert.equal(h.rt.modelHistory.actions.length, 35);
+ html = card(h);
+ let btn = buttonOf(html, 'data-v7-workflow="reading-draft"');
+ assert.match(btn, /data-v7-index="34"/);
+ assert.doesNotMatch(btn, /disabled/);
+ assert.doesNotMatch(html, /data-ws-draft-maybe-newer/, 'everything is read');
+ assert.doesNotMatch(html, /读取更多 Codex 任务/);
+ assert.match(strip(buttonOf(html, 'data-v7-workflow="history-more"')), /重新读取后面的 Codex 任务/);
+ // a refresh reads the first page again; the later page is kept after it, without duplicates
+ await h.run('liveRefresh')('p'); await h.settle(); h.paint();
+ assert.equal(h.rt.modelHistory.actions.length, 35);
+ assert.equal(new Set(h.rt.modelHistory.actions.map(a => a.key)).size, 35);
+ assert.match(buttonOf(card(h), 'data-v7-workflow="reading-draft"'), /data-v7-index="34"/);
+ // a new job lands after the pages read: the next page is offered from where they end, and the found draft may not be the latest
+ h.jobs.push(job('read-paper', 'w1', OUT_W1_OLD, DRAFT_W1_OLD));
+ await h.run('liveRefresh')('p'); await h.settle(); h.paint();
+ html = card(h);
+ assert.match(buttonOf(html, 'data-v7-workflow="history-more"'), /data-v7-index="35"/);
+ assert.match(strip(html), /可能还有更新的阅读草稿，在后面的任务记录里/);
+ await h.press({'data-v7-workflow': 'history-more', 'data-v7-index': '35'});
+ assert.equal(h.rt.modelHistory.actions.length, 36);
+ assert.match(buttonOf(card(h), 'data-v7-workflow="reading-draft"'), /data-v7-index="35"/, 'the newest draft of w1 is now used');
+ // reading the later pages again replaces them (a job read while it ran is read again with its new status)
+ h.reads.length = 0;
+ await h.press({'data-v7-workflow': 'history-more', 'data-v7-index': '32'});
+ assert.deepEqual(h.reads, ['/api/projects/p/models/actions/32']);
+ assert.equal(h.rt.modelHistory.actions.length, 36);
+ for (const lang of ['en', 'tw']) {
+  h.app.lang = lang;
+  assert.ok(!strip(buttonOf(h.paint() && card(h), 'data-v7-workflow="history-more"')).includes('⁠'), lang);
+ }
 });

@@ -314,7 +314,8 @@ assert.match(fold, /依据全文/);
 assert.match(fold, /这条证据现在没有可保存的审阅入口/);
 assert.doesNotMatch(fold, /data-v7-workflow="claim-save"/, 'no review input exists, so no fake save button');
 assert.doesNotMatch(ctx.wsEvidenceReview({...claim, evidence_level:undefined}, 'w1'), /依据摘要|依据全文/, 'unmarked scope shows no tag');
-rt.readingView = {project_ref:'project-a', offers:[{quote:'other', evidence_index:0}, {quote:'q1', source_id:'s1', evidence_index:1}]};
+// a draft view names its paper by work_id (project_stage1_claims.py _view); its spans are offered only beside that paper's evidence
+rt.readingView = {project_ref:'project-a', work_id:'w1', offers:[{quote:'other', evidence_index:0}, {quote:'q1', source_id:'s1', evidence_index:1}]};
 fold = ctx.wsEvidenceReview(claim, 'w1');
 assert.match(fold, /data-v7-claim-relation="1"/);
 assert.match(fold, /data-v7-index="1"/);

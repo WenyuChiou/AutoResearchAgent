@@ -46,7 +46,9 @@ if (process.env.V1_SNAPSHOT_BUILD) {
 // from the click handler into realFetchPaperRecord so a refresh can read the selected paper again (same path, the index is a parameter now).
 const MOVED_READS = {'renderer/src/real-runtime.js|liveRequest': {
  'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${paperButton.dataset.realPaper}`)': 'projectPath(ref,`stage1/screening-detail/${p.input_version}/${s.ledger.state_sha256}/${l.projection_sha256}/${index}`)'}};
-const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')", 'projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${value.next_offset}/${value.projection_sha256}`)']};
+// gap 33 follow-up: the next page of the model history (GET models/actions/{offset}, project_host.py HISTORY_ROUTE), read on the
+// researcher's click 「读取更多 Codex 任务」 so a paper's reading draft past the first 32 jobs can be found (real-runtime.js realHistoryMore).
+const ADDED_READS = {'renderer/src/real-runtime.js|liveRequest': ["projectPath(ref,'overview')", 'projectPath(ref,`stage1/screening/${p.input_version}/${s.ledger.state_sha256}/${value.next_offset}/${value.projection_sha256}`)', "projectPath(ref,'models/actions/'+offset)"]};
 // Callees that did not exist on 990116b6, with the calls each file may make to them (the wrapper that counts POSTs in real-runtime.js).
 // realBatchRead: the batch-reading status read from a hold record (GET progression with headers only, no body; review-601 P1-1).
 const ADDED_CALLEES = {'renderer/src/real-runtime.js|realOldRequest': ['path,body,...rest', 'path,body,...rest'],
