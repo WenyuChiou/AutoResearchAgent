@@ -10,7 +10,7 @@ const {read} = require('./v1_feedback_harness.cjs');
 
 const SHAPES = JSON.parse(read('fixtures/truncation_ack_shapes.json'));
 const MARK = '⁠';
-const claimsComplete = text => /完整|已完成|\bcomplete(d)?\b/i.test(text.replace(/不完整|incomplete/gi, ''));
+const claimsComplete = text => /完整|已完成|充分|已通过|\b(complete(d)?|sufficient|exhaustive)\b/i.test(text.replace(/不完整|incomplete/gi, ''));
 
 function recordContext(lang) {
  const context = vm.createContext({
@@ -45,4 +45,19 @@ test('run record: a recent_complete true or false stays a plain yes or no, and o
  assert.match(text, /Yes/);
  assert.equal(context.wikiRecRowText({value: {recent_complete: false}}).includes('No'), true);
  assert.ok(context.wikiRecRowText({value: {next_allowed_action: 'screen'}}).includes('screen'));
+});
+
+test('run record: every other field renders exactly as before the change (baseline rendered by the code at e80d1c36)', () => {
+ const baseline = JSON.parse(read('fixtures/record_render_baseline.json'));
+ for (const lang of ['zh', 'en', 'tw']) {
+  const context = recordContext(lang);
+  baseline.rows.forEach((row, i) => assert.equal(context.wikiRecRowText(row), baseline.out[lang][i], `${lang} row ${i}: ${JSON.stringify(row)}`));
+ }
+});
+
+test('run record: the new list formatting applies to accepted_truncations only', () => {
+ const context = recordContext('zh');
+ assert.equal(context.wikiRecRowText({value: {blockers: ['a', 'b']}}), '阻塞项 ["a","b"]', 'a string list under another key is still a JSON text');
+ assert.ok(context.wikiRecRowText({value: {accepted_truncations: ['甲', '乙']}}).includes('1. 甲 2. 乙'));
+ assert.ok(context.wikiRecRowText({value: {recent_complete: 'other text'}}).endsWith('other text'));
 });

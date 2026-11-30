@@ -141,13 +141,19 @@ function wikiRecReason(code) {
 function wikiRecInferred(row) {
  return row?.inferred === true || row?.source?.inferred === true;
 }
+// The two fields the backend added for an accepted truncation get their own formatting; every other field goes through wikiRecScalar
+// unchanged (fixtures/record_render_baseline.json holds the text the code rendered before).
+// project_harness_record.py:153-159: recent_complete is this text instead of true when the sweep rests on an accepted truncation.
+// project_harness_record.py:162-185: accepted_truncations is one sentence per accepted truncation, assembled by the backend (Chinese).
+function wikiRecAcceptedItem(key, item) {
+ if (key === 'recent_complete' && item === wikiRecAcceptedRecent) return v1t(item);
+ if (key === 'accepted_truncations' && Array.isArray(item) && item.length && item.every(line => typeof line === 'string')) return item.length > 1 ? item.map((line, i) => (i + 1) + '. ' + line).join(' ') : item[0];
+ return wikiRecScalar(item);
+}
 function wikiRecScalar(value) {
  if (value === null || value === undefined) return v1t('没有保存');
  if (value === true) return v1t('是');
  if (value === false) return v1t('否');
- if (value === wikiRecAcceptedRecent) return v1t(value);
- // project_harness_record.py:162-185 accepted_truncations: one sentence per accepted truncation, assembled by the backend (Chinese).
- if (Array.isArray(value) && value.length && value.every(item => typeof item === 'string')) return value.length > 1 ? value.map((item, i) => (i + 1) + '. ' + item).join(' ') : value[0];
  if (typeof value === 'object') return JSON.stringify(value);
  return String(value);
 }
@@ -159,7 +165,7 @@ function wikiRecRowText(row) {
  if (value === null || value === undefined) text = row.missing ? v1t('还没有：{reason}', {reason: row.missing}) : v1t('还没有');
  else {
   text = value && typeof value === 'object' && !Array.isArray(value)
-   ? Object.entries(value).map(([key, item]) => (key === 'recent_complete' && item === wikiRecAcceptedRecent ? v1t(wikiRecAcceptedRecentLabel) : wikiRecLabels[key] ? v1t(wikiRecLabels[key]) : key) + ' ' + wikiRecScalar(item) + (inferredKeys.includes(key) ? v1t('（推算）') : '')).join(' · ')
+   ? Object.entries(value).map(([key, item]) => (key === 'recent_complete' && item === wikiRecAcceptedRecent ? v1t(wikiRecAcceptedRecentLabel) : wikiRecLabels[key] ? v1t(wikiRecLabels[key]) : key) + ' ' + wikiRecAcceptedItem(key, item) + (inferredKeys.includes(key) ? v1t('（推算）') : '')).join(' · ')
    : wikiRecScalar(value);
   if (row.missing) text += ' · ' + v1t('还没有：{reason}', {reason: row.missing});
  }
