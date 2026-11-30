@@ -233,6 +233,80 @@ class HostTruncationTests(unittest.TestCase):
         )
         self.assertEqual(payload["truncation_acknowledgment"]["rationale"], chinese)
 
+    def test_agent_path_cannot_submit_a_truncation_acknowledgment(self):
+        ledger, _, cut = self.accepted_ledger()
+        offer, report = self.receipt_offer(ledger, cut)
+        before = ledger.state_hash()
+        # record_round (project_agent_rounds.py) calls prepare exactly so.
+        with self.assertRaises(SessionApiError) as caught:
+            _prepare(
+                ledger,
+                BINDING,
+                RUN,
+                report,
+                self.body(offer),
+                "agent:runner",
+                actor_type="agent",
+            )
+        self.assertEqual(caught.exception.code, "truncation-acknowledgment-human-only")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(ledger.state_hash(), before)
+        # The agent's fixed bookkeeping receipt (no acknowledgment) still works.
+        _prepare(
+            ledger,
+            BINDING,
+            RUN,
+            report,
+            dict(
+                operation="receipt",
+                offer_ref=offer["offer_ref"],
+                offer_sha256=offer["offer_sha256"],
+                review=dict(truncated=None, note="Not attested by the agent."),
+            ),
+            "agent:runner",
+            actor_type="agent",
+        )
+        # The researcher's own confirmation still passes.
+        prepare(ledger, BINDING, RUN, report, self.body(offer), "alice")
+
+    def test_saved_agent_acknowledgment_is_shown_as_not_counted(self):
+        ledger, _, cut = self.accepted_ledger()
+        # A ledger written before the human-only rule (raw journal path).
+        value = self.core.acknowledgment(ledger, acknowledged_by="agent:runner")
+        with ledger.writing():
+            ledger._coverage_append(
+                dict(
+                    kind="CoverageReceipt",
+                    query_event_id=cut,
+                    truncated=True,
+                    note="Agent receipt",
+                    replaces_event_id=ledger.coverage_state().receipts[cut]["event_id"],
+                    truncation_acknowledgment=value,
+                )
+            )
+        offer, report = self.receipt_offer(ledger, cut)
+        self.assertEqual(
+            offer["document"]["truncation"]["status"], "agent-acknowledged"
+        )
+        coverage = evaluate(ledger.coverage_state())
+        stage = _stage1(
+            dict(ledger=dict(coverage=coverage, counts={}, state_sha256="0" * 64))
+        )
+        [row] = [r for r in stage["rows"] if r["key"] == "coverage-stop"]
+        self.assertNotIn("accepted_truncations", row["value"])
+        [line] = row["value"]["agent_acknowledgments_not_counted"]
+        for part in ("代理写的确认，不算数", "agent:runner", "共 7 条，只读了前 1 条"):
+            self.assertIn(part, line)
+        # The researcher can still accept it on the same offer.
+        method, args, _ = prepare(
+            ledger, BINDING, RUN, report, self.body(offer), "alice"
+        )
+        getattr(ledger, method)(**args)
+        self.assertEqual(
+            self.receipt_offer(ledger, cut)[0]["document"]["truncation"]["status"],
+            "acknowledged",
+        )
+
     def test_legacy_binding_offer_and_records_are_unchanged(self):
         ledger = self.core.make(LEGACY_RULE)
         planned = list(ledger.coverage_state().queries)[0]

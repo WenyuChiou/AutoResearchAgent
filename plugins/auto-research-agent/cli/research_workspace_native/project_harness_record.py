@@ -184,6 +184,26 @@ def _accepted_limits(coverage):
     }
 
 
+def _agent_acknowledgments(coverage):
+    """Old automated acceptances: shown plainly, never counted."""
+    ignored = coverage.get("agent_acknowledgments_not_counted") or []
+    if not ignored:
+        return {}
+    lines = []
+    for row in ignored:
+        numbers = "；".join(
+            f"{item['backend']} 共 {item['provider_total']} 条，只读了前 "
+            f"{item['retrieved_count']} 条"
+            for item in row.get("truncated_backends") or []
+        )
+        round_number = (row.get("coverage") or {}).get("round_number")
+        lines.append(
+            f"第 {round_number} 轮检索「{row.get('query')}」：{numbers}；"
+            f"代理写的确认，不算数，仍按截断处理；记录者：{row.get('acknowledged_by')}"
+        )
+    return {"agent_acknowledgments_not_counted": lines}
+
+
 def _stage1(view):
     if view is None:
         return _not_run("stage1-unconnected")
@@ -270,6 +290,7 @@ def _stage1(view):
                 "rounds": len(coverage.get("rounds") or []),
                 "recent_complete": _recent_status(coverage),
                 **_accepted_limits(coverage),
+                **_agent_acknowledgments(coverage),
                 "consecutive_zero_yield_rounds": coverage.get(
                     "consecutive_complete_zero_yield_rounds"
                 ),

@@ -284,6 +284,14 @@ def prepare(ledger, binding, run, report, body, actor, *, actor_type):
         method = "review_work"
     elif operation == "receipt":
         acknowledged = type(review) is dict and "truncation_acknowledgment" in review
+        # Accepting a truncation is the researcher's own decision. actor_type
+        # is set by the server per route (execute: human; agent rounds:
+        # agent), never taken from the request body.
+        _check(
+            not acknowledged or actor_type == "human",
+            "truncation-acknowledgment-human-only",
+            403,
+        )
         _review_fields(
             review,
             {"truncated", "note"}
