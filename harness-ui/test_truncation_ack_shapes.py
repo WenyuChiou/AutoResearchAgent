@@ -4,7 +4,7 @@ A fixture that invents a field the backend never sends lets the page tests pass 
 (review-v1-refresh-policy-1129, R-P1). This test builds a real synthetic ledger with the backend's own test helpers (no network,
 no model call) and checks that the fixture's keys, status values, reason codes, request body and file:line notes are the ones
 the backend produces:
-  * the four offer cases (truncated, acknowledged, not_truncated, unknown_total) have the key structure of the offers
+  * the offer cases (truncated, acknowledged, agent_acknowledged, not_truncated, unknown_total) have the key structure of the offers
     project_stage1_coverage.offers() builds for the same situations, and the values that are not placeholders equal;
   * the status values equal what CoverageReplay.truncation() can return and what the page's status table lists;
   * the request body is accepted by project_stage1_coverage.prepare() and has the keys the route accepts;
@@ -130,6 +130,21 @@ class Offers(Built):
         self.assertEqual(sorted(receipt["truncation_acknowledgment"]),
                          ["acknowledged_by", "rationale", "reviewed_state_sha256", "truncated_backends"])
         self.assertEqual(real["document"]["truncation"]["status"], "acknowledged")
+
+    def test_an_old_agent_acceptance_equals_the_real_offer_and_never_counts(self):
+        # A ledger written before the human-only rule: the receipt API now refuses this, so the old event is appended through
+        # the raw journal path (as plugins/auto-research-agent/tests/test_coverage_truncation.py does).
+        value = self.core.acknowledgment(self.ledger, acknowledged_by="agent:synthetic")
+        with self.ledger.writing():
+            self.ledger._coverage_append(dict(
+                kind="CoverageReceipt", query_event_id=self.cut, truncated=True, note="synthetic agent note",
+                replaces_event_id=self.ledger.coverage_state().receipts[self.cut]["event_id"], truncation_acknowledgment=value))
+        real = self.check_case("agent_acknowledged", self.cut)
+        self.assertEqual(real["document"]["truncation"]["status"], "agent-acknowledged")
+        self.assertEqual(evaluate(self.ledger.coverage_state())["acknowledged_truncations"], [])
+        # the researcher can still confirm it on the same offer (the page offers the control: wsAckKnown)
+        self.acknowledge()
+        self.assertEqual(self.offer(self.cut)[0]["document"]["truncation"]["status"], "acknowledged")
 
 
 class MultiBackend(unittest.TestCase):

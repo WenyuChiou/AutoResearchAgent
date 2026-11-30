@@ -2128,6 +2128,7 @@ const v1Text = {
  "已读全：provider 报告的总数证明这条查询读完了": {en:"Read in full: the provider total shows this query was read to the end", tw:"已讀全：provider 回報的總數證明這條查詢讀完了"},
  "只读了前面的结果，还没有确认": {en:"Only the first results were read, not yet confirmed", tw:"只讀了前面的結果，尚未確認"},
  "靠确认通过、不完整": {en:"Passed by acknowledgment, incomplete", tw:"靠確認通過、不完整"},
+ "代理提交的确认，不算有效确认：仍按只读了前面的结果处理，需要你本人确认": {en:"Acceptance submitted by an agent; it does not count: still treated as only the first results read, and needs your own confirmation", tw:"代理提交的確認，不算有效確認：仍按只讀了前面的結果處理，需要你本人確認"},
  "结果上限状态": {en:"Result limit status", tw:"結果上限狀態"},
  "{backend}：实际读取 {retrieved} 条，provider 总数 {total}": {en:"{backend}: rows fetched {retrieved}, provider total {total}", tw:"{backend}：實際讀取 {retrieved} 條，provider 總數 {total}"},
  "{n} 条命中": {en:"{n} hits", tw:"{n} 條命中"},

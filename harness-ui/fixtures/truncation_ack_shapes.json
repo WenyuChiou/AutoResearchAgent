@@ -9,13 +9,13 @@
   "sources": [
    "project_stage1_coverage.py:125-131 receipt_offer = dict(query_event_id, query, result_count, outcome, current_receipt)",
    "project_stage1_coverage.py:132-142 receipt_offer['truncation'] = dict(rule, limit, status, provider_facts, known_truncated_backends, unknown_total_result_count, rationale_min_chars)",
-   "stage1_coverage/rounds.py:193-215 provider_facts (backend, retrieved_count, provider_total); rounds.py:217-232 truncated_backends (backend, provider_total, retrieved_count); rounds.py:234-270 truncation() -> not-truncated | truncated | acknowledged",
+   "stage1_coverage/rounds.py:193-215 provider_facts (backend, retrieved_count, provider_total); rounds.py:217-232 truncated_backends (backend, provider_total, retrieved_count); rounds.py:234-270 truncation() -> not-truncated | truncated | acknowledged | agent-acknowledged (an acceptance whose acknowledged_by names an automated actor, agent:/ai:, saved before the human-only rule: shown, never counted)",
    "stage1_retrieval/totals.py:17-22 unknown(reason) / reported(count, source); reasons at totals.py:28,30,48,57,60; stage1_ledger/validation.py:204-206 a finish without a recorded total reads as unknown/not-recorded (rounds.py:197-199)",
    "stage1_coverage/rounds.py:17 MIN_RATIONALE_CHARS = 20"
   ],
-  "status_values": ["not-truncated", "truncated", "acknowledged"],
+  "status_values": ["not-truncated", "truncated", "acknowledged", "agent-acknowledged"],
   "unknown_total_reasons": ["operation-has-no-total-contract", "backend-total-not-read", "provider-request-not-plain-search", "provider-total-inconsistent", "provider-total-not-readable", "not-recorded"],
-  "cases_about": {"multi_backend": "two backends (limit 2): openalex reports a total and was cut off, semantic-scholar gives no total (1 row read, below the cap): can be confirmed; real two-backend ledger, only openalex totals are read (stage1_retrieval/totals.py:28,30)", "known_and_capped": "the same with limit 1: the source with no total filled the cap, so it cannot be confirmed (stage1_coverage/rounds.py:249-252)", "unknown_below_cap": "one backend with no total, below the cap, no receipt: nothing proves a truncation, nothing to confirm; a receipt with truncated false resolves it (rounds.py:268-270)"},
+  "cases_about": {"agent_acknowledged": "an old ledger whose current receipt carries an acceptance recorded by an automated actor (acknowledged_by agent:..., written before the human-only rule): Core replays it as agent-acknowledged, never counted; the query stays truncated and the researcher can still confirm it (stage1_coverage/rounds.py truncation(), run.py receipt() refuses new ones)", "multi_backend": "two backends (limit 2): openalex reports a total and was cut off, semantic-scholar gives no total (1 row read, below the cap): can be confirmed; real two-backend ledger, only openalex totals are read (stage1_retrieval/totals.py:28,30)", "known_and_capped": "the same with limit 1: the source with no total filled the cap, so it cannot be confirmed (stage1_coverage/rounds.py:249-252)", "unknown_below_cap": "one backend with no total, below the cap, no receipt: nothing proves a truncation, nothing to confirm; a receipt with truncated false resolves it (rounds.py:268-270)"},
   "cases": {
    "truncated": {
     "operation": "receipt",
@@ -87,6 +87,64 @@
       ],
       "known_truncated_backends": [
        {"backend": "openalex", "provider_total": 7, "retrieved_count": 1}
+      ],
+      "unknown_total_result_count": 0,
+      "rationale_min_chars": 20
+     }
+    }
+   },
+   "agent_acknowledged": {
+    "operation": "receipt",
+    "offer_ref": "coverage-00000000000000000000000000000008",
+    "offer_sha256": "0000000000000000000000000000000000000000000000000000000000000008",
+    "document": {
+     "query_event_id": "e000014",
+     "query": "synthetic query text",
+     "result_count": 1,
+     "outcome": "success_nonempty",
+     "current_receipt": {
+      "created_at": "2026-09-20T00:00:00Z",
+      "event_id": "e000041",
+      "kind": "CoverageReceipt",
+      "note": "synthetic agent note",
+      "query_event_id": "e000014",
+      "replaces_event_id": "e000016",
+      "schema_version": "1.0.0",
+      "truncated": true,
+      "truncation_acknowledgment": {
+       "acknowledged_by": "agent:synthetic",
+       "rationale": "synthetic reason with several different words",
+       "reviewed_state_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+       "truncated_backends": [
+        {
+         "backend": "openalex",
+         "provider_total": 7,
+         "retrieved_count": 1
+        }
+       ]
+      }
+     },
+     "truncation": {
+      "rule": "provider-total-acknowledged-v1",
+      "limit": 1,
+      "status": "agent-acknowledged",
+      "provider_facts": [
+       {
+        "backend": "openalex",
+        "retrieved_count": 1,
+        "provider_total": {
+         "count": 7,
+         "source": "openalex:meta.count",
+         "status": "reported"
+        }
+       }
+      ],
+      "known_truncated_backends": [
+       {
+        "backend": "openalex",
+        "provider_total": 7,
+        "retrieved_count": 1
+       }
       ],
       "unknown_total_result_count": 0,
       "rationale_min_chars": 20

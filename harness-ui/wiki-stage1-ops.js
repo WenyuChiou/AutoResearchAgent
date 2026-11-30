@@ -647,7 +647,8 @@ function wsReadingDetail() {
 const wsTruncationStatus = v1Lazy({
  'not-truncated': '已读全：provider 报告的总数证明这条查询读完了',
  'truncated': '只读了前面的结果，还没有确认',
- 'acknowledged': '靠确认通过、不完整'
+ 'acknowledged': '靠确认通过、不完整',
+ 'agent-acknowledged': '代理提交的确认，不算有效确认：仍按只读了前面的结果处理，需要你本人确认'
 });
 // The totals the backend trusts (stage1_coverage/rounds.py:15 TRUSTED_TOTAL_SOURCES) and the words Core refuses as a reason once the
 // reason is lower-cased and reduced to letters and digits (rounds.py:19-39 PLACEHOLDERS, :300-306). test_truncation_ack_shapes.py keeps
@@ -682,8 +683,9 @@ function wsAckProblem(reason, minimum) {
 }
 // The truncated backends the backend listed, when this query can be confirmed; else null. Only a query the provider total proves was
 // cut off can be confirmed, and not one where a source with no total filled the cap (rounds.py:234-266, 297).
+// An agent-recorded acceptance never counts (rounds.py truncation() -> agent-acknowledged); the researcher can still confirm it.
 function wsAckKnown(truncation) {
- if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated') return null;
+ if (!truncation || typeof truncation !== 'object' || (truncation.status !== 'truncated' && truncation.status !== 'agent-acknowledged')) return null;
  const known = truncation.known_truncated_backends;
  if (!Array.isArray(known) || !known.length) return null;
  if (wsAckCapped(truncation)) return null;
