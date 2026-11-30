@@ -17,8 +17,16 @@ from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "auto-research-agent"
-sys.path[:0] = [str(PLUGIN / name) for name in ("cli", "tests")]
+# Lives with the plugin tests because its fixtures need the plugin's test
+# dependencies (bibtexparser via test_project_stage1_records), which the
+# harness-ui local-contracts job does not install; the Wiki code is imported
+# from harness-ui, as test_project_harness_record does.
+PLUGIN = Path(__file__).resolve().parents[1]
+sys.path[:0] = [
+    str(PLUGIN / "cli"),
+    str(PLUGIN / "tests"),
+    str(Path(__file__).resolve().parents[3] / "harness-ui"),
+]
 
 from analysis_run_fixture import analysis_proposal
 from research_workspace_native.model_input_profile import turn_input
