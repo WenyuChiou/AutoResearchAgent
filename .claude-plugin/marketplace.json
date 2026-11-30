@@ -1,0 +1,13 @@
+{
+  "name": "auto-research-agent-local",
+  "owner": {
+    "name": "WenyuChiou"
+  },
+  "plugins": [
+    {
+      "name": "auto-research-agent",
+      "source": "./plugins/auto-research-agent",
+      "description": "Literature evidence and experimental Stage 2 direction checking for AutoResearchAgent."
+    }
+  ]
+}
