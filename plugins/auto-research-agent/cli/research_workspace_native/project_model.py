@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+from pathlib import Path
 import re
 import sqlite3
 import threading
@@ -26,6 +27,7 @@ from stage1_deliverable.common import (
     sha,
 )
 from stage1_ledger.journal import decode
+from stage1_retrieval import verification_clock
 from . import project_model_run as run_adapter
 from .session_api import MAX_MODEL_INPUT_BYTES, SessionApiError, _check
 from .stage_run_service import StageUnitProvider
@@ -310,6 +312,10 @@ class ProjectModelService:
         )
         self._tokens = {}
         self._closed = False
+        # Per-job reading snapshot reuse (see _reading_guard) and per-job
+        # local-verification meters (see _run). Never shared across jobs.
+        self._snapshot_evidence_cache, self._job_meters = {}, {}
+        self._snapshot_lock = threading.Lock()
 
     def attach_reading_records(self, records):
         """Trusted host composition only; HTTP never accepts a service or path."""
@@ -351,6 +357,112 @@ class ProjectModelService:
                 self.reading_records, ref, work_ref, check_deadline=check_deadline
             )
         return self._reading_snapshot(ref, work_ref, check_deadline)
+
+    def _snapshot_evidence(self, ref, permit_sha256=None):
+        """Change evidence for what a saved reading snapshot reads, or None.
+
+        Bytes of the ledger manifest and event log are hashed; every other file
+        under the active ledger root and under the records materials root adds
+        its relative path, size and mtime_ns (a deliberate same-size rewrite
+        with a restored mtime is missed; only full snapshots catch it). The
+        saved intake project state is hashed without the model-operation
+        bookkeeping and revision counter, which every admission rewrites and
+        the snapshot never reads. Computing this is a plain local walk, not a
+        verification pass. Any unreadable part returns None (full snapshot).
+        """
+        if self.reading_records is None:
+            return None
+
+        def refuse(error):
+            raise error
+
+        try:
+            with self.intake._lock:
+                row = self.intake.db.execute(
+                    "SELECT state FROM intake_projects WHERE ref=?", (ref,)
+                ).fetchone()
+            if row is None:
+                return None
+            state = json.loads(row[0])
+            run = state.get("stage1_runs", {}).get(state.get("stage1_active"))
+            if type(run) is not dict or type(run.get("path")) is not str:
+                return None
+            ledger = Path(self.intake._path(ref, run["path"])).resolve()
+            files = []
+            for label, root in (
+                ("ledger", ledger),
+                ("materials", Path(self.reading_records.root).resolve()),
+            ):
+                for base, directories, names in os.walk(root, onerror=refuse):
+                    directories.sort()
+                    for name in sorted(names):
+                        info = os.lstat(os.path.join(base, name))
+                        relative = Path(base, name).relative_to(root).as_posix()
+                        files.append([label, relative, info.st_size, info.st_mtime_ns])
+            project = {
+                k: v
+                for k, v in state.items()
+                if k not in {"model_operations", "revision"}
+            }
+            return sha(
+                canonical(
+                    dict(
+                        project=sha(canonical(project)),
+                        manifest=sha((ledger / "run_manifest.json").read_bytes()),
+                        events=sha((ledger / "stage_events.jsonl").read_bytes()),
+                        files=files,
+                        permit_sha256=permit_sha256,
+                    )
+                )
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def _reading_guard(self, ref, offer, registration, *, scope, reuse):
+        """Recheck the saved reading input; returns "full" or "reused".
+
+        ``scope=None`` always takes a full snapshot and keeps nothing. With a
+        job scope, a full snapshot that equals the offer's saved input is kept
+        as change evidence (only if the evidence before and after it agree).
+        ``reuse=True`` then skips the snapshot only while the current evidence
+        equals that kept evidence. The cache is per job and per offer.
+        """
+        context = offer["context"]
+        key = None if scope is None else (ref, offer["offer_ref"], scope)
+        pin = registration["permit_sha256"]
+        if key is not None and reuse:
+            with self._snapshot_lock:
+                kept = self._snapshot_evidence_cache.get(key)
+            if kept is not None and self._snapshot_evidence(ref, pin) == kept:
+                return "reused"
+        before = None if key is None else self._snapshot_evidence(ref, pin)
+        try:
+            snapshot = self._operation_reading_snapshot(
+                context["operation"],
+                ref,
+                context["work_ref"],
+                analysis_version=context["saved_reading"]["schema_version"]
+                if context["operation"] == ANALYZE_OPERATION
+                else None,
+            )
+            _check(
+                snapshot == context["saved_reading"]
+                and sha(canonical(snapshot)) == context["snapshot_sha256"],
+                "reading-source-snapshot-differs",
+            )
+        except BaseException:
+            if key is not None:
+                with self._snapshot_lock:
+                    self._snapshot_evidence_cache.pop(key, None)
+            raise
+        if key is not None:
+            after = self._snapshot_evidence(ref, pin)
+            with self._snapshot_lock:
+                if before is not None and before == after:
+                    self._snapshot_evidence_cache[key] = after
+                else:
+                    self._snapshot_evidence_cache.pop(key, None)
+        return "full"
 
     def full_reading_offer(self, credential, project_ref, work_ref, **expected):
         return self._full_source_offer(
@@ -636,8 +748,21 @@ class ProjectModelService:
             "model-runtime-binding-collision",
         )
 
-    def register(self, project_ref, *, operation, permit_path, permit_sha256):
-        """Trusted launcher registration; never called from a browser body."""
+    def register(
+        self,
+        project_ref,
+        *,
+        operation,
+        permit_path,
+        permit_sha256,
+        _authorized_snapshot=None,
+    ):
+        """Trusted launcher registration; never called from a browser body.
+
+        ``_authorized_snapshot`` is internal to ``authorize``: the full reading
+        snapshot that request just took, with its change evidence. It is used
+        only while the evidence is unchanged and the permit pins that snapshot.
+        """
         _check(not self._closed and operation in OPERATIONS, "model-operation-invalid")
         identifier(project_ref)
         _check(
@@ -736,12 +861,21 @@ class ProjectModelService:
                         if offers
                         else "1.0.0"
                     )
-            snapshot = self._operation_reading_snapshot(
-                operation,
-                project_ref,
-                permit["work_ref"],
-                analysis_version=analysis_version,
-            )
+            kept = _authorized_snapshot or {}
+            if (
+                kept.get("snapshot") is not None
+                and kept.get("evidence") is not None
+                and permit["snapshot_sha256"] == sha(canonical(kept["snapshot"]))
+                and self._snapshot_evidence(project_ref) == kept["evidence"]
+            ):
+                snapshot = deepcopy(kept["snapshot"])
+            else:
+                snapshot = self._operation_reading_snapshot(
+                    operation,
+                    project_ref,
+                    permit["work_ref"],
+                    analysis_version=analysis_version,
+                )
             _check(
                 permit["snapshot_sha256"] == sha(canonical(snapshot)),
                 "reading-permit-snapshot-differs",
@@ -856,6 +990,7 @@ class ProjectModelService:
             400,
         )
         principal = self.intake._principal(credential)
+        authorized_snapshot = {}
 
         def work(state, request_hash, _):
             _check(
@@ -873,11 +1008,13 @@ class ProjectModelService:
                 "model-authorization-source-differs",
             )
             digest = budget_digest(binding)
+            reading = body["operation"] in READING_OPERATIONS
+            before = self._snapshot_evidence(project_ref) if reading else None
             snapshot = (
                 self._operation_reading_snapshot(
                     body["operation"], project_ref, body["work_ref"], check_deadline
                 )
-                if body["operation"] in READING_OPERATIONS
+                if reading
                 else None
             )
             if snapshot is not None:
@@ -885,6 +1022,12 @@ class ProjectModelService:
                     body["snapshot_sha256"] == sha(canonical(snapshot)),
                     "reading-authorization-snapshot-differs",
                 )
+                # Full snapshot of this authorization; only the registration
+                # step of this same request may reuse it, while unchanged.
+                if before is not None and before == self._snapshot_evidence(
+                    project_ref
+                ):
+                    authorized_snapshot.update(evidence=before, snapshot=snapshot)
             row = self._row(state)
             budgets = binding["settings"]["budgets"]
             _check(
@@ -1000,6 +1143,7 @@ class ProjectModelService:
                 operation=saved["operation"],
                 permit_path=permit_path,
                 permit_sha256=saved["artifact"]["sha256"],
+                _authorized_snapshot=authorized_snapshot,
             )
             return {**receipt, "offer": offer, "connected": True}
         except (ValueError, OSError, sqlite3.Error) as error:
@@ -1066,7 +1210,14 @@ class ProjectModelService:
             )
         return result
 
-    def _guard(self, ref, offer, *, allow_expired=False):
+    def _guard(self, ref, offer, *, allow_expired=False, scope=None, reuse=False):
+        """Every cheap check always; the saved reading snapshot per _reading_guard.
+
+        Only a caller inside one job passes ``scope``; ``reuse=True`` marks a
+        point that may skip an unchanged snapshot (no prompt or persistent
+        result leaves at that point). Owner, permit bytes and expiry, run
+        permit, brief binding and resource view are rechecked at every call.
+        """
         _check(not self._closed and ref in self._owners, "model-owner-unavailable")
         with self.intake._lock:
             saved = self.intake.db.execute(
@@ -1104,19 +1255,7 @@ class ProjectModelService:
             "model-source-version-differs",
         )
         if offer["context"]["operation"] in READING_OPERATIONS:
-            snapshot = self._operation_reading_snapshot(
-                offer["context"]["operation"],
-                ref,
-                offer["context"]["work_ref"],
-                analysis_version=offer["context"]["saved_reading"]["schema_version"]
-                if offer["context"]["operation"] == ANALYZE_OPERATION
-                else None,
-            )
-            _check(
-                snapshot == offer["context"]["saved_reading"]
-                and sha(canonical(snapshot)) == offer["context"]["snapshot_sha256"],
-                "reading-source-snapshot-differs",
-            )
+            self._reading_guard(ref, offer, registration, scope=scope, reuse=reuse)
         elif offer["context"]["operation"] == AUTO_REVIEW:
             owner = getattr(self, "automatic_stage1", None)
             _check(owner is not None, "automatic-stage1-owner-unconnected")
@@ -1911,7 +2050,16 @@ class ProjectModelService:
             and event.get("permit_sha256") == offer["permit_sha256"],
             "model-admission-binding-differs",
         )
-        self._guard(ref, offer)
+        # Every action (turn/start sends the prompt to the external model) takes
+        # a full snapshot. Provider reservation, process spawn, the lifecycle
+        # handshake (thread/start carries only cwd/model/policy/sandbox/deny
+        # config) and attach may reuse an unchanged one from this job.
+        self._guard(
+            ref,
+            offer,
+            scope=("job", key),
+            reuse=event["phase"] in {"reserve", "spawn", "lifecycle", "attach"},
+        )
         run_adapter.check_job(self, principal, ref, key)
 
         def admit(state):
@@ -1919,7 +2067,8 @@ class ProjectModelService:
             job = self._row(state)["jobs"][key]
             _check(not retired(job), "model-retired-no-resend")
             _check(
-                job["status"] == "running" and self.clock() < job["deadline_at"],
+                job["status"] == "running"
+                and self._job_now(ref, key) < job["deadline_at"],
                 "model-admission-expired",
             )
             if event["phase"] == "reserve":
@@ -1967,16 +2116,44 @@ class ProjectModelService:
         self._transaction(principal, ref, "model-admission", admit)
         return True
 
+    def _job_now(self, ref, key):
+        """Job business clock: wall time minus this job's measured local checks.
+
+        Only the job's own non-enforcing meter is used (also from admissions on
+        other threads). Local verification never spends the model window, but
+        the permit expiry stays a raw-clock hard limit in every _guard.
+        """
+        meter = self._job_meters.get((ref, key))
+        return self.clock() - (0.0 if meter is None else meter.excluded())
+
     def _run(self, principal, ref, key, offer):
+        """Background job, measured: local verification passes are excluded."""
+        # enforce=False measures only; a new failure point after the durable
+        # intent would be worse than the previous timing. The enforcing
+        # handshake meter inside BootstrapSession.open_thread stays unchanged.
+        meter = verification_clock.Meter(enforce=False)
+        self._job_meters[(ref, key)] = meter
+        try:
+            with verification_clock.metering(meter):
+                self._run_job(principal, ref, key, offer)
+        finally:
+            self._job_meters.pop((ref, key), None)
+            with self._snapshot_lock:
+                self._snapshot_evidence_cache.pop(
+                    (ref, offer["offer_ref"], ("job", key)), None
+                )
+
+    def _run_job(self, principal, ref, key, offer):
         provider: StageUnitProvider | None = None
         try:
             run_adapter.check_job(self, principal, ref, key)
-            self._guard(ref, offer)
+            self._guard(ref, offer, scope=("job", key))
 
             def running(state):
                 job = self._row(state)["jobs"][key]
                 _check(
-                    job["status"] == "queued" and self.clock() < job["deadline_at"],
+                    job["status"] == "queued"
+                    and self._job_now(ref, key) < job["deadline_at"],
                     "model-start-expired",
                 )
                 job["status"] = "running"
@@ -1987,7 +2164,7 @@ class ProjectModelService:
             folder = self._runtime_folder(
                 principal, ref, self._job(principal, ref, key), create=True
             )
-            self._guard(ref, offer)
+            self._guard(ref, offer, scope=("job", key), reuse=True)
             run_adapter.check_job(self, principal, ref, key)
             provider = self.factory(
                 context=context,
@@ -2001,15 +2178,27 @@ class ProjectModelService:
             )
             self._providers[(ref, key)] = provider
             job = self._job(principal, ref, key)
-            deadline = self.monotonic() + max(0, job["deadline_at"] - self.clock())
+            # Remaining job window on the business clock, never past the raw
+            # permit expiry at this instant. The provider measures later local
+            # checks the same way (StageModel.run) against this meter.
+            remaining = min(
+                job["deadline_at"] - self._job_now(ref, key),
+                self._registrations[offer["offer_ref"]]["expires"] - self.clock(),
+            )
+            deadline = self.monotonic() + max(0, remaining)
             receipt = provider.run(
                 "project-unit-" + sha(key.encode()), offer["prompt"], deadline
             )
             evidence = _write_new(
                 folder / "provider-receipt.json", canonical(receipt) + b"\n"
             )
-            self._guard(ref, offer)
-            _check(self.clock() < job["deadline_at"], "model-completion-expired")
+            # After the model returned; the finish transaction below rechecks
+            # in full before anything persistent is written.
+            self._guard(ref, offer, scope=("job", key), reuse=True)
+            _check(
+                self._job_now(ref, key) < job["deadline_at"],
+                "model-completion-expired",
+            )
             verified = provider.verify_receipt(
                 receipt,
                 expected_prompt_sha256=offer["context"]["prompt_sha256"],
@@ -2115,7 +2304,7 @@ class ProjectModelService:
                     result.update(status="validation-failed", failure=str(error)[:512])
 
             def finish(state):
-                self._guard(ref, offer)
+                self._guard(ref, offer, scope=("job", key))
                 current = self._row(state)["jobs"][key]
                 _check(
                     current["status"] == "running"
@@ -2179,6 +2368,8 @@ class ProjectModelService:
 
     def close(self):
         self._closed = True
+        with self._snapshot_lock:
+            self._snapshot_evidence_cache.clear()
         for provider in list(self._providers.values()):
             if callable(getattr(provider, "close", None)):
                 provider.close()
