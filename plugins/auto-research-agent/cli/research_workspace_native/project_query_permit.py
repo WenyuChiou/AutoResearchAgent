@@ -240,7 +240,12 @@ def inspect_seal(intake, ref, authorization, config, *, ready=True, run_grants=N
         type(binding["input_version"]) is int
         and permit["binding"]["project_input_version"] == binding["input_version"]
         and permit["binding"]["input_bytes_sha256"] == binding["brief_sha256"]
-        and configured_pin(config["pin"]) == permit["binding"]["runtime_sha256"]
+        # proposal() above already ran configured_pin(config["pin"]) in this
+        # same call (runtime-tree hash and config bytes); compare the same pin
+        # by its canonical hash instead of hashing the tree a second time.
+        and sha(canonical(config["pin"]))
+        == offered["runtime_sha256"]
+        == permit["binding"]["runtime_sha256"]
         and config["execution_source_root"]
         == permit["binding"]["execution_source_root"]
         and config["execution_source_sha256"]
