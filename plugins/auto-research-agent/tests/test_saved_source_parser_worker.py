@@ -80,11 +80,33 @@ def current():
         raise ValueError("authored owner revoked before publication")
 parser = factory.bind(request=request, deadline=deadline, check_current=current)
 args.update(deadline=deadline, parser_runner=parser, check_current=current)
+import contextlib
+from stage1_retrieval import verification_clock
+credit = None
+scope = contextlib.nullcontext()
+if case["mode"] == "worker-budget":
+    # A bound job with real credit but only 45 s of worker budget left.
+    credit = verification_clock.JobCredit()
+    credit.bind(request["job_binding_sha256"], cap_seconds=600, budget_seconds=300)
+    credit.add_worker(255)
+    scope = verification_clock.job_scope(credit)
+    with scope, verification_clock.local_verification(1):
+        time.sleep(1.0)
+    credit_before = credit.seconds()
+    scope = verification_clock.job_scope(credit)
+started = time.monotonic()
 try:
-    result = parse_acquired_source(**args)
+    with scope:
+        result = parse_acquired_source(**args)
     observed = {"status":"returned", "result":result}
 except BaseException as error:
     observed = {"status":"refused", "error":str(error), "error_type":type(error).__name__}
+finished = time.monotonic()
+if credit is not None:
+    launches = [json.loads(p.read_text(encoding="utf8")) for p in Path(case["root"]).glob("p*/launch.json")]
+    observed.update(started=started, finished=finished, credit_before=credit_before,
+        credit_after=credit.seconds(), worker_left=credit.worker_left(),
+        cutoffs=[l["parse_saved_manifest"]["cutoff_monotonic"] for l in launches])
 observed.update(observations=worker.observations, owner_checks=checks,
     original_receipt_unchanged=receipt_path.read_bytes()==before,
     source_bundle_exists=(Path(args["parser_output_dir"])/"source-acquisition-parse-bundle.json").exists())
@@ -210,6 +232,29 @@ class SavedSourceParserWorkerTests(unittest.TestCase):
         self.assertTrue((root / "parser-1/source-fetch-result.json").is_file())
         self.assertFalse(observed["source_bundle_exists"])
         self.assertTrue(observed["original_receipt_unchanged"])
+
+    def test_real_runner_bounds_the_parse_by_the_worker_budget_not_the_credit(self):
+        # Real ContainedSourceJobRunner.run_sdk + real contained child, no
+        # network. 120 s remain on the original deadline and credit grows
+        # during the call (the runner's pins are marked), but only 45 s of the
+        # job's worker budget remain: the child's fixed end must stay within
+        # them (fixed when run_sdk starts), and its lifetime is charged to
+        # that budget. Whether the parse finishes inside 45 s depends on the
+        # machine; both endings are accepted.
+        observed, _root = self.run_case("worker-budget")
+        self.assertEqual(len(observed["cutoffs"]), 1, observed)
+        cutoff = observed["cutoffs"][0]
+        # run_sdk fixes its end a few seconds after `started`: allow 15 s.
+        self.assertLessEqual(cutoff - observed["started"], 45.0 + 15.0, observed)
+        self.assertGreater(observed["credit_after"], observed["credit_before"])
+        row = observed["observations"][0]
+        self.assertTrue(row["process_started"], observed)
+        self.assertLess(observed["worker_left"], 45.0)  # the child was charged
+        self.assertGreaterEqual(observed["worker_left"], 0.0)
+        self.assertLess(observed["finished"] - observed["started"], 90.0)
+        self.assertIn(observed["status"], {"returned", "refused"}, observed)
+        for field in ("containment_admitted", "leader_reaped", "tree_empty_observed"):
+            self.assertIs(row["cleanup"][field], True, row)
 
     def test_checker_only_deadline_and_modified_sdk_binding_refuse(self):
         with self.assertRaisesRegex(ValueError, "absolute-original-deadline"):

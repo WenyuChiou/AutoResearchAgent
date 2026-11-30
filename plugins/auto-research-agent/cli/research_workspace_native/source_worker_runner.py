@@ -7,6 +7,7 @@ deadline. It never writes Core claims, adopts output or grants new authority.
 Configuration hashes are not runtime authentication.
 """
 
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 import math
@@ -470,10 +471,15 @@ class ContainedSourceJobRunner(SourceJobRunner):
         Known limits: at about 9 s per full verification (about 4.5 s once a
         query-owned run replays its ledger only once), H >= 10 would exceed the
         300 s cap without that single replay (H >= 20 with it). The later saved
-        pipeline stage adds at least 25 more checks (not measured) and shares
-        the same deadline. The parse stage guard callback has no cheap form but
-        is already light (about 0.1 s, no ledger replay), so it is documented,
-        not changed.
+        pipeline stage adds about 23 more full checks and shares the same
+        deadline; their marked local verification is credited to that deadline
+        (``JobCredit``, at most 600 s and never past the grant's expiry), while
+        worker and network time are not (``_window``). The parse stage guard
+        callback has no cheap form but is already light (about 0.1 s, no ledger
+        replay), so it is documented, not changed. The 2 s bound still covers
+        the check's unmarked CPU work (run-grant plan validation, ``tree_sha``,
+        coverage derivation: about 0.3 s idle, 2.35 s worst of 50 under full
+        CPU load on the fixture), so an overloaded machine can still trip it.
         """
         if not full:
             callback = getattr(callback, "cheap", callback)
@@ -496,6 +502,10 @@ class ContainedSourceJobRunner(SourceJobRunner):
         # verification whenever a meter is active. A fresh meter per guard call
         # also means nothing is cached between calls: every call replays for real.
         meter = verification_clock.Meter(enforce=False)
+        # The caller's source job (if any): the new thread starts with an empty
+        # context, so it is bound explicitly and the check's passes count toward
+        # the job's verification credit as well.
+        job = verification_clock.current_job()
 
         def verify():
             # Only this guard thread meters its waits for the shared project
@@ -503,7 +513,14 @@ class ContainedSourceJobRunner(SourceJobRunner):
             # context, so nothing else inherits the meter.
             bind(wait)
             try:
-                with verification_clock.metering(meter):
+                with (
+                    (
+                        verification_clock.job_scope(job)
+                        if job is not None
+                        else nullcontext()
+                    ),
+                    verification_clock.metering(meter),
+                ):
                     value = callback()
                 done.put((value, None))
             except BaseException as error:
@@ -569,11 +586,15 @@ class ContainedSourceJobRunner(SourceJobRunner):
             },
             "source-worker-complete-source-required",
         )
-        for name, digest in config["files"].items():
-            require(
-                sha(read(root / name, 32 * 1024 * 1024, allow_empty=True)) == digest,
-                "source-worker-inventory-bytes-differ",
-            )
+        # Pure local read/hash of the pinned manifest (no subprocess, network or
+        # write): local verification, so a bound source job credits its time.
+        with verification_clock.local_verification(len(config["files"])):
+            for name, digest in config["files"].items():
+                require(
+                    sha(read(root / name, 32 * 1024 * 1024, allow_empty=True))
+                    == digest,
+                    "source-worker-inventory-bytes-differ",
+                )
         names = {
             p.name
             for p in cli.iterdir()
@@ -648,6 +669,31 @@ class ContainedSourceJobRunner(SourceJobRunner):
         pinned(Path(config["git_executable"]), config["git_sha256"], 64 * 1024 * 1024)
         private_output(Path(config["materials_root"]))
 
+    @staticmethod
+    def _job(request):
+        """The bound source job's credit if it is this request's job, else None."""
+        job = verification_clock.current_job()
+        if job is None or job.job_binding_sha256 != request["job_binding_sha256"]:
+            return None
+        return job
+
+    def _window(self, request, business_left):
+        """Seconds this call may use; fixed once, when the call starts.
+
+        Without a bound job this is ``business_left`` (the previous timing).
+        With one, it adds the verification credit measured so far, but never
+        more than the job's unused worker budget (``JobCredit.window``). Every
+        wait inside the call -- the worker process, its DNS/connect/read, the
+        guard waits -- is bounded by this fixed end, so credit gained while the
+        worker runs never lengthens that worker, and the sum of worker
+        lifetimes stays within the original reservation. The acquisition child
+        also keeps enforcing the request's own original ``deadline_utc``.
+        """
+        job = self._job(request)
+        if job is None:
+            return business_left
+        return min(job.window(business_left), request["total_timeout_seconds"])
+
     def run(self, request, output_dir, *, check_current):
         request = request_binding(request)
         require(callable(check_current), "source-worker-current-check-required")
@@ -655,9 +701,12 @@ class ContainedSourceJobRunner(SourceJobRunner):
             request["deadline_utc"].replace("Z", "+00:00")
         )
         monotonic_anchor = time.monotonic()
-        left = min(
-            (declared - datetime.now(timezone.utc)).total_seconds(),
-            request["total_timeout_seconds"],
+        left = self._window(
+            request,
+            min(
+                (declared - datetime.now(timezone.utc)).total_seconds(),
+                request["total_timeout_seconds"],
+            ),
         )
         end = monotonic_anchor + left
         cutoff = end - self.config["cleanup_reserve_seconds"]
@@ -735,9 +784,13 @@ class ContainedSourceJobRunner(SourceJobRunner):
             phase["original_deadline_end"] == original_end,
             "saved-parser-original-end-differs",
         )
-        end = min(
-            original_end,
-            time.monotonic() + (declared - datetime.now(timezone.utc)).total_seconds(),
+        now = time.monotonic()
+        end = now + self._window(
+            request,
+            min(
+                original_end - now,
+                (declared - datetime.now(timezone.utc)).total_seconds(),
+            ),
         )
         cutoff = end - self.config["cleanup_reserve_seconds"]
         phase["cutoff_monotonic"] = cutoff
@@ -815,6 +868,15 @@ class ContainedSourceJobRunner(SourceJobRunner):
         event_bytes = bytearray()
         request_sha256 = sha(canonical(request))
         sdk_parse = parse_saved_manifest is not None
+        job = self._job(request)
+        worker_started = []  # launch time while the worker's lifetime is uncharged
+
+        def charge_worker():
+            # The worker's lifetime (launch to exit, or to reaping on failure)
+            # is never credit: it uses the job's worker budget instead.
+            if worker_started and job is not None:
+                job.add_worker(max(0.0, time.monotonic() - worker_started[0]))
+            worker_started.clear()
 
         def pins():
             self._pins()
@@ -920,6 +982,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
             )
             # From here a child may exist: a stuck guard is no longer recoverable.
             self._child_launched = True
+            worker_started.append(time.monotonic())
             process = WindowsJobProcess.launch(
                 config["interpreter"],
                 [
@@ -1065,6 +1128,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 )
                 self._guard(callback, cutoff, full=False)
                 time.sleep(min(0.01, max(0, cutoff - time.monotonic())))
+            charge_worker()
             require(process.poll() == 0, "source-worker-terminal-exit-failed")
             self._guard(callback, cutoff)
             # Preserve and validate the original transport receipt; no looser
@@ -1113,6 +1177,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
         finally:
             if process is not None:
                 row["cleanup"] = process.cleanup(end)
+            charge_worker()
             if watchdog is not None:
                 row["watchdog"] = watchdog.finish()
             try:
