@@ -9,7 +9,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {build, read} = require('./v1_feedback_harness.cjs');
+const {build, read, slice} = require('./v1_feedback_harness.cjs');
 
 const OVERVIEW = '/api/projects/p/overview', STORE = 'v1-long-holds';
 const count = (h, url, method = 'GET') => h.fetchLog.filter(r => r.url === url && r.method === method).length;
@@ -65,7 +65,7 @@ test('a write in flight: no /overview poll in any tab and no polled read; after 
  await tick(a);
  assert.equal(count(a, OVERVIEW), 0, 'nor did the writing tab');
  // the polled reads outside a refresh are held at the gate, without a status line or a dialog
- for (const url of [OVERVIEW, '/api/projects/p/progression', '/api/v9/chat/state?project=p&stage=1']) {
+ for (const url of ['/api/projects/p/progression', '/api/v9/chat/state?project=p&stage=1']) {
   await assert.rejects(b.run(`fetch(${JSON.stringify(url)})`), error => error.message === 'read-held-by-write' && error.v1Held === true, url);
  }
  assert.notEqual(b.rt.autoReadHeld, true, 'no 「已暂停自动读取」 for a write');
@@ -211,4 +211,159 @@ test('the old promise 「通常几十秒内会有结果」 is gone from the page
  for (const file of ['wiki-stage1-ops.js', 'wiki-v1-text.js', 'renderer/src/real-runtime.js']) {
   assert.doesNotMatch(read(file), /通常几十秒内会有结果|a result usually comes within a few tens of seconds|通常幾十秒內會有結果/, file);
  }
+});
+
+// ---------- review of the first version ----------
+// P2-1: a one-off /overview read (Stage 2/3 connection checks, v9-stage-connections.js v9ConnectionRead, stage2_display.js) is not a
+// poll: held, it would leave 「原记录暂时无法核验」 on the panel with no retry. It goes out (and queues) while another tab writes.
+test('P2-1: a one-off /overview read in another tab still goes out while a write is out', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ const {done} = await startWrite(a);
+ storageEvent(b);
+ assert.equal(writeHeld(b), true);
+ const value = await b.run("liveRequest(projectPath('p', 'overview'))");
+ assert.equal(value.project.project_ref, 'p');
+ assert.equal(count(b, OVERVIEW), 1, 'sent');
+ await a.answer('saved'); await done;
+});
+
+// P2-2: the timer's check reloads the shared list when this tab knows of an expired hold; a write record another tab made since (no storage
+// event yet) must then pause the refresh, and must not be dropped from storage, whatever its project.
+const racePrep = async ref => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ b.run(`realHoldsLoad(); realHolds.set('old-${ref}', {ref: '${ref}', kind: 'source', until: Date.now() - 1000, estimated: false, origin: 'overview', afterRead: false}); realHoldsSave();`);
+ return {storage, a, b};
+};
+test('P2-2a: another project\'s write record this tab has not heard of survives the timer check, and pauses it', async () => {
+ const {storage, a, b} = await racePrep('z');
+ a.run("realWriteHoldStart('q', 'stage1/checkpoint')");
+ assert.equal(b.run('realRefreshPaused()'), true, 'paused: a write is out on the Host');
+ assert.equal(writeRows(storage).length, 1, 'the other tab\'s write record is still in storage');
+});
+test('P2-2b: a same-project write record this tab has not heard of pauses the timer (no "one read at the limit")', async () => {
+ const {storage, a, b} = await racePrep('p');
+ b.run('liveRefreshWanted = () => true');
+ a.run("realWriteHoldStart('p', 'stage1/checkpoint')");
+ await tick(b);
+ assert.equal(count(b, OVERVIEW), 0, 'no /overview while the write is out');
+ assert.equal(writeRows(storage).length, 1);
+});
+
+// P2-3: mutations the first tests let live
+test('pagehide removes only the closing tab\'s write records: another tab\'s stays', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ const {done} = await startWrite(a);
+ startWrite(b); await b.settle();
+ assert.equal(writeRows(storage).length, 2);
+ for (const fn of b.windowHandlers.pagehide || []) fn({});
+ const left = writeRows(storage);
+ assert.equal(left.length, 1, 'only B\'s went');
+ assert.equal(left[0][1].tab, a.run('realWriteTab'), 'A\'s record stays');
+ await a.answer('saved'); await done;
+});
+test('a write that ends removes only its own record: two writes on one page and one in another tab', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ const {done} = await startWrite(a, 'stage1/checkpoint');
+ const second = a.run("liveRequest('/api/projects/p/progression', {input_version: 1, brief_sha256: 'b', confirmed: true})"); // wsAdvance's own POST
+ second.catch(() => {});
+ startWrite(b); await b.settle();
+ assert.equal(writeRows(storage).length, 3);
+ await a.answer('saved'); await done; // tab A's first POST (the checkpoint) ends
+ const mine = a.run('realWriteTab');
+ const left = writeRows(storage).map(([, hold]) => [hold.tab === mine ? 'A' : 'B', hold.tail]).sort();
+ assert.deepEqual(left, [['A', 'progression'], ['B', 'stage1/checkpoint']], 'the other two records stay');
+ await a.answer('saved'); await second;
+ assert.deepEqual(writeRows(storage).map(([, hold]) => hold.tab), [b.run('realWriteTab')]);
+});
+test('chat: a state read held by a write keeps what the drawer shows, shows no error, and reads again later', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ const chat = read('wiki-chat.js');
+ const shown = {kind: 'V9HarnessConversation', turns: []};
+ b.context.chatCtl = {key: 'p|1', state: shown, phase: 'ready', error: '', loading: false, root: {isConnected: true}, pollTimer: null};
+ b.run(`var chatPaints = 0; const wikiChatAskPollMs = 10000; function wikiChatCtl() { return chatCtl; } function wikiChatCurrent() { return {ref: 'p', stage: 1}; }
+  function wikiChatHeaders() { return {}; } function wikiChatPaint() { chatPaints++; } function wikiChatShouldPoll() { return false; }
+  function wikiChatPendingCard() { return false; } function wikiChatWorkingTurn() { return false; }`);
+ b.run(slice(chat, 'async function wikiChatLoad(', 'async function wikiChatPost('));
+ const {done} = await startWrite(a);
+ storageEvent(b);
+ b.timers.length = 0;
+ await b.run('wikiChatLoad(apps[0])'); await b.settle();
+ const ctl = b.context.chatCtl;
+ assert.equal(ctl.state, shown, 'the state shown is kept');
+ assert.equal(ctl.phase, 'ready');
+ assert.equal(ctl.error, '', 'no error');
+ assert.equal(b.fetchLog.filter(r => r.url.startsWith('/api/v9/chat/state')).length, 0, 'nothing was sent');
+ const again = b.timers.find(t => !t.done && t.ms === 10000);
+ assert.ok(again, 'a read again is scheduled');
+ await a.answer('saved'); await done;
+ storageEvent(b);
+ again.fn(); await b.settle();
+ assert.equal(b.fetchLog.filter(r => r.url.startsWith('/api/v9/chat/state')).length, 1, 'after the write the state is read');
+});
+test('a batch hold plus a write record: the progression status read is judged by the batch rule, then by the write rule', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await tab(storage, a.clock.now);
+ b.run(`realHoldsLoad(); realHolds.set('batch:p', {ref: 'p', kind: 'batch', until: Date.now() + 3600000, estimated: false, origin: 'progression', afterRead: false}); realHoldsSave();`);
+ a.run("realWriteHoldStart('p', 'stage1/claim')");
+ storageEvent(b);
+ // a poll: let through by the batch rule, held by the write rule (not by the long-job gate)
+ await assert.rejects(b.run("fetch('/api/projects/p/progression')"), error => error.message === 'read-held-by-write');
+ // a read the researcher asked for: the batch rule lets it through and the write rule does not apply
+ await b.run("realAsUser(() => fetch('/api/projects/p/progression'))");
+ assert.equal(count(b, '/api/projects/p/progression'), 1);
+});
+
+// P3
+test('a stop or cancel request through liveRequest makes no write record', async () => {
+ const storage = new Map();
+ const a = await tab(storage);
+ const seen = [];
+ const old = a.server.override;
+ a.server.override = (url, init) => { if (/\/models\/(native\/interrupt|retire)$/.test(url)) { seen.push(writeRows(storage).length); return {status: 200, body: {status: 'saved'}}; } return old(url, init); };
+ await a.run("liveRequest('/api/projects/p/models/native/interrupt', {revision: 1})");
+ await a.run("liveRequest('/api/projects/p/models/retire', {revision: 1})");
+ assert.deepEqual(seen, [0, 0], 'no record while the stop or the cancel was out');
+});
+const OPS = read('wiki-stage1-ops.js');
+const progTab = async (storage, now) => {
+ const h = await tab(storage, now);
+ h.run(slice(OPS, '// Every status the progression route returns', 'function wsTag('));
+ h.run(slice(OPS, '// ---------- progression (auto-advance) readback', '// The only write on this page'));
+ h.run(slice(OPS, '// ---------- batch reading (Stage 1 background continuation)', 'function wsAutoRow('));
+ return h;
+};
+test('progression read held by a write: it says a submission is being saved, in three languages', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await progTab(storage, a.clock.now);
+ a.run("realWriteHoldStart('p', 'stage1/claim')");
+ storageEvent(b);
+ b.run('rt.wsProg = null');
+ await b.run('wsProgLoad(true)'); await b.settle();
+ assert.equal(b.run('rt.wsProg.state'), 'held');
+ assert.equal(b.run('wsAuto().text'), '有一次提交正在保存，推进状态稍后再读');
+ b.app.lang = 'en';
+ assert.equal(b.run('wsAuto().text'), 'A submission is being saved; the progression status will be read later');
+ b.app.lang = 'tw';
+ assert.equal(b.run('wsAuto().text'), '有一次提交正在儲存，推進狀態稍後再讀');
+ b.app.lang = 'zh';
+});
+test('progression read held by a write after a failed advance: the error answer (and its check button) is kept, not replaced', async () => {
+ const storage = new Map();
+ const a = await tab(storage), b = await progTab(storage, a.clock.now);
+ a.run("realWriteHoldStart('p', 'stage1/claim')");
+ storageEvent(b);
+ b.run("rt.wsProg = {key: wsProgKey(), state: 'error', code: 'internal', revision: rt.overview.project.revision, at: Date.now()}");
+ await b.run('wsProgLoad(true)'); await b.settle();
+ assert.equal(b.run('rt.wsProg.state'), 'error');
+ assert.equal(b.run('rt.wsProg.code'), 'internal');
+});
+test('the tab id that names write records comes from crypto.randomUUID where the browser has one (no same-millisecond collisions)', () => {
+ const h = build(); // the harness's crypto.randomUUID answers 'k-' + random hex
+ assert.match(h.run('realWriteTab'), /^tab-k-[0-9a-f]+$/);
+ assert.notEqual(build().run('realWriteTab'), h.run('realWriteTab'));
 });

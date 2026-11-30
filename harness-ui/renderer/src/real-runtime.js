@@ -631,8 +631,8 @@ function realRefreshPaused(){
  if(realHoldActive(now)||realWriteHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
  if(realHolds.size){
   realHoldsLoad(); // another tab may have settled or renewed them
-  if(realHoldActive(now))return true;
-  for(const [key,hold] of realHolds)if(hold.ref!==rt.ref)realHolds.delete(key); // an overview of this project cannot settle another project's entry
+  if(realHoldActive(now)||realWriteHoldActive(now))return true; // another tab's write this tab had not heard of yet holds too
+  for(const [key,hold] of realHolds)if(hold.kind!=='write'&&hold.ref!==rt.ref)realHolds.delete(key); // an overview of this project cannot settle another project's entry
   if(realHolds.size){realReadWindowUntil=now+30000;realReadDue=true;return false;} // the limit has passed: one read; realHoldSync re-arms or drops
   realHoldsSave();
  }

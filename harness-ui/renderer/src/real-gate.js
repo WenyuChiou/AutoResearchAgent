@@ -61,16 +61,18 @@ const realHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.k
 // takes the lock for 10-45 s itself, so the page's own follow-up read comes later still. While one of this page's writes is out
 // (real-runtime.js liveRequest, the POST branch) a record {ref, kind:'write', tail, tab, until, origin:'write'} sits in the same shared
 // list: every tab of the Host sees it (their reads queue behind the same lock) and pauses its polls, nothing else.
-//   held:     the automatic /overview refresh (real-runtime.js realRefreshPaused, liveRefresh) and the polled reads REAL_WRITE_HELD_READ
-//             (overview, progression status, chat state) sent outside a let-through refresh and not asked for by the researcher
+//   held:     the timer's /overview refresh (real-runtime.js realRefreshPaused) and the polled reads REAL_WRITE_HELD_READ (progression
+//             status, chat state) sent outside a let-through refresh and not asked for by the researcher
 //   not held: writes (the write itself, stop and cancel, another tab's write: they queue as before), reads the researcher asked for,
-//             one-off reads (a Stage page, a paper record, the Harness record: held they would fail with no automatic retry)
+//             one-off reads (a Stage page, a paper record, the Harness record, the Stage 2/3 connection reads of /overview in
+//             v9-stage-connections.js and stage2_display.js: held they would fail with no automatic retry)
 // The record is removed by its own key when the write returns (any outcome) and on pagehide; until is a safety expiry for a tab that
 // is gone without either (REAL_WRITE_HOLD_S: the longest writes take about 2 minutes; a write still out after it is no worse off than
 // before this record existed: the polls queue again).
 const REAL_WRITE_HOLD_S=180;
-const REAL_WRITE_HELD_READ=/^\/api\/projects\/[^\/?]+\/(?:overview|progression)(?:[?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)/;
-const realWriteTab='tab-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+const REAL_WRITE_HELD_READ=/^\/api\/projects\/[^\/?]+\/progression(?:[?]|$)|^\/api\/v9\/chat\/state(?:[?]|$)/;
+// the tab's id names its records (pagehide removes only its own); a random UUID where the browser has one
+const realWriteTab='tab-'+(typeof crypto==='object'&&crypto&&typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12));
 let realWriteSeq=0;
 const realWriteHoldActive=(now=Date.now())=>[...realHolds.values()].some(hold=>hold.kind==='write'&&hold.until>now);
 function realWriteHoldStart(ref,tail){

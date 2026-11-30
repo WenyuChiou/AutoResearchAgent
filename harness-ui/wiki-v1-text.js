@@ -1533,6 +1533,7 @@ const v1Text = {
  "不能续跑": {en:"Cannot resume", tw:"不能續跑"},
  "读取暂停": {en:"Reading paused", tw:"讀取暫停"},
  "有作业在跑，推进状态稍后再读": {en:"A job is running; the progression status will be read later", tw:"有作業在跑，推進狀態稍後再讀"},
+ "有一次提交正在保存，推进状态稍后再读": {en:"A submission is being saved; the progression status will be read later", tw:"有一次提交正在儲存，推進狀態稍後再讀"},
  "后台正在跑。": {en:"The background run is going.", tw:"後台正在跑。"},
  "派发记录本身是失败或结果未知，要先核对，不能当成已开始。": {en:"The dispatch record itself failed or has an unknown result. Check it first; it cannot count as started.", tw:"派發紀錄本身是失敗或結果未知，要先核對，不能當成已開始。"},
  "有一篇的模型调用或取原文结果未知，要先核对（或证明从没发出并退役），不会重发。": {en:"One paper's model call or full-text retrieval has an unknown result. Check it first (or prove it was never sent and retire it); it is not sent again.", tw:"有一篇的模型呼叫或取原文結果未知，要先核對（或證明從沒發出並退役），不會重送。"},

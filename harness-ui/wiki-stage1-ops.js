@@ -287,7 +287,8 @@ async function wsProgLoad(force=false) {
   else next = {key, state:'error', code:value.error || 'HTTP ' + response.status};
  } catch (error) {
   // The long-job gate (renderer/src/real-gate.js) held the read back: keep the last answer and try again later.
-  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : wsProgFailed(old, key, String(error.message || error));
+  // A write in flight (real-gate.js realWriteHoldBlocks) holds it too; an error answer (a failed advance) is kept, not replaced.
+  next = error?.v1Held ? (old?.state === 'read' || old?.state === 'error' ? {...old} : {key, state:'held', by:error.v1HeldBy === 'write' ? 'write' : 'job'}) : wsProgFailed(old, key, String(error.message || error));
  }
  if (ref !== rt.ref || wsProgKey() !== key) return;
  next.revision = revision; next.at = Date.now();
@@ -418,7 +419,7 @@ function wsAuto() {
   if (Object.hasOwn(wsResumeBlocked, prog.code)) return {kind:'block', label:v1t('不能续跑'), text:wsResumeBlocked[prog.code], button:null, installed:true, blocked:true, raw:prog.code};
   return {kind:'err', label:v1t('出错'), text:v1t('读取或推进时出错，没有重复执行'), button:null, installed:true, raw:prog.code};
  }
- if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
+ if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:prog.by === 'write' ? v1t('有一次提交正在保存，推进状态稍后再读') : v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
  const status = prog.value.status;
  const out = {installed:true, raw:status};
  // The last answer was running and the reads since failed: the hold stays, and the page says it cannot read the progress now.
