@@ -58,6 +58,7 @@ const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:309
  'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:314
+ 'truncation-acknowledgment-human-only': ['只有研究者本人能确认截断；这次确认不是从研究者自己的页面发出的（例如代理的自动记账），服务没有接受，也没有写入。', '在这个页面上由你本人勾选确认并写明理由。'], // project_stage1_coverage.py receipt branch, the Host human-only rule (#604); known here ahead of the backend
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
  'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],
@@ -821,7 +822,8 @@ function wsAgentDeliveryNote() {
 const wsTruncationStatus = v1Lazy({
  'not-truncated': '已读全：provider 报告的总数证明这条查询读完了',
  'truncated': '只读了前面的结果，还没有确认',
- 'acknowledged': '靠确认通过、不完整'
+ 'acknowledged': '靠确认通过、不完整',
+ 'agent-acknowledged': '代理提交的确认，不算有效确认：仍按只读了前面的结果处理，需要你本人确认'
 });
 // The totals the backend trusts (stage1_coverage/rounds.py:15 TRUSTED_TOTAL_SOURCES) and the words Core refuses as a reason once the
 // reason is lower-cased and reduced to letters and digits (rounds.py:19-39 PLACEHOLDERS, :300-306). test_truncation_ack_shapes.py keeps
@@ -856,8 +858,9 @@ function wsAckProblem(reason, minimum) {
 }
 // The truncated backends the backend listed, when this query can be confirmed; else null. Only a query the provider total proves was
 // cut off can be confirmed, and not one where a source with no total filled the cap (rounds.py:234-266, 297).
+// An agent-recorded acceptance never counts (rounds.py truncation() -> agent-acknowledged); the researcher can still confirm it.
 function wsAckKnown(truncation) {
- if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated') return null;
+ if (!truncation || typeof truncation !== 'object' || (truncation.status !== 'truncated' && truncation.status !== 'agent-acknowledged')) return null;
  const known = truncation.known_truncated_backends;
  if (!Array.isArray(known) || !known.length) return null;
  if (wsAckCapped(truncation)) return null;
