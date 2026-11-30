@@ -99,7 +99,48 @@ def failure_record(error):
     reason = str(error)
     if _REASON.fullmatch(reason):
         record["reason"] = reason
+    guard = _guard_diagnostics(getattr(error, "guard", None))
+    if guard:
+        record["guard"] = guard
     return record
+
+
+_GUARD_NUMBERS = {
+    "limit_seconds",
+    "elapsed_seconds",
+    "thread_start_delay_seconds",
+    "lock_wait_seconds",
+    "marked_seconds",
+    "credited_seconds",
+    "cutoff_left_seconds",
+}
+_GUARD_SITE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}:[0-9]{1,6}")
+
+
+def _guard_diagnostics(guard):
+    """A runner guard timeout's timing breakdown: numbers and fixed tokens only.
+
+    Diagnostic evidence for the saved failure; nothing reads it back and it
+    never changes how the job ends.
+    """
+    if type(guard) is not dict:
+        return {}
+    kept = {}
+    for name, value in guard.items():
+        if name in _GUARD_NUMBERS and (
+            value is None
+            or type(value) in (int, float)
+            and value == value
+            and abs(value) < 10**7
+        ):
+            kept[name] = value
+        elif name == "kind" and value in ("full", "cheap"):
+            kept[name] = value
+        elif name == "check_finished" and type(value) is bool:
+            kept[name] = value
+        elif name == "site" and type(value) is str and _GUARD_SITE.fullmatch(value):
+            kept[name] = value
+    return kept
 
 
 class SourceJobRunner(ABC):

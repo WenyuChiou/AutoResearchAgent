@@ -12,6 +12,8 @@ check and stays.
 import ast
 from pathlib import Path
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -214,6 +216,90 @@ class RunGrantCheckStructureTests(unittest.TestCase):
             and any(ast.unparse(t) == "grant" for t in stmt.targets)
         ]
         self.assertEqual(assigned, ["grant = row['grants'][job['grant_ref']]"])
+
+
+class GuardTimeoutDiagnosticsTests(unittest.TestCase):
+    """A 2 s guard timeout records which guard and where the time went.
+
+    Diagnostics only: the error type, message and poison stay as before.
+    """
+
+    def setUp(self):
+        from research_workspace_native import source_worker_runner
+
+        patcher = mock.patch.object(
+            source_worker_runner, "worker_configuration", lambda value: value
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        from test_source_worker_guard import make_runner
+
+        self.runner = make_runner(guard_timeout=0.2)
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+
+    def timeout(self, callback, **kwargs):
+        with self.assertRaises(TimeoutError) as caught:
+            self.runner._guard(callback, time.monotonic() + 30, **kwargs)
+        return caught.exception
+
+    def test_a_hung_full_check_names_itself_and_its_timing(self):
+        error = self.timeout(lambda: self.release.wait(5))
+        self.assertEqual(str(error), "source-worker-guard-deadline")
+        self.assertEqual(
+            (self.runner._poison_kind, self.runner._poison_reason),
+            ("uncertain", "source-worker-guard-deadline"),
+        )
+        guard = error.guard
+        self.assertEqual(guard["kind"], "full")
+        self.assertTrue(guard["site"].startswith("timeout:"), guard)
+        self.assertEqual(guard["limit_seconds"], 0.2)
+        self.assertGreaterEqual(guard["elapsed_seconds"], 0.2)
+        self.assertFalse(guard["check_finished"])
+        self.assertEqual(guard["lock_wait_seconds"], 0.0)
+        self.assertEqual(guard["marked_seconds"], 0.0)
+        self.assertGreaterEqual(guard["thread_start_delay_seconds"], 0.0)
+        self.assertGreater(guard["cutoff_left_seconds"], 20)
+
+    def test_cheap_kind_lock_wait_and_marked_time_are_recorded(self):
+        from test_source_worker_guard import Holder
+
+        lock = threading.RLock()
+
+        def check():
+            from research_workspace_native.source_guard_wait import guard_waited
+            from stage1_retrieval import verification_clock
+
+            with verification_clock.local_verification(3):
+                time.sleep(0.05)
+            with guard_waited(lock):
+                pass
+            self.release.wait(5)
+
+        check.cheap = check
+        with Holder(lock, 0.3):
+            error = self.timeout(check, full=False)
+        guard = error.guard
+        self.assertEqual(guard["kind"], "cheap")
+        self.assertGreater(guard["lock_wait_seconds"], 0.1)
+        self.assertGreaterEqual(guard["marked_seconds"], 0.04)
+
+    def test_the_failure_record_keeps_only_numbers_and_fixed_tokens(self):
+        error = self.timeout(lambda: self.release.wait(5))
+        record = service_mod.failure_record(error)
+        self.assertEqual(record["reason"], "source-worker-guard-deadline")
+        self.assertEqual(record["guard"], error.guard)
+        error.guard = dict(
+            kind="other",
+            site="C:\\somewhere\\file.py:12",
+            elapsed_seconds=float("nan"),
+            lock_wait_seconds=0.5,
+            extra="free text",
+        )
+        self.assertEqual(
+            service_mod.failure_record(error)["guard"], {"lock_wait_seconds": 0.5}
+        )
+        self.assertNotIn("guard", service_mod.failure_record(OSError("disk")))
 
 
 if __name__ == "__main__":
