@@ -206,16 +206,30 @@ class StartWikiRealTests(unittest.TestCase):
         zero_part = self.expected_zero(8800).replace(str(HERE / "zero-limits.json"), str(self.limits))
         self.assertTrue(line.endswith(zero_part + ' --stage1-query-runtime "' + str(self.query) + '" --stage1-query-runtime-sha256 ' + self.sha +
                                       ' --stage1-materials-root "' + os.path.join(d, "materials") + '" --enable-public-sources --enable-content-model'
-                                      ' --model gpt-x --codex "' + str(self.codex) + '" --codex-home "' + str(self.home) + '"'), line)
+                                      ' --model gpt-x --codex "' + str(self.codex) + '" --codex-home "' + str(self.home) + '"'
+                                      ' --source-cap-seconds 300'), line)
         self.assertNotIn('--enable-stage1-run', line, 'the run grant registration is off unless asked for')
         self.assertIn('ARA-REAL-RUN-GRANT: no', out)
         self.assertNotIn("zero-limits", line)
         self.assert_nothing_created()
 
+    def test_source_cap_defaults_to_300_and_can_be_lowered_within_range(self):
+        base = ["-ConfirmReal", "START-REAL", "-PrintCommand"]
+        code, out = self.run_script(self.real_args(extra=base))
+        self.assertEqual(code, 0, out)
+        self.assertIn(" --source-cap-seconds 300", self.command_of(out))
+        code, out = self.run_script(self.real_args(extra=base + ["-SourceCapSeconds", "120"]))
+        self.assertEqual(code, 0, out)
+        self.assertIn(" --source-cap-seconds 120", self.command_of(out))
+        for bad in ("0", "301"):
+            code, out = self.run_script(self.real_args(extra=base + ["-SourceCapSeconds", bad]))
+            self.assertNotEqual(code, 0, out)
+            self.assertNotIn("ARA-COMMAND: ", out)
+
     def test_enable_run_grant_is_an_explicit_switch_with_its_own_confirmation_line(self):
         code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand", "-EnableRunGrant"]))
         self.assertEqual(code, 0, out)
-        self.assertTrue(self.command_of(out).endswith(' --codex-home "' + str(self.home) + '" --enable-stage1-run'), out)
+        self.assertTrue(self.command_of(out).endswith(' --source-cap-seconds 300 --enable-stage1-run'), out)
         self.assertIn("ARA-REAL-RUN-GRANT: yes", out)
         self.assertIn("-EnableRunGrant", out, "the confirmation names the switch on its own line")
         code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
