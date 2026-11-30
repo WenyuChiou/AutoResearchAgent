@@ -258,6 +258,45 @@ class ProjectStage1ClaimTests(unittest.TestCase):
                     c["claims"].claim("alice-token", c["ref"], body(c, key="new-key"))
             self.assertEqual(c["ledger"].events(), saved)
 
+    def test_claim_level_above_source_receipt_refused_before_intent(self):
+        from research_workspace_native import project_stage1_sources as sources
+        from test_project_saved_claims import _relabel
+
+        with reading_case() as c:
+            original = sources.source_record
+            for level in ("abstract", "metadata", "scored", None):
+                good = body(c, key="high-" + str(level))
+                before, history = c["ledger"].events(), self.history(c)
+                with (
+                    self.subTest(level=level),
+                    patch.object(sources, "source_record", _relabel(original, level)),
+                    self.assertRaises(SessionApiError) as refused,
+                ):
+                    c["claims"].claim("alice-token", c["ref"], good)
+                self.assertEqual(
+                    refused.exception.code,
+                    "stage1-claim-evidence-level-exceeds-source",
+                )
+                self.assertEqual(refused.exception.status, 409)
+                self.assertEqual(c["ledger"].events(), before)
+                self.assertEqual(self.history(c), history)
+            # Equal and lower claim levels pass against an abstract receipt.
+            # Core admits metadata claims only with a non-supporting relation.
+            for index, (level, relation) in enumerate(
+                (("abstract", "supports"), ("metadata", "unclear"))
+            ):
+                request = body(c, index, "ok-" + level, relation=relation)
+                request["review"]["evidence_level"] = level
+                with patch.object(
+                    sources, "source_record", _relabel(original, "abstract")
+                ):
+                    result = c["claims"].claim("alice-token", c["ref"], request)
+                self.assertEqual(result["status"], "saved")
+                self.assertEqual(
+                    c["ledger"].event(result["claim_event_id"])["evidence_level"],
+                    level,
+                )
+
     def test_invalid_envelopes_offers_and_review_refuse_before_intent(self):
         with reading_case() as c:
             good = body(c)

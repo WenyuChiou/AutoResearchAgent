@@ -17,16 +17,34 @@ from research_workspace_native.project_model_reading import (
     reading_prompt,
     saved_reading_snapshot,
 )
+from research_workspace_native.project_source_levels import (
+    SOURCE_LEVELS,
+    UNKNOWN_SOURCE_LEVEL,
+    claim_exceeds_source,
+    source_level,
+)
+from research_workspace_native import project_saved_claims as saved_claims_module
+from research_workspace_native import project_stage1_sources as sources_module
 from research_workspace_native.session_api import SessionApiError
+from stage1_deliverable.common import canonical
 from stage1_coverage.run import CoverageLedger
 from stage1_ledger.validation import validate_run
 
 
+ABSTRACT_HTML = (
+    f"<html><head><title>{source_fixture.TITLE}</title></head><body>"
+    '<div class="abstract">A synthetic abstract describes household consumption '
+    "without full article content.</div></body></html>"
+).encode()
+
+
 @contextmanager
-def saved_case(long=False):
+def saved_case(long=False, source_raw=None):
     original = source_fixture.ResearchDeliverableTests.make_records
 
     def extended(case, *args, **kwargs):
+        if source_raw is not None and not args and "raw" not in kwargs:
+            kwargs["raw"] = source_raw  # First work's source only.
         if long:
             raw = kwargs.pop("raw", source_fixture.HTML)
             raw = raw.replace(
@@ -352,7 +370,9 @@ class SavedClaimTests(unittest.TestCase):
                     client.close()
 
             try:
-                self.assertEqual(http("source-claims/" + work)[0], 200)
+                status, page = http("source-claims/" + work)
+                self.assertEqual(status, 200)
+                self.assertEqual(page["selected_source"]["evidence_level"], "full-text")
                 self.assertEqual(
                     http("source-claims/" + work, credential="foreign")[0], 401
                 )
@@ -425,6 +445,201 @@ class SavedClaimTests(unittest.TestCase):
             )
             self.assertEqual(row["assessment"], event["assessment"])
             case.runner.assert_not_called()
+
+
+def _relabel(original, level):
+    """Wrap source_record so the returned receipt reports another level."""
+
+    def wrapped(*args, **kwargs):
+        row, receipt = original(*args, **kwargs)
+        receipt = dict(receipt)
+        if level is None:
+            receipt.pop("evidence_level")
+        else:
+            receipt["evidence_level"] = level
+        return row, receipt
+
+    return wrapped
+
+
+class SourceEvidenceLevelTests(unittest.TestCase):
+    def assertRefusedBeforeIntent(self, case, f, service, body, code):
+        history = case.intake.history("alice-token", f["ref"])
+        events, state = f["ledger"].events(), f["ledger"].state_hash()
+        with self.assertRaises(SessionApiError) as refused:
+            service.claim("alice-token", f["ref"], body)
+        self.assertEqual(refused.exception.code, code)
+        self.assertEqual(refused.exception.status, 409)
+        self.assertEqual(case.intake.history("alice-token", f["ref"]), history)
+        self.assertEqual(f["ledger"].events(), events)
+        self.assertEqual(f["ledger"].state_hash(), state)
+
+    def test_get_reports_receipt_level_read_only_outside_offer_digest(self):
+        with saved_case() as (case, f, service, work):
+            ref = f["ref"]
+            history = case.intake.history("alice-token", ref)
+            events = f["ledger"].events()
+            plain = saved_reading_snapshot(case.producer, ref, work, excerpt_bytes=0)
+            levels = {}
+            seen = saved_reading_snapshot(
+                case.producer, ref, work, excerpt_bytes=0, levels_out=levels
+            )
+            self.assertEqual(canonical(seen), canonical(plain))
+            self.assertEqual(set(levels), {s["source_id"] for s in seen["sources"]})
+            view = service.view("alice-token", ref, work)
+            self.assertEqual(view["selected_source"]["evidence_level"], "full-text")
+            self.assertTrue(
+                all(v["evidence_level"] in SOURCE_LEVELS for v in view["sources"])
+            )
+            # Offers computed without levels (the pre-change shape) keep digests.
+            old = service._offers(service._context(ref, work, None))
+            self.assertEqual(
+                [
+                    {k: v for k, v in o.items() if k != "evidence_level"}
+                    for o in view["sources"]
+                ],
+                old,
+            )
+            self.assertEqual(case.intake.history("alice-token", ref), history)
+            self.assertEqual(f["ledger"].events(), events)
+            for level, expected in (
+                ("metadata", "metadata"),
+                ("abstract", "abstract"),
+                ("scored", UNKNOWN_SOURCE_LEVEL),
+                (None, UNKNOWN_SOURCE_LEVEL),
+            ):
+                with (
+                    self.subTest(level=level),
+                    patch.object(
+                        sources_module,
+                        "source_record",
+                        _relabel(sources_module.source_record, level),
+                    ),
+                ):
+                    relabeled = service.view("alice-token", ref, work)
+                    self.assertEqual(
+                        relabeled["selected_source"]["evidence_level"], expected
+                    )
+                    self.assertEqual(
+                        relabeled["selected_source"]["offer_sha256"],
+                        view["selected_source"]["offer_sha256"],
+                    )
+
+    def test_abstract_source_refuses_higher_claims_before_intent(self):
+        with saved_case(source_raw=ABSTRACT_HTML) as (case, f, service, work):
+            ref = f["ref"]
+            view = service.view("alice-token", ref, work)
+            self.assertEqual(view["selected_source"]["evidence_level"], "abstract")
+            for level in ("full-text", "full_text", "primary_data_or_table"):
+                with self.subTest(level=level):
+                    body = request(service, ref, work, "high-" + level)
+                    body["review"]["evidence_level"] = level
+                    self.assertRefusedBeforeIntent(
+                        case,
+                        f,
+                        service,
+                        body,
+                        "saved-claim-evidence-level-exceeds-source",
+                    )
+            # Core admits metadata claims only with a non-supporting relation.
+            for level, relation in (("abstract", "supports"), ("metadata", "unclear")):
+                with self.subTest(level=level):
+                    body = request(
+                        service, ref, work, "ok-" + level, "Within source " + level
+                    )
+                    body["review"].update(evidence_level=level, relation=relation)
+                    result = service.claim("alice-token", ref, body)
+                    self.assertEqual(result["status"], "saved")
+                    self.assertEqual(
+                        f["ledger"].event(result["claim_event_id"])["evidence_level"],
+                        level,
+                    )
+            self.assertTrue(validate_run(f["ledger"].root)["valid"])
+
+    def test_full_text_source_accepts_equal_rank_claims(self):
+        with saved_case() as (case, f, service, work):
+            for level in ("full-text", "primary_data_or_table"):
+                body = request(service, f["ref"], work, level, "Equal " + level)
+                body["review"]["evidence_level"] = level
+                with self.subTest(level=level):
+                    self.assertEqual(
+                        service.claim("alice-token", f["ref"], body)["status"],
+                        "saved",
+                    )
+
+    def test_unknown_source_level_admits_only_metadata(self):
+        with saved_case() as (case, f, service, work):
+            ref = f["ref"]
+            relabel = _relabel(saved_claims_module.source_record, "scored")
+            with patch.object(saved_claims_module, "source_record", relabel):
+                body = request(service, ref, work, "unknown-high")
+                body["review"]["evidence_level"] = "abstract"
+                self.assertRefusedBeforeIntent(
+                    case, f, service, body, "saved-claim-evidence-level-exceeds-source"
+                )
+                body = request(service, ref, work, "unknown-low", "Metadata only")
+                body["review"].update(evidence_level="metadata", relation="unclear")
+                self.assertEqual(
+                    service.claim("alice-token", ref, body)["status"], "saved"
+                )
+
+    def test_existing_exceeding_claim_replays_without_error(self):
+        with saved_case(source_raw=ABSTRACT_HTML) as (case, f, service, work):
+            ref = f["ref"]
+            body = request(service, ref, work, "legacy")
+            self.assertEqual(body["review"]["evidence_level"], "full-text")
+            # Simulate a ledger written before this check existed.
+            with patch.object(
+                saved_claims_module, "claim_exceeds_source", return_value=False
+            ):
+                legacy = service.claim("alice-token", ref, body)
+            event = f["ledger"].event(legacy["claim_event_id"])
+            self.assertEqual(event["evidence_level"], "full-text")
+            events = f["ledger"].events()
+            with patch.object(
+                CoverageLedger, "claim", side_effect=AssertionError("resend")
+            ):
+                replay = service.claim("alice-token", ref, {**body, "revision": 999})
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(replay["claim_event_id"], legacy["claim_event_id"])
+            self.assertEqual(f["ledger"].events(), events)
+            self.assertTrue(validate_run(f["ledger"].root)["valid"])
+            case.reopen()
+            reopened = ProjectSavedClaimService(case.stage1, case.producer)
+            view = reopened.view("alice-token", ref, work)
+            self.assertEqual(view["selected_source"]["evidence_level"], "abstract")
+            snapshot = saved_reading_snapshot(case.producer, ref, work, excerpt_bytes=0)
+            self.assertIn(
+                legacy["claim_event_id"],
+                {row["event_id"] for row in snapshot["existing_claims"]},
+            )
+            case.stage1.read("alice-token", ref)
+            within = request(reopened, ref, work, "after", "Abstract after legacy")
+            within["review"]["evidence_level"] = "abstract"
+            self.assertEqual(
+                reopened.claim("alice-token", ref, within)["status"], "saved"
+            )
+
+
+class SourceLevelRankTests(unittest.TestCase):
+    def test_rank_table(self):
+        self.assertEqual(source_level({"evidence_level": "abstract"}), "abstract")
+        self.assertEqual(source_level({}), UNKNOWN_SOURCE_LEVEL)
+        self.assertEqual(source_level(None), UNKNOWN_SOURCE_LEVEL)
+        cases = (
+            ("full-text", "abstract", True),
+            ("abstract", "metadata", True),
+            ("abstract", UNKNOWN_SOURCE_LEVEL, True),
+            ("metadata", UNKNOWN_SOURCE_LEVEL, False),
+            ("unavailable", "metadata", False),
+            ("abstract", "abstract", False),
+            ("primary_data_or_table", "full-text", False),
+            ("scored", "metadata", False),
+            (["full-text"], "metadata", False),
+        )
+        for claim, source, expected in cases:
+            with self.subTest(claim=claim, source=source):
+                self.assertIs(claim_exceeds_source(claim, source), expected)
 
 
 if __name__ == "__main__":
