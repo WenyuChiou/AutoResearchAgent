@@ -17,8 +17,10 @@ const wsConsentBlocks = v1Lazy({
  'stage-progression-consent-binding-differs':['不是这个课题或这个版本', '同意书对应的是另一个课题，或这个课题的旧版本'],
  'stage-progression-consent-expired':['已过期', '同意书已过期，不会自动续期'],
  'stage-progression-consent-stage-not-covered':['没覆盖这一段', '同意书没有覆盖这一段']});
+// Every status the progression route returns (fixtures/batch_reading_status_shapes.json `statuses`; running and stopped come from the
+// background continuation, wiki_project_progression.py:344-348 on cc/stage1-run-grant-background-20261129).
 const wsAllowedProgress = new Set(['waiting-for-project-scope','waiting-for-predecessor','not-started',
- 'execution-unknown','saved','in-progress','waiting-for-spending-grant']);
+ 'execution-unknown','saved','in-progress','waiting-for-spending-grant','running','stopped']);
 
 function wsTag(kind, label) {
  const [icon, name] = wsTagKinds[kind] || wsTagKinds.idle;
@@ -146,6 +148,12 @@ function wsRefreshBtn() {
 function realHoldBar(){
  const note=realLongPauseNote();
  if(!note)return '';
+ // Only batch readings hold (REAL_LONG_POLICY.batch): their end comes from the status reads, not from a clock, so no countdown to the
+ // grant expiry (up to 3 hours); failed status reads are said (real-runtime.js realBatchProbe, review-601 P1-1, P2-1).
+ if(note.batch){
+  const unreadable=note.unreadable?`<p class="wiki-s1-muted" role="status" data-ws-hold-unreadable>${esc(v1t('读不到进度，后台可能仍在运行。页面保持暂停，稍后自动再读。'))}</p>`:'';
+  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar data-ws-hold-batch${rt.bootHeld?' data-ws-boot-held':''}>${wsTag('run',v1t('正在等结果'))} ${esc(v1t('后台批量阅读在跑，停下后自动恢复读取（页面每几秒读一次进度）。'))} ${rt.bootHeld?wsBtn(v1t('现在查看'),'data-live-action="refresh"'):wsRefreshBtn()}${wsRefreshAsk()}${unreadable}</section>`;
+ }
  const n='\u0001',text=esc(v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。',{n,est:note.estimated?v1t('（页面估计，服务没有给出作业上限）'):''})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
  const after=note.afterRead?`<p class="wiki-s1-muted" data-ws-hold-after>${esc(v1t('刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。'))}</p>`:'';
  const stop=rt.stopConfirm?`<p class="ws-refresh-confirm" role="alertdialog" data-ws-stop-confirm-box>${esc(rt.stopConfirm==='close'?v1t('结束这条未派发记录；这次请求本身可能打断同时进行的取源'):v1t('停止正在运行的模型任务；这次请求本身可能打断同时进行的取源'))} <button type="button" class="hs-button" data-ws-stop-confirm="yes">${esc(v1t('确定发出'))}</button> <button type="button" class="hs-button" data-ws-stop-confirm="no">${esc(v1t('取消'))}</button></p>`:'';
@@ -208,30 +216,77 @@ const wsArchiveText = '这是历史归档，不能在这里改。';
 function wsArchiveNote() { return `<p class="wiki-s1-muted">${v1t(wsArchiveText)}</p>`; }
 
 // ---------- progression (auto-advance) readback ----------
-function wsProgKey() { return JSON.stringify([rt.ref, rt.overview?.project?.input_version, rt.overview?.project?.revision]); }
+// The cache is per project and input version. It is read again when the project revision changes, and every WS_PROG_POLL_MS while
+// the answer is live (running, in-progress): a background attempt starting or ending does not change the revision, so a cache keyed
+// by revision showed 「running」 forever. The backend says to poll 5-10 s, always re-request, and redraw only when status_version
+// changes (batch-reading-status-fields-1129.md; status_version wiki_project_progression.py:315-332, set on the answer at :398).
+function wsProgKey() { return JSON.stringify([rt.ref, rt.overview?.project?.input_version]); }
+const WS_PROG_POLL_MS = 8000;
+const WS_PROG_LIVE = ['running', 'in-progress'];
+let wsProgTimer = null;
 function wsProg() {
  const cache = rt.wsProg;
  return cache && cache.key === wsProgKey() ? cache : null;
 }
+function wsProgLive(cache) { return cache?.state === 'read' && WS_PROG_LIVE.includes(cache.value?.status); }
+// A read that failed (network, 5xx) is retried with a back-off: 8, 16, 32, then at most 60 s (review-601 P2-1); a 4xx answer is final.
+const WS_PROG_BACKOFF_MAX_MS = 60000;
+function wsProgInterval(cache) { const n = cache?.failures || 0; return n ? Math.min(WS_PROG_POLL_MS * 2 ** (n - 1), WS_PROG_BACKOFF_MAX_MS) : WS_PROG_POLL_MS; }
+function wsProgRetrying(cache) { return wsProgLive(cache) || cache?.state === 'held' || (cache?.state === 'error' && cache.failures > 0); }
+// Due for a re-read: never read, another revision, or a live / held / failed answer older than its interval.
+function wsProgDue(cache) {
+ if (!cache) return true;
+ if (cache.state === 'loading') return false;
+ if (cache.revision !== rt.overview?.project?.revision) return true;
+ return wsProgRetrying(cache) && Date.now() - (cache.at || 0) >= wsProgInterval(cache);
+}
+function wsProgSchedule() {
+ if (wsProgTimer) { clearTimeout(wsProgTimer); wsProgTimer = null; }
+ const cache = wsProg();
+ if (wsProgRetrying(cache)) wsProgTimer = setTimeout(() => { wsProgTimer = null; wsProgLoad(); }, wsProgInterval(cache));
+}
+// A failed read while the last answer was a running batch keeps that answer (and so the hold), marked unreadable; otherwise an error
+// that will be retried. Neither is shown as success, and neither releases the hold (real-runtime.js realBatchSettled).
+function wsProgFailed(old, key, code) {
+ const failures = (old?.failures || 0) + 1;
+ return wsProgLive(old) ? {...old, unreadable:true, failures, failCode:code} : {key, state:'error', code, failures};
+}
+// Tell the long-job policy about a background batch reading (renderer/src/real-runtime.js, REAL_LONG_POLICY.batch).
+function wsProgHold() { if (typeof realBatchSync === 'function') realBatchSync(); }
 async function wsProgLoad(force=false) {
- const key = wsProgKey(), ref = rt.ref;
- if (!ref || !rt.overview?.project || (!force && rt.wsProg?.key === key)) return;
- rt.wsProg = {key, state:'loading'};
+ const key = wsProgKey(), ref = rt.ref, revision = rt.overview?.project?.revision;
+ const old = rt.wsProg?.key === key ? rt.wsProg : null;
+ // No overview yet (its read was held, after F5 or a project switch): the batch status is read from the hold record instead.
+ if (ref && !rt.overview?.project && typeof realBatchProbe === 'function') realBatchProbe();
+ if (!ref || !rt.overview?.project || (!force && !wsProgDue(old))) return;
+ // Keep showing the last answer while it is read again: no flash of 「读取中」 every few seconds.
+ rt.wsProg = old?.state === 'read' ? {...old, state:'read', reloading:true} : {key, state:'loading'};
+ if (old?.state === 'read') rt.wsProg.at = Date.now();
  let next;
  try {
   // /v7-case.json says whether the Host registered the route (run_v9_progression.py). A Host that says no is not asked: the
   // browser would log a 404 for every revision. A Host that does not say (an older one) is still probed.
-  if (rt.meta?.stage_progression_registered === false) { rt.wsProg = {key, state:'absent'}; livePaint(); return; }
+  if (rt.meta?.stage_progression_registered === false) { rt.wsProg = {key, state:'absent', revision}; livePaint(); return; }
   const response = await fetch(projectPath(ref,'progression'), {headers:{Authorization:'Bearer '+window.RESEARCH_PROJECTS.credential},
    cache:'no-store', credentials:'same-origin'});
   const value = await response.json().catch(() => ({}));
   if (response.status === 404) next = {key, state:'absent'};
   else if (response.ok && wsAllowedProgress.has(value.status)) next = {key, state:'read', value};
+  else if (response.status >= 500) next = wsProgFailed(old, key, value.error || 'HTTP ' + response.status);
   else next = {key, state:'error', code:value.error || 'HTTP ' + response.status};
- } catch (error) { next = {key, state:'error', code:String(error.message || error)}; }
+ } catch (error) {
+  // The long-job gate (renderer/src/real-gate.js) held the read back: keep the last answer and try again later.
+  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : wsProgFailed(old, key, String(error.message || error));
+ }
  if (ref !== rt.ref || wsProgKey() !== key) return;
+ next.revision = revision; next.at = Date.now();
+ delete next.reloading;
+ const same = old?.state === 'read' && next.state === 'read' && typeof next.value.status_version === 'string' &&
+  next.value.status_version === old.value?.status_version && next.value.status === old.value?.status;
  rt.wsProg = next;
- livePaint();
+ wsProgHold();
+ wsProgSchedule();
+ if (!same) livePaint();
 }
 // The only write on this page that bypasses livePost: the route accepts exactly three body fields.
 async function wsAdvance() {
@@ -249,10 +304,90 @@ async function wsAdvance() {
  }
  rt.busy = false;
  rt.wsProg = outcome;
+ // A running answer (the background branch answers at once, wiki_project_progression.py:479-491): the batch hold starts now and the
+ // overview read is skipped, since it would meet the first source fetch the run starts. The status poll reads the revision later.
+ if (outcome.state === 'read' && outcome.value?.status === 'running') {
+  rt.wsProg = {...outcome, revision:p.revision, at:Date.now()};
+  wsProgHold(); wsProgSchedule(); livePaint();
+  return;
+ }
  await liveRefresh(ref, {list:true});
- rt.wsProg = outcome; livePaint();
+ // The answer stands for the revision the refresh just read; a background run it started is then polled (wsProgSchedule).
+ rt.wsProg = {...outcome, key:wsProgKey(), revision:rt.overview?.project?.revision, at:Date.now()};
+ wsProgHold(); wsProgSchedule(); livePaint();
  // Network or server failure: read the state again at once so 「结果未确认」 and its check button appear (review P2-6).
  if (outcome.state === 'error' && typeof wsProgLoad === 'function') wsProgLoad(true);
+}
+// ---------- batch reading (Stage 1 background continuation) ----------
+// Shapes: fixtures/batch_reading_status_shapes.json (backend cc/stage1-run-grant-background-20261129 @ 24f27d1e, PR #599). The values below are
+// the backend's; test_batch_reading_status_shapes.py checks them against the backend code.
+// run.resume_blocked.code and a refused POST's error (wiki_project_progression.py:372, :375; wiki_progression_attempts.py:118, :124;
+// wiki_project_progression_http.py:29-32, :652, :658).
+const wsResumeBlocked = v1Lazy({
+ 'stage-progression-attempt-running': '后台正在跑。',
+ 'stage-progression-claim-unsettled': '派发记录本身是失败或结果未知，要先核对，不能当成已开始。',
+ 'stage1-run-resume-outcome-unknown': '有一篇的模型调用或取原文结果未知，要先核对（或证明从没发出并退役），不会重发。',
+ 'stage1-run-resume-blocked-same-stop': '最近 3 次续跑都一开始就停在同一篇、同一原因，而且什么都没变。先处理这一篇：核对或退役它的作业、改额度，或换新版本。',
+ 'stage1-run-resume-attempts-exhausted': '这个课题版本已经开始过 32 次，到上限了。',
+ 'stage1-run-grant-actions-exhausted': '运行许可的动作数用完了，要新的运行许可。',
+ 'stage1-run-grant-unavailable': '还没有运行许可。',
+ 'stage1-run-grant-stale': '运行许可绑的是课题的旧版本。',
+ 'stage1-run-grant-expired': '运行许可已过期，不会自动续期。',
+ 'stage1-run-grant-revoked': '运行许可已撤销。',
+ 'stage1-run-grant-verification-required': '运行许可要重新核对，现在不能续跑。'}); // :648 fallback when the grant summary has no reason
+// run.stop.reason (wiki_project_progression_http.py:443, :447, :450, :474; wiki_progression_attempts.py:149, :229, :266, :316;
+// wiki_project_progression.py:356; the native loop's own reasons project_stage1_continuation.py:362, :416, :446). Others show the code.
+const wsStopReasons = v1Lazy({
+ 'no-next-action': '没有下一步可做了（许可没勾的操作也会停在这里）。',
+ 'host-stopped': '服务关闭时，在两步之间停下了。',
+ 'host-stopped-before-step-boundary': '服务停下时正在跑的那一步可能已经完成了；续跑时会先检查它，结果未知就不续跑、不重发。',
+ 'host-restarted': '服务重启过，上一次尝试没有跑完。',
+ 'attempt-failed': '这次尝试意外出错，错误类型见技术细节。',
+ 'attempt-record-missing': '这是旧版同步推进留下的记录，没有尝试记录。',
+ 'deadline-exhausted': '运行许可的时间用完了。',
+ 'grant-action-limit-exhausted': '运行许可的动作数用完了。',
+ 'stale-frontier': '中途有别的写入插进来，停下了。',
+ 'handler-failed': '某一步报错，错误码见技术细节。'});
+function wsStopText(stop) {
+ const reason = String(stop?.reason ?? '');
+ if (Object.hasOwn(wsStopReasons, reason)) return wsStopReasons[reason];
+ if (reason.startsWith('durable-action-')) return v1t('有一篇的模型阅读或取原文失败了，或结果未知。');
+ // wiki_project_progression.py:366 reason dispatch-claim-<status of the claim receipt>
+ if (reason.startsWith('dispatch-claim-')) return v1t('派发记录本身是失败或结果未知，后台没有开始。');
+ return v1t('后台在这一步停下，原因代码见技术细节。');
+}
+// Between two whole sentences: a space in English, nothing after a Chinese full stop.
+const wsGap = () => (v1Locale() === 'en' ? ' ' : '');
+const wsNum = value => Number.isSafeInteger(value) ? String(value) : v1t('未提供');
+// Progress lines from run (papers wiki_project_progression_http.py:633-641, current_step :595-600, budget :614-632, time_estimate :44-65).
+// The agent counts are adoptions under this grant only; each is marked like the delivery marks it (#589, v1ReviewTag).
+function wsBatchDetail(value) {
+ const run = value?.run || {}, papers = run.papers || {}, budget = run.budget || {}, step = run.current_step, est = run.time_estimate;
+ const rows = [
+  v1t('模型阅读已完成 {done} 篇 · 已登记阅读 {registered} / {total} 篇', {done: wsNum(papers.done), registered: wsNum(papers.readings_registered), total: wsNum(papers.total_known)}),
+  v1t('代理写下的筛选决定 {d} 条、待定观察 {p} 条、证据主张 {c} 条，都标为 {tag}', {d: wsNum(papers.agent_screening_decisions), p: wsNum(papers.agent_pending_decisions), c: wsNum(papers.agent_evidence_claims), tag: v1ReviewTag('agent-unreviewed')})];
+ if (step && typeof step === 'object') rows.push(v1t('最近一步：{op} · {status}', {op: `<code>${esc(step.operation ?? '')}</code>`, status: `<code>${esc(step.status ?? '')}</code>`}));
+ if (budget.actions) rows.push(v1t('许可动作 {used} / {max} · 许可剩余 {left} 秒', {used: wsNum(budget.actions.used), max: wsNum(budget.actions.max), left: esc(Number.isFinite(budget.grant?.remaining_seconds) ? Math.floor(budget.grant.remaining_seconds) : v1t('未提供'))}));
+ if (est && Number.isFinite(est.estimated_seconds)) rows.push(v1t('估计还要约 {n} 分钟（假设每篇约 5 分钟，没有用真实数据测过；只提示，不拦）', {n: Math.ceil(est.estimated_seconds / 60)}));
+ return `<ul class="ws-conn-sub" data-ws-batch>${rows.map(row => `<li>${row}</li>`).join('')}</ul>`;
+}
+// Stopping the service does not wait for the step: BackgroundAttempts.close waits JOIN_SECONDS = 10 (wiki_progression_attempts.py:24,
+// :283-321, PR #599 @ 24f27d1e); a step still running is recorded host-stopped-before-step-boundary (:316), its outcome may be unknown and
+// then blocks the resume (stage1-run-resume-outcome-unknown, wiki_project_progression_http.py:656-658). So the card promises neither.
+function wsBatchRunning(value) {
+ const attempt = value?.run?.attempt;
+ return {kind:'run', label:v1t('后台在跑'), text:v1t('后台正在按运行许可逐篇处理（第 {n} 次尝试），页面每几秒读一次进度。当前版本在页面上不能停止。本机操作者停掉服务时，服务最多等 10 秒，正在进行的一步（例如一次模型阅读）多半会被打断：这一步的结果可能未知，它的外部额度可能已经用掉，不会自动重发。服务恢复后，页面会显示能不能续跑以及原因。', {n: wsNum(attempt?.number)}),
+  button:null, detail:wsBatchDetail(value)};
+}
+function wsBatchStopped(value) {
+ const run = value?.run || {}, stop = run.stop || run.attempt || {};
+ const reason = wsStopText(stop);
+ if (run.resumable === true) return {kind:'part', label:v1t('已停下，可以续跑'), text:reason + wsGap() + v1t('点「继续」从停下的地方接着跑。'), button:[v1t('继续'), 'advance'], detail:wsBatchDetail(value)};
+ const code = run.resume_blocked?.code;
+ // The consent check of a resume gives the stage-progression-consent-* codes (wiki_project_progression.py:383-387): same words as above.
+ const why = Object.hasOwn(wsResumeBlocked, code) ? wsResumeBlocked[code] : Object.hasOwn(wsConsentBlocks, code) ? wsConsentBlocks[code][1] + v1t('。')
+  : v1t('现在不能续跑，原因代码见技术细节。');
+ return {kind:'block', label:v1t('已停下'), text:reason + wsGap() + why, button:null, detail:wsBatchDetail(value), raw:JSON.stringify({status:'stopped', stop:run.stop, resume_blocked:run.resume_blocked})};
 }
 // Seven display states from DESIGN 8.7, plus the six "consent unusable" reasons.
 function wsAuto() {
@@ -263,12 +398,22 @@ function wsAuto() {
  if (prog.state === 'error') {
   const reason = wsConsentBlocks[prog.code];
   if (reason) return {kind:'block', label:reason[0], text:reason[1], button:null, installed:true, blocked:true};
-  if (prog.code === 'stage-progression-budget-unavailable' || prog.code === 'stage1-run-grant-expired')
+  // An expired permit is not a missing one (review-601 P3-1): wiki_project_progression_http.py:31 GRANT_BLOCKERS.
+  if (prog.code === 'stage1-run-grant-expired')
+   return {kind:'block', label:v1t('已过期'), text:wsResumeBlocked['stage1-run-grant-expired'], button:[v1t('去连接与设置'),'settings'], installed:true, blocked:true, raw:prog.code};
+  if (prog.code === 'stage-progression-budget-unavailable')
    return {kind:'block', label:v1t('缺运行许可'), text:v1t('同意书有，但这一段的运行许可还没有，所以没有推进'), button:[v1t('去连接与设置'),'settings'], installed:true, blocked:true, raw:prog.code};
+  // A refused resume (POST 409) carries the same code as run.resume_blocked (wiki_project_progression.py:434-439).
+  if (Object.hasOwn(wsResumeBlocked, prog.code)) return {kind:'block', label:v1t('不能续跑'), text:wsResumeBlocked[prog.code], button:null, installed:true, blocked:true, raw:prog.code};
   return {kind:'err', label:v1t('出错'), text:v1t('读取或推进时出错，没有重复执行'), button:null, installed:true, raw:prog.code};
  }
+ if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
  const status = prog.value.status;
  const out = {installed:true, raw:status};
+ // The last answer was running and the reads since failed: the hold stays, and the page says it cannot read the progress now.
+ if (status === 'running' && prog.unreadable) return {...out, kind:'err', label:v1t('读不到进度'), text:v1t('读不到进度，后台可能仍在运行。页面保持暂停，稍后自动再读。'), button:null, detail:wsBatchDetail(prog.value), raw:prog.failCode || status};
+ if (status === 'running') return {...out, ...wsBatchRunning(prog.value)};
+ if (status === 'stopped') return {...out, ...wsBatchStopped(prog.value)};
  if (!scoped || status === 'waiting-for-project-scope') return {...out, kind:'wait', label:v1t('等你确认范围'), text:v1t('范围还没确认，推进不了'), button:[v1t('去确认范围'),'scope']};
  if (status === 'waiting-for-predecessor') return {...out, kind:'idle', label:v1t('等上一段'), text:v1t('上一段还没有交付，这一段先等着'), button:null};
  if (status === 'waiting-for-spending-grant') return {...out, kind:'block', label:v1t('缺运行许可'), text:v1t('同意书有，但这一段的运行许可还没有，所以没有推进'), button:[v1t('去连接与设置'),'settings']};
@@ -285,7 +430,7 @@ function wsAutoRow() {
   : `<button type="button" class="hs-button" data-ws-go="${a.button[1]}">${a.button[0]}</button>`) : '';
  const stage2 = a.kind === 'done' || a.label === v1t('已保存') ?
   `<p class="ws-conn-sub">${v1t('{n} Stage 2 现在还不能自动推进，要你到 Stage 2 页接通', {n: wsTag('idle',v1t('等上一段'))})} <button type="button" class="hs-button" data-ws-go="stage2">${v1t('去 Stage 2')}</button></p>` : '';
- return `<section class="ws-conn" data-ws-auto="${a.kind}" aria-label="${v1t('自动推进')}"><div><strong>${v1t('自动推进')}</strong> ${wsTag(a.kind, a.label)} <span>${esc(a.text)}</span> ${button}</div>${stage2}${a.raw ? `<details class="ws-tech"><summary>${v1t('技术细节：原始状态')}</summary><pre>${esc(a.raw)}</pre></details>` : ''}</section>`;
+ return `<section class="ws-conn" data-ws-auto="${a.kind}" aria-label="${v1t('自动推进')}"><div><strong>${v1t('自动推进')}</strong> ${wsTag(a.kind, a.label)} <span>${esc(a.text)}</span> ${button}</div>${a.detail || ''}${stage2}${a.raw ?`<details class="ws-tech"><summary>${v1t('技术细节：原始状态')}</summary><pre>${esc(a.raw)}</pre></details>` : ''}</section>`;
 }
 
 // ---------- quota ----------
@@ -636,8 +781,18 @@ function wsReadingDetail() {
  const ready = !!(s.ledger && s.checkpoint?.current === true && s.saved_records_connected === true && r?.status === 'ready' && r.grants_execution === false && r.missing_works?.length === 0 && realCurrent(r));
  const common = ro ? v1t('这是历史归档，不能在这里改') : lock;
  return `<p>${v1t('阅读登记：{n} · 缺少登记的文献 {n2} 篇', {n: esc(r?.status === 'ready' ? v1t('已完整') : r?.status === 'unconnected' ? v1t('保存记录还没接通') : r?.status ?? v1t('未提供')), n2: esc(r?.missing_works?.length ?? v1t('未提供'))})}</p>
- <div class="ws-actions">${wsBtn(v1t('准备已审阅文献交付'), 'data-v7-workflow="prepare"', common || (ready ? '' : v1t('请先完成当前文献的阅读审阅登记')))}</div>
+ <div class="ws-actions">${wsBtn(v1t('准备文献交付'), 'data-v7-workflow="prepare"', common || (ready ? '' : v1t('请先完成当前文献的阅读审阅登记')))}</div>
+ ${wsAgentDeliveryNote()}
  <p class="wiki-s1-muted">${v1t('单篇的来源获取和 Codex 阅读在「来源与图谱」里每篇论文的「这篇的处理」中做。')}</p>`;
+}
+// The delivery labels every paper by who made its current screening decision (#589, stage1_deliverable/review_provenance.py:126-139):
+// an agent decision (agent adoption, project_agent_analysis.py:307) stays agent-screened until a person records a confirming or overriding one.
+function wsAgentDeliveryNote() {
+ const agent = (rt.library?.rows || []).filter(row => v1ReviewOfRow(row) === 'agent-unreviewed').length;
+ const tag = v1ReviewTag('agent-unreviewed');
+ return `<p class="wiki-s1-muted" data-ws-agent-delivery-note>${agent
+  ? v1t('已读取的候选里有 {n} 篇的当前筛选决定由代理写下，交付会把它们标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。', {n: agent, tag})
+  : v1t('交付会按记录标明每篇由谁筛选：代理写下的决定标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。', {tag})}</p>`;
 }
 // ---------- coverage result limits: a query read only in part, confirmed by the researcher with a recorded reason ----------
 // The facts (provider total, rows read) and the floor for the reason come from the backend: offers() builds document.truncation
@@ -1115,7 +1270,7 @@ function wsPaperProcess(workId) {
  const sourceOff = source ? '' : v1t('来源获取现在不可用');
  const consentOff = wsSourceConsentOff() ? v1t('这个课题保存范围时没有同意读取公开来源，不能取源（范围目前不能修改）') : '';
  return head + `
- <div class="ws-step"><h5>${v1t('筛选决定')} <span class="ws-tag ws-idle">${v1t('现在：{n}', {n: esc(current)})}</span></h5>
+ <div class="ws-step"><h5>${v1t('筛选决定')} <span class="ws-tag ws-idle">${v1t('现在：{n}', {n: esc(current)})}</span>${v1ReviewTag(v1ReviewOfRow(d.row))}</h5>
   <div class="ws-choices" role="radiogroup" aria-label="${v1t('筛选决定')}">${[['include',v1t('纳入')],['exclude',v1t('排除')],['pending',v1t('待定')]].map(([v, l]) => `<label class="choice"><input type="radio" name="ws-screen" value="${v}" data-ws-screen-radio> ${l}</label>`).join('')}</div>
   <select data-v7-screen hidden aria-hidden="true"><option value="pending">${v1t('待定')}</option><option value="include">${v1t('纳入')}</option><option value="exclude">${v1t('排除')}</option></select>
   <label>${v1t('决定理由（必填，最多 4096 字节）')}<textarea data-v7-screen-note rows="2" maxlength="4096"></textarea></label>
@@ -1145,7 +1300,7 @@ function wsCandidatePanel() {
  const selected = current && realCurrent(current) ? current.row?.work_id : null;
  return `<div class="wiki-s1-columns"><section class="wiki-s1-card"><h2>${v1t('已保存的检索候选 · {n}', {n: esc(library.total)})}</h2>
  <p class="wiki-s1-muted">${v1t('这是当前查询的输出，还不是正式交付。来源、阅读和纳入决定要分别审阅。')}</p>${rt.libraryError?.reloaded ? `<p class="wiki-s1-muted" role="status">${v1t('候选列表依据的记录变了，已重新读取第一页。想看更多，请再点「读取更多候选」。')}</p>` : ''}
- <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}</th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}</td></tr>`).join('')}</tbody></table></div>
+ <div class="ws-scroll"><table class="ws-table"><thead><tr><th scope="col">${v1t('论文')}</th><th scope="col">${v1t('年份')}</th><th scope="col">${v1t('来源状态')}</th><th scope="col">${v1t('筛选状态')}<small class="ws-col-note" data-ws-latest-only>${v1t('此列只显示最近一次决定，完整记录见单篇')}</small></th></tr></thead><tbody>${library.rows.map(row => `<tr ${row.work_id === selected ? 'class="ws-sel"' : ''}><td><button type="button" class="ws-link" data-real-paper="${esc(row.index)}">${esc(row.title ?? v1t('未提供'))}</button></td><td>${esc(row.year ?? v1t('未提供'))}</td><td>${wsSourceStatusCell(row.source_status)}</td><td>${esc(wsScreenNames[row.screening_status] || row.screening_status || v1t('未提供'))}${v1ReviewTag(v1ReviewOfRow(row))}</td></tr>`).join('')}</tbody></table></div>
  ${library.next_offset !== null && library.next_offset !== undefined ? wsBtn(v1t('读取更多候选'), 'data-v7-workflow="library-next"', wsLock()) : ''}</section>
  <section class="wiki-s1-card">${selected ? `<h2>${esc(current.row?.metadata?.title || selected)}</h2>${typeof realHoldActive === 'function' && realHoldActive() ? `<p class="wiki-s1-muted" role="status" data-ws-hold-stale>${v1t('以下是暂停前的记录，作业结束后会重新读取。')}</p>` : ''}${wsPaperProcess(selected)}` : `<h2>${v1t('这篇的处理')}</h2>${rt.paperLoading != null && !rt.paperError ? `<p class="wiki-s1-muted" role="status" data-ws-paper-loading>${wsTag('run')} ${v1t('正在读取这篇的保存记录，通常十几秒到几十秒，请稍等。')}</p>` : rt.paperError ? wsReadError(rt.paperError) : `<p class="wiki-s1-muted">${v1t('点左边一篇论文，才会在这里做筛选、来源获取和阅读。')}</p>`}`}</section></div>`;
 }

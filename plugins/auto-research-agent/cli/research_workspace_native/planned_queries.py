@@ -321,7 +321,8 @@ class PlannedQueryService:
             "query-budget-marker-differs",
         )
 
-    def _saved_frontier(self, ref, p, saved):
+    def _saved_frontier(self, ref, p, saved, report_out=None):
+        """Saved ledger frontier; report_out, if a dict, receives the replay report."""
         self._check_storage()
         self._saved_owner(p, saved)
         item, _, _, _ = inspect_registration(
@@ -344,6 +345,8 @@ class PlannedQueryService:
         )
         report = validate_run_scoped(ledger.root)
         require(report["valid"], "query-saved-ledger-invalid")
+        if report_out is not None:
+            report_out.update(deepcopy(report))
         events = ledger.events()
         current = tree_sha(ledger.root)
         require(current == saved["query_ledger_sha256"], "query-ledger-changed")
