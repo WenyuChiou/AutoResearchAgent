@@ -211,3 +211,17 @@ test('English and Traditional text exist for the new form and step, with no Chin
   assert.match(html, /data-wsg-grant-confirm-step/);
  }
 });
+
+// review-601 P3-6: the confirm step repeats this permit's own limits next to the button (seconds and actions as they will be sent).
+test('the confirm step names this permit\'s seconds and actions limits (zh, en, tw)', async () => {
+ const want = {zh: /最长 77 秒.*最多 50 个动作/, en: /at most 77 seconds.*at most 50 actions/, tw: /最長 77 秒.*最多 50 個動作/};
+ for (const lang of ['zh', 'en', 'tw']) {
+  const {h, form} = setup(lang);
+  form.ops = [...OFF_BY_DEFAULT, 'agent-adoption'];
+  form.seconds = '77';
+  await h.run('wsgSubmit()');
+  const step = card(h).match(/<div class="ws-consent-step" data-wsg-grant-confirm-step[\s\S]*?<\/div><\/div>/)[0];
+  assert.match(strip(step), want[lang], lang);
+  assert.match(step, /data-wsg-step-limits/);
+ }
+});

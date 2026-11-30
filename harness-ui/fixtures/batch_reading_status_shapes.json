@@ -102,7 +102,8 @@
   "stage1-run-grant-unavailable": "wiki_project_progression_http.py:29",
   "stage1-run-grant-stale": "wiki_project_progression_http.py:30",
   "stage1-run-grant-expired": "wiki_project_progression_http.py:31",
-  "stage1-run-grant-revoked": "wiki_project_progression_http.py:32"
+  "stage1-run-grant-revoked": "wiki_project_progression_http.py:32",
+  "stage1-run-grant-verification-required": "wiki_project_progression_http.py:646-648 (grant not active and the summary has no reason)"
  },
  "native_stop_reasons": {
   "about": "Stop reasons the native Stage 1 loop writes and the attempt passes through (wiki_project_progression_http.py:474 stop(reason)); file plugins/auto-research-agent/cli/research_workspace_native/project_stage1_continuation.py on main.",
@@ -118,6 +119,7 @@
   "host-restarted": "wiki_progression_attempts.py:149, :229",
   "attempt-failed": "wiki_progression_attempts.py:266 (error_code is the exception class, :267)",
   "attempt-record-missing": "wiki_project_progression.py:356",
+  "dispatch-claim-": "wiki_project_progression.py:366 (prefix; the claim receipt status follows)",
   "deadline-exhausted": "wiki_project_progression_http.py:450",
   "grant-action-limit-exhausted": "wiki_project_progression_http.py:447"
  }

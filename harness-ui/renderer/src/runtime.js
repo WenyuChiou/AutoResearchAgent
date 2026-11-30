@@ -361,6 +361,8 @@ function liveRefreshWanted(){
  return running||!!(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&!!realQueryPending())||(typeof realAutoRefreshWanted==='function'&&realAutoRefreshWanted());
 }
 function liveAutoRefreshTick(){
+ // batch-reading holds are kept or dropped by their status reads, also when this page has no overview yet (real-runtime.js realBatchProbe)
+ if(!document.hidden&&typeof realBatchProbe==='function')realBatchProbe();
  if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;
  // while a source fetch, paper reading or bootstrap is running /overview is not sent: it holds the backend's intake lock for 10-45 s (real-runtime.js realRefreshPaused)
  if(rt.bootHeld){if(typeof realHoldActive==='function'&&realHoldActive())return;rt.bootHeld=false;liveBoot();return;} // the first read was held: run it now

@@ -523,25 +523,75 @@ function realLongJobs(){
  }
  // A background batch reading of this project, from the last progression answer (wiki-stage1-ops.js wsProg); held until the grant expires
  // (run.budget.grant.expires_at, epoch seconds, wiki_project_progression_http.py:614-632), or the fallback when the answer has no grant.
+ // A last answer kept through failed reads (prog.unreadable) still counts; once the grant has expired the run cannot go on (:447-450).
  const prog=typeof wsProg==='function'?wsProg():null;
  if(prog&&prog.state==='read'&&prog.value?.status===REAL_BATCH_RUNNING){
-  const expires=realUnixSeconds(prog.value.run?.budget?.grant?.expires_at);
-  out.push({kind:'batch',key:'batch:'+rt.ref,until:expires!==null?expires*1000+REAL_HOLD_GRACE_S*1000:null,estimated:expires===null});
+  const expires=realUnixSeconds(prog.value.run?.budget?.grant?.expires_at),until=expires!==null?expires*1000+REAL_HOLD_GRACE_S*1000:null;
+  if(until===null||until>now)out.push({kind:'batch',key:'batch:'+rt.ref,until,estimated:expires===null});
  }
  return out;
 }
 const REAL_BATCH_RUNNING='running'; // wiki_project_progression.py:344, :487 (fixtures/batch_reading_status_shapes.json)
 // Called after every progression answer (wiki-stage1-ops.js wsProgHold): a running batch puts its hold in the shared list at once (other
-// tabs see it too); when the answer is no longer running the hold is dropped and the overview is read once.
+// tabs see it too). The hold is dropped only by an answer that settles it (read, not running; or the route is absent); a failed read or one
+// another hold kept back never drops it (review-601 P2-1, P3-5). Past the grant expiry the hold simply ends (realLongJobs).
+function realBatchSettled(prog){return !!prog&&(prog.state==='absent'||(prog.state==='read'&&!prog.unreadable&&prog.value?.status!==REAL_BATCH_RUNNING));}
 function realBatchSync(){
  realHoldsLoad();
  const ref=rt.ref,key='batch:'+ref,now=Date.now(),job=realLongJobs().find(j=>j.kind==='batch');
  if(job){
   const old=realHolds.get(key),until=job.until!==null?Math.max(job.until,now):old&&old.until>now?old.until:now+REAL_HOLD_FALLBACK_S*1000;
   realHolds.set(key,{ref,kind:'batch',until,estimated:job.estimated,origin:'progression',afterRead:false});
- }else if(realHolds.has(key)){realHolds.delete(key);realReadDue=true;}
+ }else if(realHolds.has(key)&&realBatchSettled(typeof wsProg==='function'?wsProg():null)){realHolds.delete(key);realReadDue=true;}
  realHoldsSave();
 }
+// The batch hold is kept by status reads, not by the local clock (review-601 P1-1). Every tab, after F5, in a new tab, or on another
+// project, reads GET /api/projects/<ref>/progression for each live batch hold it finds in the shared list (the gate lets this read through
+// while only batch holds are live, real-gate.js realBatchStatusRead), every REAL_BATCH_POLL_MS, backing off after failures (8, 16, 32,
+// at most 60 s). Running renews the hold to the grant expiry; any other status (or no route) drops it and reads the overview once; a
+// failure keeps it. The current project's own readback (wiki-stage1-ops.js wsProgLoad) does this once the page has read its overview.
+const REAL_BATCH_POLL_MS=8000,REAL_BATCH_BACKOFF_MAX_MS=60000;
+const realBatchProbes=new Map(); // ref -> {next (ms), failures, inflight}
+const realBatchBackoff=failures=>failures?Math.min(REAL_BATCH_POLL_MS*2**(failures-1),REAL_BATCH_BACKOFF_MAX_MS):REAL_BATCH_POLL_MS;
+function realBatchUnreadable(){return [...realBatchProbes.values()].some(p=>p.failures>0);}
+function realBatchProbe(now=Date.now()){
+ // the shared list as this tab knows it (loaded at start, kept in step by the storage event): reading it here is not a write
+ for(const [key,hold] of realHolds){
+  if(hold.kind!=='batch'||!(hold.until>now)||typeof hold.ref!=='string')continue;
+  if(hold.ref===rt.ref&&typeof wsProg==='function'&&wsProg()?.state==='read')continue; // wsProgLoad polls it
+  const probe=realBatchProbes.get(hold.ref)||{next:0,failures:0,inflight:false};
+  realBatchProbes.set(hold.ref,probe);
+  if(probe.inflight||now<probe.next)continue;
+  probe.inflight=true;
+  realBatchRead(hold.ref,key,probe);
+ }
+}
+async function realBatchRead(ref,key,probe){
+ let answer=null;
+ try{
+  const credential=typeof window==='object'?window?.RESEARCH_PROJECTS?.credential:null;
+  if(!credential)throw new Error('no-credential');
+  const response=await fetch(projectPath(ref,'progression'),{headers:{Authorization:'Bearer '+credential},cache:'no-store',credentials:'same-origin'});
+  const value=await response.json().catch(()=>({}));
+  if(response.status===404)answer={status:'absent'};
+  else if(response.ok&&typeof value?.status==='string')answer=value;
+ }catch(error){
+  if(error?.v1Held){probe.inflight=false;probe.next=Date.now()+REAL_BATCH_POLL_MS;return;} // another hold: try later, not a failure
+ }
+ probe.inflight=false;
+ realHoldsLoad();
+ const hold=realHolds.get(key);
+ if(!answer){probe.failures++;probe.next=Date.now()+realBatchBackoff(probe.failures);if(typeof livePaint==='function')livePaint();return;}
+ probe.failures=0;probe.next=Date.now()+REAL_BATCH_POLL_MS;
+ if(answer.status===REAL_BATCH_RUNNING){
+  const expires=realUnixSeconds(answer.run?.budget?.grant?.expires_at);
+  if(hold&&expires!==null)hold.until=expires*1000+REAL_HOLD_GRACE_S*1000;
+ }else if(hold){realHolds.delete(key);realBatchProbes.delete(ref);realReadDue=true;}
+ realHoldsSave();
+ if(typeof livePaint==='function')livePaint();
+}
+// The page's first read after F5 may already be held: read the status at once instead of waiting for the first tick.
+if(typeof queueMicrotask==='function')queueMicrotask(()=>{try{realBatchProbe();}catch(_){}});
 const realIsHold=kind=>REAL_LONG_POLICY[kind]?.mode==='hold';
 // Hold entries are kept for the whole Host (not per project) and in localStorage (every tab sees them, and they survive F5; real-gate.js).
 // After an overview has been read, the overview is the truth for its project: entries of that project that it does not show are dropped
@@ -550,8 +600,10 @@ const realIsHold=kind=>REAL_LONG_POLICY[kind]?.mode==='hold';
 function realHoldSync(){
  realHoldsLoad();
  const ref=rt.ref,now=Date.now(),jobs=realLongJobs().filter(j=>realIsHold(j.kind)),keys=new Set(jobs.map(j=>j.key));
- for(const [key,hold] of realHolds)if(hold.ref===ref&&!keys.has(key))realHolds.delete(key);
+ // batch holds are settled by status reads only (realBatchSync, realBatchProbe), never by an overview that cannot show a batch
+ for(const [key,hold] of realHolds)if(hold.ref===ref&&hold.kind!=='batch'&&!keys.has(key))realHolds.delete(key);
  for(const job of jobs){
+  if(job.kind==='batch')continue;
   const old=realHolds.get(job.key);
   if(old){if(old.until<=now){old.until=now+REAL_HOLD_RECHECK_S*1000;old.estimated=false;}continue;}
   const until=job.until!==null?Math.max(job.until,now):now+REAL_HOLD_FALLBACK_S*1000;
@@ -565,7 +617,7 @@ function realLongPauseNote(){
  const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.until>now);
  if(!live.length)return null;
  const until=Math.max(...live.map(hold=>hold.until));
- return {until,seconds:Math.max(0,Math.ceil((until-now)/1000)),estimated:live.some(hold=>hold.estimated),afterRead:live.some(hold=>hold.afterRead),unknown:live.some(hold=>hold.kind==='unknown')};
+ return {until,seconds:Math.max(0,Math.ceil((until-now)/1000)),estimated:live.some(hold=>hold.estimated),afterRead:live.some(hold=>hold.afterRead),unknown:live.some(hold=>hold.kind==='unknown'),batch:live.every(hold=>hold.kind==='batch'),unreadable:typeof realBatchUnreadable==='function'&&realBatchUnreadable()};
 }
 // true: do not read /overview on this tick
 function realRefreshPaused(){

@@ -145,6 +145,12 @@ function wsRefreshBtn() {
 function realHoldBar(){
  const note=realLongPauseNote();
  if(!note)return '';
+ // Only batch readings hold (REAL_LONG_POLICY.batch): their end comes from the status reads, not from a clock, so no countdown to the
+ // grant expiry (up to 3 hours); failed status reads are said (real-runtime.js realBatchProbe, review-601 P1-1, P2-1).
+ if(note.batch){
+  const unreadable=note.unreadable?`<p class="wiki-s1-muted" role="status" data-ws-hold-unreadable>${esc(v1t('读不到进度，后台可能仍在运行。页面保持暂停，稍后自动再读。'))}</p>`:'';
+  return `<section class="ws-hold-bar" role="status" data-ws-hold-bar data-ws-hold-batch${rt.bootHeld?' data-ws-boot-held':''}>${wsTag('run',v1t('正在等结果'))} ${esc(v1t('后台批量阅读在跑，停下后自动恢复读取（页面每几秒读一次进度）。'))} ${rt.bootHeld?wsBtn(v1t('现在查看'),'data-live-action="refresh"'):wsRefreshBtn()}${wsRefreshAsk()}${unreadable}</section>`;
+ }
  const n='\u0001',text=esc(v1t('作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。',{n,est:note.estimated?v1t('（页面估计，服务没有给出作业上限）'):''})).replace(n,`<span data-ws-hold-until="${note.until}">${note.seconds}</span>`);
  const after=note.afterRead?`<p class="wiki-s1-muted" data-ws-hold-after>${esc(v1t('刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。'))}</p>`:'';
  const stop=rt.stopConfirm?`<p class="ws-refresh-confirm" role="alertdialog" data-ws-stop-confirm-box>${esc(rt.stopConfirm==='close'?v1t('结束这条未派发记录；这次请求本身可能打断同时进行的取源'):v1t('停止正在运行的模型任务；这次请求本身可能打断同时进行的取源'))} <button type="button" class="hs-button" data-ws-stop-confirm="yes">${esc(v1t('确定发出'))}</button> <button type="button" class="hs-button" data-ws-stop-confirm="no">${esc(v1t('取消'))}</button></p>`:'';
@@ -220,23 +226,35 @@ function wsProg() {
  return cache && cache.key === wsProgKey() ? cache : null;
 }
 function wsProgLive(cache) { return cache?.state === 'read' && WS_PROG_LIVE.includes(cache.value?.status); }
-// Due for a re-read: never read, another revision, a live answer older than the poll interval, or a read the gate held back.
+// A read that failed (network, 5xx) is retried with a back-off: 8, 16, 32, then at most 60 s (review-601 P2-1); a 4xx answer is final.
+const WS_PROG_BACKOFF_MAX_MS = 60000;
+function wsProgInterval(cache) { const n = cache?.failures || 0; return n ? Math.min(WS_PROG_POLL_MS * 2 ** (n - 1), WS_PROG_BACKOFF_MAX_MS) : WS_PROG_POLL_MS; }
+function wsProgRetrying(cache) { return wsProgLive(cache) || cache?.state === 'held' || (cache?.state === 'error' && cache.failures > 0); }
+// Due for a re-read: never read, another revision, or a live / held / failed answer older than its interval.
 function wsProgDue(cache) {
  if (!cache) return true;
  if (cache.state === 'loading') return false;
  if (cache.revision !== rt.overview?.project?.revision) return true;
- return (wsProgLive(cache) || cache.state === 'held') && Date.now() - (cache.at || 0) >= WS_PROG_POLL_MS;
+ return wsProgRetrying(cache) && Date.now() - (cache.at || 0) >= wsProgInterval(cache);
 }
 function wsProgSchedule() {
  if (wsProgTimer) { clearTimeout(wsProgTimer); wsProgTimer = null; }
  const cache = wsProg();
- if (wsProgLive(cache) || cache?.state === 'held') wsProgTimer = setTimeout(() => { wsProgTimer = null; wsProgLoad(); }, WS_PROG_POLL_MS);
+ if (wsProgRetrying(cache)) wsProgTimer = setTimeout(() => { wsProgTimer = null; wsProgLoad(); }, wsProgInterval(cache));
+}
+// A failed read while the last answer was a running batch keeps that answer (and so the hold), marked unreadable; otherwise an error
+// that will be retried. Neither is shown as success, and neither releases the hold (real-runtime.js realBatchSettled).
+function wsProgFailed(old, key, code) {
+ const failures = (old?.failures || 0) + 1;
+ return wsProgLive(old) ? {...old, unreadable:true, failures, failCode:code} : {key, state:'error', code, failures};
 }
 // Tell the long-job policy about a background batch reading (renderer/src/real-runtime.js, REAL_LONG_POLICY.batch).
 function wsProgHold() { if (typeof realBatchSync === 'function') realBatchSync(); }
 async function wsProgLoad(force=false) {
  const key = wsProgKey(), ref = rt.ref, revision = rt.overview?.project?.revision;
  const old = rt.wsProg?.key === key ? rt.wsProg : null;
+ // No overview yet (its read was held, after F5 or a project switch): the batch status is read from the hold record instead.
+ if (ref && !rt.overview?.project && typeof realBatchProbe === 'function') realBatchProbe();
  if (!ref || !rt.overview?.project || (!force && !wsProgDue(old))) return;
  // Keep showing the last answer while it is read again: no flash of 「读取中」 every few seconds.
  rt.wsProg = old?.state === 'read' ? {...old, state:'read', reloading:true} : {key, state:'loading'};
@@ -251,10 +269,11 @@ async function wsProgLoad(force=false) {
   const value = await response.json().catch(() => ({}));
   if (response.status === 404) next = {key, state:'absent'};
   else if (response.ok && wsAllowedProgress.has(value.status)) next = {key, state:'read', value};
+  else if (response.status >= 500) next = wsProgFailed(old, key, value.error || 'HTTP ' + response.status);
   else next = {key, state:'error', code:value.error || 'HTTP ' + response.status};
  } catch (error) {
   // The long-job gate (renderer/src/real-gate.js) held the read back: keep the last answer and try again later.
-  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : {key, state:'error', code:String(error.message || error)};
+  next = error?.v1Held ? (old?.state === 'read' ? {...old} : {key, state:'held'}) : wsProgFailed(old, key, String(error.message || error));
  }
  if (ref !== rt.ref || wsProgKey() !== key) return;
  next.revision = revision; next.at = Date.now();
@@ -311,7 +330,8 @@ const wsResumeBlocked = v1Lazy({
  'stage1-run-grant-unavailable': '还没有运行许可。',
  'stage1-run-grant-stale': '运行许可绑的是课题的旧版本。',
  'stage1-run-grant-expired': '运行许可已过期，不会自动续期。',
- 'stage1-run-grant-revoked': '运行许可已撤销。'});
+ 'stage1-run-grant-revoked': '运行许可已撤销。',
+ 'stage1-run-grant-verification-required': '运行许可要重新核对，现在不能续跑。'}); // :648 fallback when the grant summary has no reason
 // run.stop.reason (wiki_project_progression_http.py:443, :447, :450, :474; wiki_progression_attempts.py:149, :229, :266, :316;
 // wiki_project_progression.py:356; the native loop's own reasons project_stage1_continuation.py:362, :416, :446). Others show the code.
 const wsStopReasons = v1Lazy({
@@ -329,6 +349,8 @@ function wsStopText(stop) {
  const reason = String(stop?.reason ?? '');
  if (Object.hasOwn(wsStopReasons, reason)) return wsStopReasons[reason];
  if (reason.startsWith('durable-action-')) return v1t('有一篇的模型阅读或取原文失败了，或结果未知。');
+ // wiki_project_progression.py:366 reason dispatch-claim-<status of the claim receipt>
+ if (reason.startsWith('dispatch-claim-')) return v1t('派发记录本身是失败或结果未知，后台没有开始。');
  return v1t('后台在这一步停下，原因代码见技术细节。');
 }
 // Between two whole sentences: a space in English, nothing after a Chinese full stop.
@@ -348,7 +370,7 @@ function wsBatchDetail(value) {
 }
 function wsBatchRunning(value) {
  const attempt = value?.run?.attempt;
- return {kind:'run', label:v1t('后台在跑'), text:v1t('后台正在按运行许可逐篇处理（第 {n} 次尝试）。不需要你操作，页面每几秒读一次进度。', {n: wsNum(attempt?.number)}),
+ return {kind:'run', label:v1t('后台在跑'), text:v1t('后台正在按运行许可逐篇处理（第 {n} 次尝试），页面每几秒读一次进度。当前版本在页面上不能停止；要停，请本机操作者停掉服务，批量会在当前一步结束后停下，之后可以续跑。', {n: wsNum(attempt?.number)}),
   button:null, detail:wsBatchDetail(value)};
 }
 function wsBatchStopped(value) {
@@ -356,7 +378,9 @@ function wsBatchStopped(value) {
  const reason = wsStopText(stop);
  if (run.resumable === true) return {kind:'part', label:v1t('已停下，可以续跑'), text:reason + wsGap() + v1t('点「继续」从停下的地方接着跑。'), button:[v1t('继续'), 'advance'], detail:wsBatchDetail(value)};
  const code = run.resume_blocked?.code;
- const why = Object.hasOwn(wsResumeBlocked, code) ? wsResumeBlocked[code] : v1t('现在不能续跑，原因代码见技术细节。');
+ // The consent check of a resume gives the stage-progression-consent-* codes (wiki_project_progression.py:383-387): same words as above.
+ const why = Object.hasOwn(wsResumeBlocked, code) ? wsResumeBlocked[code] : Object.hasOwn(wsConsentBlocks, code) ? wsConsentBlocks[code][1] + v1t('。')
+  : v1t('现在不能续跑，原因代码见技术细节。');
  return {kind:'block', label:v1t('已停下'), text:reason + wsGap() + why, button:null, detail:wsBatchDetail(value), raw:JSON.stringify({status:'stopped', stop:run.stop, resume_blocked:run.resume_blocked})};
 }
 // Seven display states from DESIGN 8.7, plus the six "consent unusable" reasons.
@@ -368,7 +392,10 @@ function wsAuto() {
  if (prog.state === 'error') {
   const reason = wsConsentBlocks[prog.code];
   if (reason) return {kind:'block', label:reason[0], text:reason[1], button:null, installed:true, blocked:true};
-  if (prog.code === 'stage-progression-budget-unavailable' || prog.code === 'stage1-run-grant-expired')
+  // An expired permit is not a missing one (review-601 P3-1): wiki_project_progression_http.py:31 GRANT_BLOCKERS.
+  if (prog.code === 'stage1-run-grant-expired')
+   return {kind:'block', label:v1t('已过期'), text:wsResumeBlocked['stage1-run-grant-expired'], button:[v1t('去连接与设置'),'settings'], installed:true, blocked:true, raw:prog.code};
+  if (prog.code === 'stage-progression-budget-unavailable')
    return {kind:'block', label:v1t('缺运行许可'), text:v1t('同意书有，但这一段的运行许可还没有，所以没有推进'), button:[v1t('去连接与设置'),'settings'], installed:true, blocked:true, raw:prog.code};
   // A refused resume (POST 409) carries the same code as run.resume_blocked (wiki_project_progression.py:434-439).
   if (Object.hasOwn(wsResumeBlocked, prog.code)) return {kind:'block', label:v1t('不能续跑'), text:wsResumeBlocked[prog.code], button:null, installed:true, blocked:true, raw:prog.code};
@@ -377,6 +404,8 @@ function wsAuto() {
  if (prog.state === 'held') return {kind:'idle', label:v1t('读取暂停'), text:v1t('有作业在跑，推进状态稍后再读'), button:null, installed:null};
  const status = prog.value.status;
  const out = {installed:true, raw:status};
+ // The last answer was running and the reads since failed: the hold stays, and the page says it cannot read the progress now.
+ if (status === 'running' && prog.unreadable) return {...out, kind:'err', label:v1t('读不到进度'), text:v1t('读不到进度，后台可能仍在运行。页面保持暂停，稍后自动再读。'), button:null, detail:wsBatchDetail(prog.value), raw:prog.failCode || status};
  if (status === 'running') return {...out, ...wsBatchRunning(prog.value)};
  if (status === 'stopped') return {...out, ...wsBatchStopped(prog.value)};
  if (!scoped || status === 'waiting-for-project-scope') return {...out, kind:'wait', label:v1t('等你确认范围'), text:v1t('范围还没确认，推进不了'), button:[v1t('去确认范围'),'scope']};

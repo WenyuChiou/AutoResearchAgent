@@ -253,6 +253,7 @@ function wsgGrantConfirmStep(summary, project) {
  <h3>${v1t('创建许可之前，请确认这一项放权')}</h3>
  <p class="ws-blocked" role="alert" data-wsg-adoption-line>${wsTag('block', v1t('放权'))} ${v1t('{name}：{detail}', {name: `<b>${v1t('自动采纳阅读结果')}</b>`, detail: v1t('勾了。后台读完每篇论文后，会按模型的判断写入纳入、排除或待定的代理筛选决定，并把模型提出的证据主张写进账本。这些计入覆盖门，但标为代理产生，不算你本人已审。不再逐篇问你，许可创建后不能改。')})}</p>
  ${chosen.has('analyze-full-paper') ? '' : `<p class="ws-why" role="note">${v1t('没勾「模型阅读全文」，就没有阅读结果可以采纳。')}</p>`}
+ <p data-wsg-step-limits>${v1t('这份许可的上限：最长 {seconds} 秒，最多 {actions} 个动作；模型调用、检索和读取来源的额度见上面的上限。', {seconds: esc(form.seconds || summary.grant_creation.max_seconds), actions: esc(form.actions)})}</p>
  <div class="ws-actions">${wsBtn(v1t('确认放权并创建运行许可'), 'data-wsg-submit data-wsg-final', gate, 'hs-button-primary')}<button type="button" class="hs-button" data-wsg-grant-cancel>${v1t('返回修改')}</button></div></div>`;
 }
 function wsgFormHtml(summary, project) {

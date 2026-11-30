@@ -154,3 +154,58 @@ test('advance answered anything else: one overview refresh and the answer shown,
   assert.equal(status(h), shape(name).status, name);
  }
 });
+
+// ---------- review-601: what the page says while the status cannot be read, how to stop, an expired permit ----------
+test('a running answer kept through failed reads says the progress cannot be read and the run may still be going, never success (zh, en, tw)', () => {
+ const want = {zh: '读不到进度，后台可能仍在运行', en: 'The progress cannot be read; the background run may still be going', tw: '讀不到進度，後台可能仍在執行'};
+ for (const lang of LANGS) {
+  const h = page({}, {lang});
+  h.rt.wsProg = {state: 'read', value: shape('running'), unreadable: true, failures: 2, failCode: 'HTTP 500'};
+  h.rt.wsProg.key = h.run('wsProgKey()'); h.rt.wsProg.revision = h.rt.overview.project.revision;
+  const auto = h.run('wsAuto()'), html = h.run('wsAutoRow()');
+  assert.equal(auto.kind, 'err', lang);
+  assert.ok(strip(html).includes(want[lang]), `${lang}: ${strip(html)}`);
+  assert.doesNotMatch(html, /data-ws-advance/);
+  assert.ok(!html.includes('\u2060'), `no Simplified fallback in ${lang}`);
+ }
+});
+test('the running card says the page cannot stop the run and who can (no user stop route in PR #599) (zh, en, tw)', () => {
+ const want = {zh: /页面上不能停止.*本机操作者/, en: /cannot be stopped from this page.*local operator/, tw: /頁面上不能停止.*本機操作者/};
+ for (const lang of LANGS) {
+  const {html} = row(lang, shape('running'));
+  assert.match(strip(html), want[lang], lang);
+  assert.doesNotMatch(strip(html), lang === 'en' ? /Nothing is needed from you/ : /不需要你操作/, 'no longer says nothing is needed');
+ }
+});
+test('a hold made only of batch readings: the bar says the run is in the background and reading resumes when it stops, without a countdown (zh, en, tw)', () => {
+ const want = {zh: '后台批量阅读在跑，停下后自动恢复读取', en: 'A batch reading is running in the background; reading resumes by itself when it stops', tw: '後台批次閱讀在跑，停下後自動恢復讀取'};
+ for (const lang of LANGS) {
+  for (const boot of [false, true]) {
+   const h = page({}, {lang, extra: {realLongPauseNote: () => ({until: Date.now() + 9000000, seconds: 9000, estimated: false, afterRead: false, unknown: false, batch: true, unreadable: false})}});
+   h.rt.bootHeld = boot;
+   const html = h.run('realHoldBar()');
+   assert.ok(strip(html).includes(want[lang]), `${lang} boot=${boot}: ${strip(html)}`);
+   assert.doesNotMatch(html, /data-ws-hold-until/, 'no 9000-second countdown');
+  }
+  const h = page({}, {lang, extra: {realLongPauseNote: () => ({until: Date.now() + 9000000, seconds: 9000, estimated: false, afterRead: false, unknown: false, batch: true, unreadable: true})}});
+  assert.match(h.run('realHoldBar()'), /data-ws-hold-unreadable/, 'failed status reads are said in the bar too');
+ }
+});
+test('a refused resume because the permit expired says 「已过期」, not 「缺运行许可」 (zh, en, tw)', () => {
+ const want = {zh: '已过期', en: 'Expired', tw: '已過期'};
+ for (const lang of LANGS) {
+  const {auto} = row(lang, 'stage1-run-grant-expired', 'error');
+  assert.equal(auto.label, want[lang], lang);
+  assert.match(auto.text, lang === 'en' ? /expired/ : lang === 'tw' ? /已過期/ : /已过期/);
+  assert.doesNotMatch(auto.text, lang === 'en' ? /does not exist yet/ : /还没有/);
+ }
+});
+test('a stop at an unsettled dispatch claim and a consent problem are named in words, not only as a code', () => {
+ const claim = shape('stopped_blocked');
+ claim.run.stop = {reason: 'dispatch-claim-failed-or-unknown', work_ref: null, operation: null, error_code: null};
+ claim.run.resume_blocked = {code: 'stage-progression-consent-expired'};
+ const {auto} = row('zh', claim);
+ assert.match(auto.text, /派发记录/);
+ assert.match(auto.text, /同意书已过期/);
+ assert.doesNotMatch(auto.text, /原因代码见技术细节/);
+});
