@@ -48,6 +48,22 @@ def _require_packet(packet):
         ) from error
 
 
+def _unresolved_for_model(packet):
+    """Packet unresolved plus who-screened notices its literature implies.
+
+    A packet activated before reviewers were recorded stores no legacy-label
+    notice; the model must still be told that label does not mean a person
+    reviewed the paper. Read-only: the saved packet is not changed.
+    """
+    from stage1_deliverable.review_provenance import review_notices
+
+    unresolved = list(packet["unresolved"])
+    for notice in review_notices(packet.get("literature", [])):
+        if notice not in unresolved:
+            unresolved.append(notice)
+    return unresolved
+
+
 def _payload(packet):
     payload = {
         "brief": packet["brief"],
@@ -56,7 +72,7 @@ def _payload(packet):
         "literature": packet.get("literature", []),
         "sources": packet["sources"],
         "evidence": packet["evidence"],
-        "unresolved": packet["unresolved"],
+        "unresolved": _unresolved_for_model(packet),
         "candidate_context": _candidate_context(packet),
     }
     if packet.get("schema_version") in TABLE_PACKET_VERSIONS:
