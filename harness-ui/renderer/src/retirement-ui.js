@@ -55,6 +55,7 @@ async function realRetirementClick(event){
  }
  rt.controlError=null;
  const original=rt.pending,epoch=rt.epoch,basis=JSON.stringify(target);
+ if(typeof realStopGate==='function'&&!realStopGate(()=>liveRetirementStart(target.job_ref,note,true),'close'))return; // a hold is on: the page asks first
  const observed=await liveRetirementStart(target.job_ref,note,true);
  if(!observed&&!rt.controlError&&!rt.controlIntent&&rt.pending===original&&rt.epoch===epoch&&JSON.stringify(liveRetirementTarget(target.job_ref))===basis){rt.controlError=rl('目标或原请求已变化，请刷新核对。','The target or original request changed; refresh and check.','目標或原請求已變更，請重新整理核對。');livePaint();}
 }

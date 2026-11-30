@@ -379,7 +379,8 @@ test('P3: reason-code texts: decision-invalid no longer carries the length rule;
 //  2 query-authorize                            saved + query_status "permission-saved-not-executed"                  project_stage1_queries.py:301
 //  3 query-bootstrap                            saved + query_status "bootstrap-queued" (worker started, not done)    project_stage1_queries.py:430
 //  4 sources/authorize                          saved (the grant is stored)                                           project_stage1_source_service.py:448 (authorize)
-//  5 models/actions                             {status: "running"} while the job runs                                project_model.py:1980
+//  5 models/actions                             saved + model_status "queued" + job row (handed to the worker)       project_model.py:1854-1886
+//                                               (fixtures/long_job_shapes.json kinds.reading.dispatch; it was {status: "running"} here, a shape the backend never sends)
 //  6 query-execute                              saved + query_status observed["status"], "dispatch-unobserved" right after the worker starts
 //                                               project_stage1_queries.py:910, planned_queries.py:689  -> handed over, result still to come
 //  7 sources/execute                            saved + job_status "queued" (only queued, nothing started)            project_stage1_source_service.py:779
@@ -388,7 +389,7 @@ const SHAPES = [
  ['query-authorize', {status: 'saved', query_status: 'permission-saved-not-executed', model_execution: false}, 'confirmed', /已保存：执行当前查询已登记/],
  ['query-bootstrap', {status: 'saved', query_status: 'bootstrap-queued', stage1_complete: false}, 'accepted', /已受理，结果待确认/],
  ['sources/authorize', {status: 'saved'}, 'confirmed', /已保存：执行当前查询已登记/],
- ['models/actions running', {key: 'k', status: 'running'}, 'accepted', /已受理，结果待确认/],
+ ['models/actions dispatched', require('./v1_long_job_fixtures.cjs').answer('reading', Date.now()), 'queued', /已排队：服务把这次提交排进了队列，还没有开始执行/],
  ['query-execute dispatched', {status: 'saved', query_status: 'dispatch-unobserved', query_action_key: 'project-x', stage1_complete: false}, 'dispatched', /已派发，正在等结果/],
  ['sources/execute queued', {status: 'saved', job_status: 'queued', source_acquisition: false, automatic_dispatch: false}, 'queued', /已排队：服务把这次提交排进了队列，还没有开始执行/],
  // a receipt whose own status says it cannot tell is still unknown, and dispatch-unobserved without a committed receipt is too
@@ -403,7 +404,14 @@ for (const [name, answer, outcome, say] of SHAPES) {
   await h.settle();
   assert.equal(h.rt.act.outcome, outcome);
   // while the job is in flight the wait is shown; once it has finished the note goes (see batch3)
-  if (outcome === 'dispatched' || outcome === 'queued') h.rt.overview.stage1.stage1_status = 'query-action-dispatching';
+  if (outcome === 'dispatched' || outcome === 'queued') {
+   // the service had not landed it when the page read right after the write: the page is waiting and says so (test_wiki_v1_refresh_after_write.cjs);
+   // the text of the answer itself is what shows once the wait is over and the action is still in flight
+   assert.equal(h.rt.act.waiting, true);
+   assert.match(strip(card(h, 'data-real-action="query-execute"')), /正在等结果/);
+   h.rt.act.waiting = false;
+   h.rt.overview.stage1.stage1_status = 'query-action-dispatching';
+  }
   const text = strip(card(h, 'data-real-action="query-execute"'));
   assert.match(text, say);
   if (outcome !== 'confirmed') assert.doesNotMatch(text, /已保存/, 'only a committed result is called saved');

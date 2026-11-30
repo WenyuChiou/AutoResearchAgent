@@ -114,7 +114,8 @@ test('a write that meets a stale state is not sent again: the state is read, the
  h.app.lang = 'en';
  assert.match(h.context.wsBtn('x', 'data-v7-workflow="screen"', ''), /Nothing was saved and nothing was resent automatically[\s\S]*click once more/);
  // Clicking again, with the new hash, goes through.
- assert.equal(h.rt.paperDetail, null, 'the old paper record was dropped with the old hash');
+ // the old record is never kept: the selected paper is read again under the new hash (test_wiki_v1_refresh_after_write.cjs)
+ assert.equal(h.rt.paperDetail?.binding.ledger_state_sha256 ?? sha('e'), sha('e'), 'no paper record under the old hash');
  h.rt.paperDetail = {row: {work_id: 'w1'}, binding: {ledger_state_sha256: sha('e')}, project_ref: 'p', input_version: 1, brief_sha256: sha('b')};
  await h.click(button);
  await h.settle();

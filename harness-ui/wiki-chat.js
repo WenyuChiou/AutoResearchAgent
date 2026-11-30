@@ -293,8 +293,10 @@ async function wikiChatPost(route, body, trigger) {
  throw error;
 }
 
-function wikiChatFail(app, exception, unknownText) {
+// heldText: what to say when the fetch gate held the request (a source fetch or reading is in flight, real-gate.js): it was not sent.
+function wikiChatFail(app, exception, unknownText, heldText) {
  const ctl = wikiChatCtl(app);
+ if (exception.v1Held) { ctl.notice = {tone:'warn', text:heldText || v1t('取源/阅读进行中，完成后再操作'), code:''}; return true; }
  if (exception.v1Refused) ctl.notice = {tone:'warn', text:exception.v1Text || exception.message, code:''};
  else if (exception.definite) ctl.notice = {tone:'warn', text:exception.message, code:exception.code};
  else ctl.notice = {tone:'warn', text:unknownText, code:''};
@@ -320,7 +322,7 @@ async function wikiChatSend(app) {
   if (ctl.state) { ctl.state.turns = [...wikiChatTurns(ctl.state).filter(t => t.id !== turn.id), turn]; ctl.state.panel_state = 'sending'; }
  } catch (exception) {
   if (key !== ctl.key) return;
-  if (wikiChatFail(app, exception, v1t('这条消息的结果还没确认，不会自动重发。再点「发送给 Codex」只会重送同一条（编号和内容不变）。'))) {
+  if (wikiChatFail(app, exception, v1t('这条消息的结果还没确认，不会自动重发。再点「发送给 Codex」只会重送同一条（编号和内容不变）。'), v1t('没有发出：取源/阅读正在进行，结束后再发送'))) {
    ctl.pendingSend = null;
    if (/session-content-cleared|project-changed/.test(exception.code)) { ctl.forceNew = true; ctl.notice.text = v1t('对话记录已清空（或课题已变），请开新对话'); }
   }
@@ -348,7 +350,7 @@ async function wikiChatAnswer(app, turnId) {
   await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value}, trigger);
   // Until the re-read comes back the card must not accept a second click.
   if (key === ctl.key) pending.answer = value;
- } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('答复 Codex 的结果还没确认，不会自动重发。')); }
+ } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('答复 Codex 的结果还没确认，不会自动重发。'), v1t('没有发出：取源/阅读正在进行，结束后再答复')); } // the answers stay in ctl.answers
  if (key !== ctl.key) return;
  ctl.sending = false; wikiChatPaint(app); wikiChatLoad(app, true);
 }
@@ -363,7 +365,7 @@ async function wikiChatDecline(app, turnId) {
  try {
   await wikiChatPost('answer', {turn_id:turnId, request_id:pending.id, request_sha256:pending.sha256, value:false}, trigger);
   if (key === ctl.key) pending.answer = false;
- } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('拒绝请求的结果还没确认，不会自动重发。')); }
+ } catch (exception) { if (key !== ctl.key) return; wikiChatFail(app, exception, v1t('拒绝请求的结果还没确认，不会自动重发。'), v1t('没有发出：取源/阅读正在进行，结束后再答复')); }
  if (key !== ctl.key) return;
  ctl.sending = false; wikiChatPaint(app); wikiChatLoad(app, true);
 }
@@ -415,8 +417,10 @@ function wikiChatSync(app) {
  const input = root.querySelector('[data-wc-input]'), send = root.querySelector('[data-wc-send]');
  if (input) { input.disabled = p.key === 'sending' || ctl.sending || !p.body; if (input.value !== draft) input.value = draft; }
  if (send) {
-  const why = !p.canSend ? p.sendReason : ctl.sending ? v1t('本轮进行中') : wikiChatDraftReason(draft);
-  const bad = !p.canSend || ctl.sending || !!wikiChatDraftReason(draft) || !rt.overview?.project || rt.overview.project.project_ref !== rt.ref;
+  // while a source fetch or reading is in flight a send would take the intake lock (harness_chat.py:581); the fetch gate refuses it too (real-gate.js)
+  const held = typeof realHoldActive === 'function' && realHoldActive();
+  const why = held ? v1t('取源/阅读进行中，完成后再操作') : !p.canSend ? p.sendReason : ctl.sending ? v1t('本轮进行中') : wikiChatDraftReason(draft);
+  const bad = held || !p.canSend || ctl.sending || !!wikiChatDraftReason(draft) || !rt.overview?.project || rt.overview.project.project_ref !== rt.ref;
   send.disabled = bad || send.dataset.v1Gated === '1';
   const reason = !bad ? '' : why || v1t('课题还在读取，读完才能发送');
   const line = root.querySelector('[data-wc-reason]');
