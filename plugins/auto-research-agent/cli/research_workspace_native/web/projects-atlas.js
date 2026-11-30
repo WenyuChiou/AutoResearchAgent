@@ -13,9 +13,9 @@
   let current = null, session = null, language = "en", generation = 0;
   const t = key => (words[language] || words.en)[key];
   const inputWords = {
-    en: ["Review Stage 1 → Stage 2 input", "This records your decision against the saved package. It does not start Stage 2, score papers, or grant model permission.", "Request Stage 2", "Continue Stage 1", "Hold", "Reason / remaining questions", "Save input decision", "Saved decision", "Not yet decided", "Earlier package — review again", "Read sources", "Limitations", "Stage 1 handoff is not eligible", "The current Stage 2 consumer cannot yet read this canonical version", "Missing source", "Reading not registered", "Claim source or location unavailable", "Claim level needs a versioned consumer"],
-    "zh-Hans": ["审阅 Stage 1 → Stage 2 输入", "此操作把你的决定绑定到保存的交付包，不会启动 Stage 2、评分或授予模型权限。", "请求进入 Stage 2", "继续 Stage 1", "暂缓", "理由／尚待解决的问题", "保存输入决定", "已保存的决定", "尚未决定", "来自旧交付包，请重新审阅", "读取来源", "待补项", "Stage 1 交接尚未满足进入条件", "当前 Stage 2 接口尚不能读取这个 canonical 版本", "缺少来源", "尚未登记阅读", "缺少主张来源或定位", "此证据级别需要新版接口"],
-    "zh-Hant": ["審閱 Stage 1 → Stage 2 輸入", "此操作將你的決定綁定至保存的交付包，不會啟動 Stage 2、評分或授予模型權限。", "請求進入 Stage 2", "繼續 Stage 1", "暫緩", "理由／尚待解決的問題", "保存輸入決定", "已保存的決定", "尚未決定", "來自舊交付包，請重新審閱", "讀取來源", "待補項", "Stage 1 交接尚未滿足進入條件", "目前 Stage 2 介面尚不能讀取這個 canonical 版本", "缺少來源", "尚未登記閱讀", "缺少主張來源或定位", "此證據層級需要新版介面"]
+    en: ["Review Stage 1 → Stage 2 input", "This records your decision against the saved package. It does not start Stage 2, score papers, or grant model permission.", "Request Stage 2", "Continue Stage 1", "Hold", "Reason / remaining questions", "Save input decision", "Saved decision", "Not yet decided", "Earlier package — review again", "Read sources", "Limitations", "Stage 1 handoff is not eligible", "The current Stage 2 consumer cannot yet read this canonical version", "Missing source", "Reading not registered", "Claim source or location unavailable", "Claim level needs a versioned consumer", "Screening was done by an agent and not reviewed by a person", "Screening actor not recorded", "Reviewer not recorded (legacy format): the label does not mean a person reviewed it", "This delivery predates reviewer markers; its labels do not mean a person reviewed it"],
+    "zh-Hans": ["审阅 Stage 1 → Stage 2 输入", "此操作把你的决定绑定到保存的交付包，不会启动 Stage 2、评分或授予模型权限。", "请求进入 Stage 2", "继续 Stage 1", "暂缓", "理由／尚待解决的问题", "保存输入决定", "已保存的决定", "尚未决定", "来自旧交付包，请重新审阅", "读取来源", "待补项", "Stage 1 交接尚未满足进入条件", "当前 Stage 2 接口尚不能读取这个 canonical 版本", "缺少来源", "尚未登记阅读", "缺少主张来源或定位", "此证据级别需要新版接口", "筛选由代理完成，尚未经人工审阅", "筛选者未记录", "审阅者未记录（旧格式）：标记不代表确有人工审阅", "这份交付生成于区分审阅者之前，标记不代表确有人工审阅"],
+    "zh-Hant": ["審閱 Stage 1 → Stage 2 輸入", "此操作將你的決定綁定至保存的交付包，不會啟動 Stage 2、評分或授予模型權限。", "請求進入 Stage 2", "繼續 Stage 1", "暫緩", "理由／尚待解決的問題", "保存輸入決定", "已保存的決定", "尚未決定", "來自舊交付包，請重新審閱", "讀取來源", "待補項", "Stage 1 交接尚未滿足進入條件", "目前 Stage 2 介面尚不能讀取這個 canonical 版本", "缺少來源", "尚未登記閱讀", "缺少主張來源或定位", "此證據層級需要新版介面", "篩選由代理完成，尚未經人工審閱", "篩選者未記錄", "審閱者未記錄（舊格式）：標記不代表確有人工審閱", "這份交付生成於區分審閱者之前，標記不代表確有人工審閱"]
   };
   const inputStatusWords = {
     en: ["Saved Stage 1 input", "Handoff eligible", "Handoff not eligible", "Handoff eligibility unknown", "Canonical format", "Stage 2 consumer", "Existing canonical consumer", "Consumer unconnected", "Unknown", "No validated saved Stage 1 input is available for this project/version.", "Reading the saved Stage 1 input…", "The saved Stage 1 input was refused or could not be read. Refresh this project and check its delivery status."],
@@ -34,7 +34,7 @@
       const element = document.createElement(tag); element.textContent = text;
       if (original) element.setAttribute("translate", "no"); return element;
     };
-    const codes = ["stage1-handoff-not-eligible", "stage2-canonical-consumer-unconnected", "source-unavailable", "reading-not-registered", "claim-source-or-location-unavailable", "claim-level-needs-versioned-consumer"];
+    const codes = ["stage1-handoff-not-eligible", "stage2-canonical-consumer-unconnected", "source-unavailable", "reading-not-registered", "claim-source-or-location-unavailable", "claim-level-needs-versioned-consumer", "screening-agent-unreviewed", "screening-actor-unrecorded", "reviewer-unrecorded-legacy", "stage1-delivery-predates-reviewer-markers"];
     const reason = code => codes.includes(code) ? w[12 + codes.indexOf(code)] : code;
     const eligibility = value.eligible_for_stage2 === true ? status[1] : value.eligible_for_stage2 === false ? status[2] : status[3];
     const consumer = value.consumer_status === "existing-contract" ? status[6] : value.consumer_status === "unconnected" ? status[7] : status[8];
@@ -44,7 +44,9 @@
     for (const work of value.works) {
       const row = node("div", ""); row.className = "history-row";
       row.append(node("strong", work.title, true), node("p", work.work_id + " · " + work.version_id, true));
-      row.append(node("p", work.screening_status + " · " + (work.reading_status || "Unknown"), true));
+      // The pre-marker label never meant a person reviewed the paper.
+      const reading = work.reading_status === "human-reviewed" ? "reviewer-unrecorded-legacy" : work.reading_status;
+      row.append(node("p", work.screening_status + " · " + (reading || "Unknown") + (work.screening_review ? " · " + work.screening_review : ""), true));
       row.append(node("p", w[10] + ": " + (work.source_ids.join(" · ") || "Unknown")));
       for (const code of work.limitations) row.append(node("p", reason(code)));
       list.append(row);

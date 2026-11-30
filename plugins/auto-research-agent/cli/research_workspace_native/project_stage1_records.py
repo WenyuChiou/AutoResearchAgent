@@ -566,6 +566,11 @@ class ProjectStage1RecordsService:
         _check(
             "schema_version" not in value or core, "saved-reading-version-unsupported"
         )
+        # Registrations saved before this field remain readable as unrecorded.
+        _check(
+            value.get("registered_by", "agent") in {"agent", "human"},
+            "saved-reading-registered-by-invalid",
+        )
         _keys(
             value,
             (
@@ -580,6 +585,7 @@ class ProjectStage1RecordsService:
                 "roles",
                 "claims",
                 *(("schema_version",) if core else ()),
+                *(("registered_by",) if "registered_by" in value else ()),
             ),
             "saved reading",
         )
@@ -982,8 +988,21 @@ class ProjectStage1RecordsService:
         action_body=None,
         check_current=None,
         registration_key=None,
+        registered_by=None,
     ):
         reading = deepcopy(reading)
+        # A structured actor, not a principal-name convention. The confirmed
+        # human reading form is the only caller that supplies action_body.
+        if action_body is not None and registered_by is None:
+            registered_by = "human"
+        _check(
+            registered_by in {None, "agent", "human"}
+            and (action_body is None or registered_by == "human")
+            and reading.get("registered_by", registered_by) == registered_by,
+            "saved-reading-registered-by-invalid",
+        )
+        if registered_by is not None:
+            reading["registered_by"] = registered_by
         with self.intake._lock:
             context = self._context(project_ref, expected_ledger_state_sha256)
             with self.guard(*context[3:6]) as guard_check:
@@ -1046,7 +1065,7 @@ class ProjectStage1RecordsService:
         discovery_records = any(not rows for rows in matches_by_work.values())
         screening_records = discovery_records or reasoned_claims
         core = core or discovery_records
-        papers, claims, source_rows = [], [], []
+        papers, claims, source_rows, registered_by = [], [], [], {}
         _check(
             len(ledger.candidates()) <= MAX_RECORDS and len(sources) <= MAX_RECORDS,
             "stage1-saved-record-bound-exceeded",
@@ -1144,13 +1163,16 @@ class ProjectStage1RecordsService:
                     findings=reading["findings"],
                     roles=reading["roles"],
                     claim_ids=[span["claim_id"] for span in reading["claims"]],
+                    # Placeholder only: record_papers replaces it with the
+                    # actor-specific status replayed from the decision history.
                     **(
-                        {"reading_status": "human-reviewed"}
+                        {"reading_status": "reading-registered"}
                         if screening_records
                         else {}
                     ),
                 )
             )
+            registered_by[work] = reading.get("registered_by", "unrecorded")
         versions = {paper["work_id"]: paper["version_id"] for paper in papers}
         screening = []
         for decision in events.values():
@@ -1174,26 +1196,15 @@ class ProjectStage1RecordsService:
             )
         coverage = context[5]["coverage"]
         stop = context[6]["stage_result"]["next_allowed_action"] == "stop-sufficient"
-        needs = [
-            dict(
-                need_id=cluster["cluster_id"],
-                description=cluster["question"],
-                work_ids=coverage["clusters"][cluster["cluster_id"]]["work_ids"],
-                recent_sweep=canonical(
-                    {"complete": coverage["recent_complete"]}
-                ).decode(),
-                closest_work_check=canonical(
-                    {"verified_work_ids": coverage["closest_verified_work_ids"]}
-                ).decode(),
-                unresolved=canonical(coverage["blockers"]).decode(),
-                stop_decision="stop" if stop else "continue",
-                reason="Core checkpoint "
-                + context[6]["event_id"]
-                + ": "
-                + context[6]["stage_result"]["next_allowed_action"],
-            )
-            for cluster in ledger.coverage_state().plan["proposal"]["clusters"]
-        ]
+        needs = coverage_needs(
+            coverage,
+            ledger.coverage_state().plan["proposal"]["clusters"],
+            stop=stop,
+            reason="Core checkpoint "
+            + context[6]["event_id"]
+            + ": "
+            + context[6]["stage_result"]["next_allowed_action"],
+        )
         records = dict(
             kind="Stage1ResearchRecords",
             schema_version="1.2.0"
@@ -1211,6 +1222,7 @@ class ProjectStage1RecordsService:
         )
         library = _screening_library(context) if screening_records else None
         if screening_records:
+            from stage1_deliverable.review_provenance import record_papers
             from stage1_deliverable.screening_records import artifacts
 
             records.update(
@@ -1221,6 +1233,7 @@ class ProjectStage1RecordsService:
                     "sha256": library["binding"]["journal_sha256"],
                 },
             )
+            record_papers(records, registered_by)
         if core:
             from stage1_deliverable.core_records import artifact_path
 
@@ -1475,3 +1488,64 @@ class ProjectStage1RecordsService:
                     if action_body is not None
                     else offer
                 )
+
+
+def _accepted_limit(row):
+    return dict(
+        query=row["query"],
+        query_event_id=row["query_event_id"],
+        receipt_event_id=row["receipt_event_id"],
+        limit=row["limit"],
+        truncated_backends=row["truncated_backends"],
+        statement=row["statement"],
+        rationale=row["rationale"],
+        acknowledged_by=row["acknowledged_by"],
+        acknowledged_at=row["acknowledged_at"],
+    )
+
+
+def coverage_needs(coverage, clusters, *, stop, reason):
+    """Delivery coverage rows; accepted truncations are carried, never hidden.
+
+    A need whose evidence rests on an accepted truncation states the numbers
+    ("read the first N of M") and the researcher's reason in the existing
+    text fields, which the Stage 2 import copies verbatim into its
+    unresolved list. The recent sweep is then never reported as complete.
+    """
+    accepted = coverage.get("acknowledged_truncations", [])
+    recent = [row for row in accepted if row.get("purpose") == "recent"]
+    if recent and coverage["recent_complete"]:
+        recent_sweep = dict(
+            status="passed-with-accepted-truncation",
+            exhaustive=False,
+            accepted_truncations=[_accepted_limit(row) for row in recent],
+        )
+    else:
+        recent_sweep = {"complete": coverage["recent_complete"]}
+    needs = []
+    for cluster in clusters:
+        limits = [
+            _accepted_limit(row)
+            for row in accepted
+            if row.get("cluster_id") == cluster["cluster_id"]
+        ]
+        unresolved = (
+            dict(blockers=coverage["blockers"], accepted_truncations=limits)
+            if limits
+            else coverage["blockers"]
+        )
+        needs.append(
+            dict(
+                need_id=cluster["cluster_id"],
+                description=cluster["question"],
+                work_ids=coverage["clusters"][cluster["cluster_id"]]["work_ids"],
+                recent_sweep=canonical(recent_sweep).decode(),
+                closest_work_check=canonical(
+                    {"verified_work_ids": coverage["closest_verified_work_ids"]}
+                ).decode(),
+                unresolved=canonical(unresolved).decode(),
+                stop_decision="stop" if stop else "continue",
+                reason=reason,
+            )
+        )
+    return needs

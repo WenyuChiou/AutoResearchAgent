@@ -156,6 +156,13 @@ def validate_records(records):
                 "findings",
                 "claim_ids",
                 *(("reading_status",) if library else ()),
+                # Canonical 1.2 packages written before per-paper provenance
+                # remain readable; screening_records checks all-or-none.
+                *(
+                    ("review_provenance",)
+                    if library and "review_provenance" in paper
+                    else ()
+                ),
             ),
             "paper",
         )

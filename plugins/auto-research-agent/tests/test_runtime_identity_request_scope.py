@@ -1,4 +1,6 @@
-"""Runtime roots are hashed once per read request and never kept across requests."""
+"""Runtime roots are hashed once per read request; across read requests only an
+unchanged metadata signature within the TTL reuses a hash (see
+test_runtime_identity_read_cache)."""
 
 # ruff: noqa: E402 -- exercise repository CLI.
 from pathlib import Path
@@ -24,6 +26,8 @@ class RequestScopeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         (self.root / "a.py").write_text("one", encoding="utf-8")
+        getattr(ri, "_read_cache", {}).clear()
+        self.addCleanup(getattr(ri, "_read_cache", {}).clear)
 
     def test_inside_a_scope_a_root_is_hashed_once_outside_every_time(self):
         with patch.object(ri, "_tree_files", wraps=ri._tree_files) as real:
@@ -37,10 +41,10 @@ class RequestScopeTests(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(real.call_count, 4)  # one per (root, code_only)
 
-    def test_nothing_survives_the_request_so_a_changed_file_is_seen(self):
+    def test_a_changed_file_is_seen_by_the_next_request(self):
         with ri.request_scope():
             before = ri.tree_files(self.root)
-        (self.root / "a.py").write_text("two", encoding="utf-8")
+        (self.root / "a.py").write_text("three", encoding="utf-8")
         with ri.request_scope():
             after = ri.tree_files(self.root)
         self.assertNotEqual(before, after)
@@ -110,8 +114,22 @@ class RequestScopeTests(unittest.TestCase):
             ProjectHandler.do_POST(stub("POST"))
             self.assertEqual(real.call_count, 3)  # a POST re-reads every time
             ProjectHandler.do_GET(stub("GET"))
-            self.assertEqual(real.call_count, 4)  # nothing kept between requests
-        self.assertEqual(calls, [("GET", True), ("POST", False), ("GET", True)])
+            self.assertEqual(real.call_count, 3)  # unchanged signature, inside TTL
+            (self.root / "a.py").write_text("changed", encoding="utf-8")
+            ProjectHandler.do_GET(stub("GET"))
+            self.assertEqual(real.call_count, 4)  # changed tree: full hash again
+            ProjectHandler.do_POST(stub("POST"))
+            self.assertEqual(real.call_count, 6)  # a POST never uses the cache
+        self.assertEqual(
+            calls,
+            [
+                ("GET", True),
+                ("POST", False),
+                ("GET", True),
+                ("GET", True),
+                ("POST", False),
+            ],
+        )
 
     def test_a_reused_runtime_verification_is_not_counted_as_a_pass(self):
         # Review 2026-11-28 P1-3: inside one read request the second

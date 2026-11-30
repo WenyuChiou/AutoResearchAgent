@@ -8,6 +8,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 from stage2_common import Stage2Error, current_prior_work_reviews
+from stage1_deliverable.review_provenance import screened_by_text
 from stage2_check.bibliography import build_bibliography
 from stage2_ideation.tables_report import render_tables_markdown
 
@@ -201,6 +202,11 @@ def _bibliography(lines, bibliography, evidence):
                 f"- URL: {url}",
                 f"- Origin: {_text(work['origin'])}",
                 f"- Recorded work evidence level: {_text(work['evidence_level'])}",
+                *(
+                    [f"- Screened by: {_text(screened_by_text(work))}"]
+                    if screened_by_text(work)
+                    else []
+                ),
                 "- Saved sources: "
                 + (
                     ", ".join(
@@ -676,6 +682,11 @@ def render_proposal(
                 f"- Work: {_text(row['work_id'])}",
                 f"- Version: {_text(row['version_id'])}",
                 f"- Evidence level: {_text(source['evidence_level'])}",
+                *(
+                    [f"- Verified by: {_text(row['verified_by'])}"]
+                    if "verified_by" in row
+                    else []
+                ),
                 f"- SHA-256: {_code(source['sha256'])}",
                 *(
                     ["- Bibliographic metadata: not recorded in this v1 packet."]

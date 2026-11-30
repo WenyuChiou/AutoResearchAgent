@@ -119,9 +119,12 @@ async function livePost(tail,body,ref=rt.ref){
  const citationCurrent=()=>rt.pending===pending&&JSON.stringify(pending)===citationBytes&&sessionStorage.getItem('v7-pending-action')===citationBytes;
  const citationSettle=async receipt=>{if(!citationCurrent())return false;const bound=await liveReceiptBound(pending,receipt);if(!citationCurrent()||!bound||!['saved','failed','known-unsent'].includes(receipt.status))return false;clear();return true;};
  const citationUnknown=()=>rl('引文请求结果仍为 Unknown；保留原请求，请查询保存历史，不会自动重发。','Citation request outcome remains Unknown. The original request is retained; check saved history. No automatic resend.','引文請求結果仍為 Unknown；保留原請求，請查詢儲存歷史，不會自動重發。');
- try{const result=await liveRequest(path,pending.body,trigger);if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
+ let answer=null;
+ try{const result=await liveRequest(path,pending.body,trigger);answer=result;if(citation){if(!await citationSettle(result))rt.error=citationUnknown();}else if(!native||await liveReceiptBound(pending,result)&&['known-unsent','result-observed'].includes(result.status))clear();else rt.error=rl('停止或答复请求的结果尚未确认；保留原意图，不会自动重发。','Stop or answer outcome remains unconfirmed; the original intent is retained without automatic resend.','停止或答覆請求的結果尚未確認；保留原意圖，不會自動重發。');if(!ref&&result.project_ref){ref=result.project_ref;rt.topicDraft='';if(homeCreate)rt.homeQuestion='';}}
  catch(error){rt.error=error.message;if(error&&error.v1Refused)clear();else if(citation){if(!await citationSettle(error.receipt))rt.error=citationUnknown()+' '+error.message;}else if(native){if(await liveReceiptBound(pending,error.receipt)&&['known-unsent','result-observed'].includes(error.receipt.status))clear();}else if(error.status&&error.status<500)clear();}
- finally{rt.busy=false;const message=rt.error;await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
+ finally{rt.busy=false;const message=rt.error;
+  // a write that started a long job (source fetch, reading, bootstrap, query) is not followed by an immediate /overview read: real-runtime.js REAL_LONG_POLICY
+  if(typeof realReadHeldAfter==='function'&&realReadHeldAfter(tail,pending.body,answer))livePaint();else await liveRefresh(ref,{list:true});if(message){rt.error=message;livePaint();}else if(homeCreate&&ref&&liveWikiHomeActive())wikiHomeProjectOpened(ref,1);}
 }
 async function liveRecover(){
  if(!rt.pending)return;const p=rt.pending;
@@ -180,9 +183,9 @@ async function liveProjectNavigation(){
  }
 }
 let liveProjectSelection=0;
-async function liveSelectProject(ref,route=null){
+async function liveSelectProject(ref,route=null,opts={}){
  const selection=++liveProjectSelection;
- await liveRefresh(ref);
+ await liveRefresh(ref,opts.user===true?{user:true}:{});
  if(selection!==liveProjectSelection||rt.ref!==ref||rt.loading)return;
  if(!rt.pending&&[403,404].includes(rt.projectReadStatus)){
   const saved=liveSavedProject(),fallback=saved&&saved!==ref?saved:liveHomeProject(ref);
@@ -242,14 +245,17 @@ function liveSharedNeedLinks(source){
  }
  return links;
 }
-function liveLibrary(){if(typeof canonicalReadonly==='function'&&canonicalReadonly())return `<section class="hs-panel"><div class="hs-panel-head"><h2>${rl('文献列表','Library','文獻列表')} · ${rows().length}</h2></div><div class="hs-list">${rows().map((p,i)=>`<button type="button" class="hs-paper-row cursor-interaction" data-live-paper="${rx(p.work_id)}" aria-pressed="${p.work_id===rt.selected}"><div><strong>${rx(p.title)}</strong> <small>P${i+1} · ${rx(p.work_id)} · ${rx(p.year)} · ${rx(Array.isArray(p.classification?.topic_cluster)?p.classification.topic_cluster.join(' / '):p.classification?.topic_cluster)}</small><small>${rx(p.authors?.join(' · '))} · ${rx(p.venue)} · ${rx(p.version_id)} · ${rx(p.evidence_level)}</small></div><span class="hs-status">${rl('阅读状态','Reading status','閱讀狀態')}: ${rx(p.reading_status)}</span></button>`).join('')}</div></section>`;return `<section class="hs-panel"><div class="hs-panel-head"><h2>${rl('文献列表','Library')} · ${rows().length}</h2></div><div class="live-paper-list">${rows().map((p,i)=>`<button class="hs-button" data-live-paper="${rx(p.work_id)}" aria-pressed="${p.work_id===rt.selected}"><small>P${i+1} · ${rx(p.year)}</small><strong>${rx(p.title)}</strong></button>`).join('')}</div></section>`;}
+function liveLibrary(){if(typeof canonicalReadonly==='function'&&canonicalReadonly())return `<section class="hs-panel"><div class="hs-panel-head"><h2>${rl('文献列表','Library','文獻列表')} · ${rows().length}</h2></div><div class="hs-list">${rows().map((p,i)=>`<button type="button" class="hs-paper-row cursor-interaction" data-live-paper="${rx(p.work_id)}" aria-pressed="${p.work_id===rt.selected}"><div><strong>${rx(p.title)}</strong> <small>P${i+1} · ${rx(p.work_id)} · ${rx(p.year)} · ${rx(Array.isArray(p.classification?.topic_cluster)?p.classification.topic_cluster.join(' / '):p.classification?.topic_cluster)}</small><small>${rx(p.authors?.join(' · '))} · ${rx(p.venue)} · ${rx(p.version_id)} · ${rx(p.evidence_level)}</small></div><span class="hs-status">${rl('阅读状态','Reading status','閱讀狀態')}: ${rx(readingStatusLabel(p.reading_status))}</span></button>`).join('')}</div></section>`;return `<section class="hs-panel"><div class="hs-panel-head"><h2>${rl('文献列表','Library')} · ${rows().length}</h2></div><div class="live-paper-list">${rows().map((p,i)=>`<button class="hs-button" data-live-paper="${rx(p.work_id)}" aria-pressed="${p.work_id===rt.selected}"><small>P${i+1} · ${rx(p.year)}</small><strong>${rx(p.title)}</strong></button>`).join('')}</div></section>`;}
 function liveFiles(){return `<details class="hs-panel live-files"><summary>${rl('已保存输出与版本','Saved outputs & versions')} · ${rt.atlas?.files?.length||0}</summary><p><small>SHA256 · ${rx(rt.atlas?.manifest_sha256)}</small></p><div class="live-file-list">${(rt.atlas?.files||[]).map((f,i)=>`<button class="hs-button" data-live-file="${i}">${rx(f.path)}</button>`).join('')}</div>${rt.file?`<h3>${rx(rt.file.filename)}</h3><pre>${rx(rt.file.content)}</pre>`:''}</details>`;}
 function liveResults(app){if(typeof wikiS1LiveResults==='function'&&wikiS1Active(app))return wikiS1LiveResults(app);return `<details class="lp-results" data-local-results="${app.stage}" ${app.previewResultsOpen[app.stage]!==false?'open':''}><summary><strong>Stage${app.stage} · ${rl('结果','Results')}</strong><span>${rt.atlas?rl(app.stage===1?'已保存 · 待审阅':'Stage1 输入已保存','Saved · review required'):rl('尚未生成','Not generated')} ⌄</span></summary><div class="lp-result-body">${!rt.atlas?liveEmpty(app.stage):app.stage===1?`<section class="hs-panel"><div class="hs-panel-head"><h2>${rl('文献知识网络','Literature knowledge network')}</h2><span class="hs-status">${rows().length} ${rl('篇文献','papers')}</span></div><div class="hs-atlas-grid">${liveGraph()}${liveDetails()}</div></section>${liveLibrary()}${liveFiles()}`:liveStage2Results()}</div></details>`;}
+const READING_STATUS_LABELS={'human-reviewed':['审阅者未记录（旧格式）','Reviewer not recorded (legacy format)','審閱者未記錄（舊格式）'],'reviewer-unrecorded-legacy':['审阅者未记录（旧格式）','Reviewer not recorded (legacy format)','審閱者未記錄（舊格式）'],'human-screened':['人工筛选','Screened by a person','人工篩選'],'agent-screened-unreviewed':['代理筛选 · 未经人工审阅','Agent-screened · not reviewed by a person','代理篩選 · 未經人工審閱'],'agent-screened-human-confirmed':['代理筛选 · 人工已确认','Agent-screened · confirmed by a person','代理篩選 · 人工已確認'],'agent-screened-human-overridden':['代理筛选 · 人工已推翻','Agent-screened · overridden by a person','代理篩選 · 人工已推翻'],'human-screened-prior-actor-unrecorded':['人工筛选 · 之前的决定未记录执行者','Screened by a person · earlier decision actor not recorded','人工篩選 · 先前決定未記錄執行者'],'screening-actor-unrecorded':['筛选者未记录','Screening actor not recorded','篩選者未記錄']};
+// The pre-marker canonical 1.2 label never meant a person reviewed the paper.
+function readingStatusLabel(value){return Object.hasOwn(READING_STATUS_LABELS,value)?rl(...READING_STATUS_LABELS[value])+' ('+(value==='human-reviewed'?'reviewer-unrecorded-legacy':value)+')':value;}
 function liveStage2Results(){
  const context=rt.atlas.stage2_input||{},unknown=rl('未知（Unknown）','Unknown','未知（Unknown）');
- const statuses={include:['纳入','Included','納入'],exclude:['排除','Excluded','排除'],pending:['待定','Pending','待定'],'not-screened':['未筛选','Not screened','未篩選'],'human-reviewed':['人工审阅已登记','Human review registered','人工審閱已登記'],'discovery-only':['仅发现 · 未读','Discovery only · unread','僅發現 · 未讀']};
- const status=value=>Object.hasOwn(statuses,value)?rl(...statuses[value])+' ('+value+')':value??unknown;
- const reasons={'stage1-handoff-not-eligible':['Stage1 原交接条件未满足','Original Stage1 handoff conditions not met','Stage1 原交接條件未滿足'],'stage2-canonical-consumer-unconnected':['Stage2 规范包消费者未接通','Stage2 canonical packet consumer unconnected','Stage2 規範包消費者未接通'],'source-unavailable':['来源缺失','Source unavailable','來源缺失'],'reading-not-registered':['阅读尚未登记','Reading not registered','閱讀尚未登記'],'claim-source-or-location-unavailable':['主张来源或定位缺失','Claim source or location unavailable','主張來源或定位缺失'],'claim-level-needs-versioned-consumer':['证据级别需要版本兼容消费者','Claim level needs a versioned consumer','證據層級需要版本相容消費者']};
+ const statuses={include:['纳入','Included','納入'],exclude:['排除','Excluded','排除'],pending:['待定','Pending','待定'],'not-screened':['未筛选','Not screened','未篩選'],...READING_STATUS_LABELS,'discovery-only':['仅发现 · 未读','Discovery only · unread','僅發現 · 未讀']};
+ const status=value=>Object.hasOwn(READING_STATUS_LABELS,value)?readingStatusLabel(value):Object.hasOwn(statuses,value)?rl(...statuses[value])+' ('+value+')':value??unknown;
+ const reasons={'stage1-handoff-not-eligible':['Stage1 原交接条件未满足','Original Stage1 handoff conditions not met','Stage1 原交接條件未滿足'],'stage2-canonical-consumer-unconnected':['Stage2 规范包消费者未接通','Stage2 canonical packet consumer unconnected','Stage2 規範包消費者未接通'],'source-unavailable':['来源缺失','Source unavailable','來源缺失'],'reading-not-registered':['阅读尚未登记','Reading not registered','閱讀尚未登記'],'screening-agent-unreviewed':['筛选由代理完成，尚未经人工审阅','Screening was done by an agent and not reviewed by a person','篩選由代理完成，尚未經人工審閱'],'screening-actor-unrecorded':['筛选者未记录','Screening actor not recorded','篩選者未記錄'],'reviewer-unrecorded-legacy':['审阅者未记录（旧格式）：标记不代表确有人工审阅','Reviewer not recorded (legacy format): the label does not mean a person reviewed it','審閱者未記錄（舊格式）：標記不代表確有人工審閱'],'stage1-delivery-predates-reviewer-markers':['这份交付生成于区分审阅者之前，标记不代表确有人工审阅','This delivery predates reviewer markers; its labels do not mean a person reviewed it','這份交付生成於區分審閱者之前，標記不代表確有人工審閱'],'claim-source-or-location-unavailable':['主张来源或定位缺失','Claim source or location unavailable','主張來源或定位缺失'],'claim-level-needs-versioned-consumer':['证据级别需要版本兼容消费者','Claim level needs a versioned consumer','證據層級需要版本相容消費者']};
  const limits=value=>Array.isArray(value)?value.length?value.map(code=>Object.hasOwn(reasons,code)?rl(...reasons[code])+' ('+code+')':code).join('\n'):rl('未记录限制项（[]）','No recorded limitation entries ([])','未記錄限制項（[]）'):unknown;
  const works=Array.isArray(context.works)?context.works:[],consumer=context.consumer_status==='unconnected'?rl('尚未接通','Unconnected','尚未接通'):context.consumer_status==='existing-contract'?rl('已有契约','Existing contract','既有契約'):unknown;
  const handoff=context.eligible_for_stage2===true?rl('满足已记录条件（true）','Recorded conditions met (true)','滿足已記錄條件（true）'):context.eligible_for_stage2===false?rl('未满足已记录条件（false）','Recorded conditions not met (false)','未滿足已記錄條件（false）'):unknown;
@@ -285,7 +291,10 @@ function liveNativeIdle(){
  const message=active?rl('任务正在运行，目前没有待答复请求。进度与输出会保存到当前项目。','A task is running; no reply is currently requested. Progress and outputs are saved to this project.'):completed?rl('任务已完成并保存输出，目前没有待答复请求。请在下方查看输出；持续补充问答按服务可用状态显示。','The task completed and its output is saved; no reply is pending. Inspect the output below; follow-up availability is shown separately.'):failed?rl('已有任务失败或校验未通过，原始记录已保留。目前没有待答复请求，请查看任务记录。','A task failed or did not pass validation; the original record is retained. No reply is pending; inspect the saved task history.'):m?.status==='registered-content-provider'||m?.connected?rl('内容任务服务已注册，目前没有运行中的提问。','The content-task service is registered; no question is currently active.'):rl('尚未确认可用的内容任务服务；目前没有可答复的会话。','An available content-task service has not been confirmed; there is no session to answer.');
  return `<p class="live-callout" data-live-native-idle>${message}</p>`;
 }
-function liveNative(view){return (view.requests||[]).map((q,i)=>({q,i})).filter(({q})=>q.status==='pending').map(({q,i})=>`<form data-live-question="${i}"><p>${rx(q.method)}</p>${q.method==='item/tool/requestUserInput'?(q.payload?.questions||[]).map((question,j)=>`<label>${rx(question.question||question.header||question.id)}<textarea data-live-answer="${j}" rows="2"></textarea></label>`).join(''):`<p>${rl('此内容任务只支持拒绝或取消工具请求。','This content task allows only declining or cancelling tools.')}</p>`}<button class="hs-button" data-live-native="${i}" ${liveDisabled()}>${q.method==='item/tool/requestUserInput'?rl('提交答复','Submit answer'):rl('拒绝请求','Decline')}</button></form>`).join('')||`<p>${rl('没有待答复的问题','No pending questions')}</p>`;}
+// rt.nativeDraft keeps the typed answers of a request until they were sent (a repaint must not lose them); rt.nativeHeld: the last answer was
+// not sent because a source fetch or reading is in flight (real-runtime.js livePost).
+function liveNativeDraft(form,i){rt.nativeDraft={index:i,values:[...(form?.querySelectorAll?.('[data-live-answer]')||[])].map(box=>box.value)};}
+function liveNative(view){return (view.requests||[]).map((q,i)=>({q,i})).filter(({q})=>q.status==='pending').map(({q,i})=>`<form data-live-question="${i}"><p>${rx(q.method)}</p>${rt.nativeHeld&&rt.nativeDraft?.index===i?`<p role="status" data-live-native-held>${rl('没有发出：取源/阅读正在进行，结束后再答复','Not sent: a source fetch or reading is running; answer when it has finished','沒有發出：取得來源／閱讀正在進行，結束後再答覆')}</p>`:''}${q.method==='item/tool/requestUserInput'?(q.payload?.questions||[]).map((question,j)=>`<label>${rx(question.question||question.header||question.id)}<textarea data-live-answer="${j}" rows="2">${rt.nativeDraft?.index===i?rx(rt.nativeDraft.values[j]??''):''}</textarea></label>`).join(''):`<p>${rl('此内容任务只支持拒绝或取消工具请求。','This content task allows only declining or cancelling tools.')}</p>`}<button class="hs-button" data-live-native="${i}" ${liveDisabled()}>${q.method==='item/tool/requestUserInput'?rl('提交答复','Submit answer'):rl('拒绝请求','Decline')}</button></form>`).join('')||`<p>${rl('没有待答复的问题','No pending questions')}</p>`;}
 
 stage1=app=>`${liveTop(app)}${liveHeader(app)}${liveControls(app)}${liveResults(app)}${liveFeedback(app)}${liveAssistant(app)}`;
 stage2=app=>`${liveHeader(app)}${liveControls(app)}${liveResults(app)}${liveFeedback(app)}${liveAssistant(app)}`;
@@ -303,7 +312,7 @@ v7AfterRender=function(app){
  liveProjectAfter(app);for(const select of app.el.querySelectorAll('select[data-live-project]'))for(const option of select.options){const project=rt.list.find(p=>p.project_ref===option.value);if(project)option.textContent=liveProjectLabel(project);}
  if(rt.projectFallback&&!app.el.querySelector('[data-live-project-notice]')){const content=app.el.querySelector('.hs-content');if(content){const notice=document.createElement('p');notice.dataset.liveProjectNotice='';notice.setAttribute('role','status');notice.textContent=liveProjectNotice();content.prepend(notice);}}
 };
-document.addEventListener('change',async e=>{liveScopeInput(e);if(e.target.matches('[data-live-project]')){e.stopImmediatePropagation();rt.projectFallback=false;await liveSelectProject(e.target.value);} });
+document.addEventListener('change',async e=>{liveScopeInput(e);if(e.target.matches('[data-live-project]')){e.stopImmediatePropagation();rt.projectFallback=false;await liveSelectProject(e.target.value,null,{user:true});} });
 document.addEventListener('input',e=>{liveScopeInput(e);if(e.target.matches('[data-live-review],[data-live-draft]'))rt.draft=e.target.value;if(e.target.matches('[data-live-topic]'))rt.topicDraft=e.target.value;});
 document.addEventListener('toggle',e=>{if(e.target.matches('[data-live-feedback]'))rt.feedback=e.target.open;if(e.target.matches('[data-live-assistant]'))rt.assistant=e.target.open;},true);
 document.addEventListener('click',async e=>{
@@ -313,9 +322,9 @@ document.addEventListener('click',async e=>{
  if(b.hasAttribute('data-live-tab')){rt.tab=b.dataset.liveTab;rt.draft='';livePaint();return;}
  if(b.hasAttribute('data-live-mode')){rt.mode=Number(b.dataset.liveMode);livePaint();return;}
  if(b.hasAttribute('data-live-file')){const epoch=rt.epoch, f=rt.atlas.files[Number(b.dataset.liveFile)];try{const r=await liveRequest(liveAtlasPath()+`/files/${f.file_ref}/${f.sha256}`);if(epoch!==rt.epoch)return;rt.file=r.file;livePaint();apps[0].el.querySelector('.live-files').open=true;}catch(error){rt.error=error.message;livePaint();}return;}
- if(b.hasAttribute('data-live-native')){const v=rt.native.native_view,q=v.requests[Number(b.dataset.liveNative)],form=b.closest('form');const result=q.method==='item/tool/requestUserInput'?{answers:Object.fromEntries(q.payload.questions.map((row,i)=>[row.id,{answers:[form.querySelector(`[data-live-answer="${i}"]`).value]}]))}:{decision:'decline'};await livePost('models/native/answer',{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result});return;}
+ if(b.hasAttribute('data-live-native')){const v=rt.native.native_view,q=v.requests[Number(b.dataset.liveNative)],form=b.closest('form');liveNativeDraft(form,Number(b.dataset.liveNative));const result=q.method==='item/tool/requestUserInput'?{answers:Object.fromEntries(q.payload.questions.map((row,i)=>[row.id,{answers:[form.querySelector(`[data-live-answer="${i}"]`).value]}]))}:{decision:'decline'};await livePost('models/native/answer',{revision:v.revision,index_sha256:v.index_sha256,input_version:v.input_version,request_ref:q.request_ref,request_sha256:q.request_sha256,result});return;}
  const action=b.dataset.liveAction;
- if(action==='model-case'){const offer=(rt.overview.model_offers?.offers||[]).find(o=>o.available===true);if(offer)return livePost('models/actions',{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true});return;}if(action==='refresh')return liveRefresh(rt.ref,{list:true});if(action==='recover')return liveRecover();
+ if(action==='model-case'){const offer=(rt.overview.model_offers?.offers||[]).find(o=>o.available===true);if(offer)return livePost('models/actions',{...liveBound(),offer_ref:offer.offer_ref,offer_sha256:offer.offer_sha256,confirmed:true});return;}if(action==='refresh')return typeof realRefreshByHand==='function'?realRefreshByHand():liveRefresh(rt.ref,{list:true});if(action==='recover')return liveRecover();
  if(action==='all'){rt.focus=null;livePaint();return;}
  if(action==='results'){const result=apps[0].el.querySelector('.lp-results');result.open=true;result.scrollIntoView({behavior:'smooth'});return;}
  if(action==='create'){const topic=document.querySelector('[data-live-topic]').value.trim();if(!topic)return;return livePost('',{topic},null);}
@@ -328,8 +337,14 @@ document.addEventListener('click',async e=>{
 // The first roster read counts as loading: until it returns, "create" and other writes stay disabled.
 // Otherwise a create sent meanwhile was overtaken by the startup project selection, whose newer read
 // left the page on the previous project after the create succeeded.
+// While a source fetch or reading is in flight (real-gate.js, installed before this file) the roster read is held: the page then waits
+// (rt.bootHeld) and runs this again when the hold ends or the researcher confirms, instead of showing a read failure.
+function liveBoot(){
 rt.overview=null;rt.atlas=null;rt.loading=true;livePaint();
-Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(async([meta,list])=>{
+// /v7-case.json is static and never held: when the list is held its answer is still applied, so the page is live (liveReal) and draws
+// the hold bar with 「现在查看」 instead of looking like a Host without projects.
+const metaRead=liveRequest('/v7-case.json');
+return Promise.all([metaRead,liveRequest('/api/projects')]).then(async([meta,list])=>{
  // Wiki HOME and archive links need the roster as wrapped by later modules (saved views): read it once more.
  if(typeof wikiHomeProjectOpened==='function'&&((liveWikiLang(apps[0])&&!location.hash)||wikiHomeArchiveFragment()))list=await liveRequest('/api/projects');
  rt.meta=meta;rt.list=Array.isArray(list)?list:list.projects||[];const requested=typeof v93RouteTarget==='function'?v93RouteTarget(rt.list):null;
@@ -337,8 +352,22 @@ Promise.all([liveRequest('/v7-case.json'),liveRequest('/api/projects')]).then(as
  rt.projectFallback=!!linked&&/^[A-Za-z0-9_-]{1,64}$/.test(linked)&&!rt.list.some(p=>p.project_ref===linked);
  await liveSelectProject(rt.pending?.ref||requested?.ref||(typeof wikiHomeProjectOpened==='function'&&liveWikiHomeActive()?null:liveSavedProject()||liveHomeProject()),rt.pending?null:requested);
  if(rt.pending)await liveRecover();
-}).catch(e=>{rt.error=e.message;rt.loading=false;livePaint();});
-setInterval(()=>{if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['running','queued','parsing'].includes(j.followup?.status));if(running||(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&realQueryPending()))liveRefresh();},10000);
+}).catch(async e=>{if(e?.v1Held){rt.bootHeld=true;rt.autoReadHeld=true;try{rt.meta=rt.meta||await metaRead;}catch(_){}}else rt.error=e.message;rt.loading=false;livePaint();});
+}
+liveBoot();
+function liveRefreshWanted(){
+ const s=rt.overview?.stage1,jobs=[...Object.values(rt.overview?.models?.jobs||{}),...Object.values(s?.query_execution?.jobs||{}),...Object.values(s?.source_execution?.jobs||{})];
+ const running=jobs.some(j=>['reserved','intent-recorded','queued','running','dispatching','acquiring','parsing','submitted','in_progress'].includes(j.status)||['processing-intent','parser-observation-saved'].includes(j.followup?.status));
+ return running||!!(rt.overview?.models?.active_jobs||[]).length||(typeof realQueryPending==='function'&&!!realQueryPending())||(typeof realAutoRefreshWanted==='function'&&realAutoRefreshWanted());
+}
+function liveAutoRefreshTick(){
+ if(document.hidden||rt.busy||rt.loading||document.activeElement?.matches('textarea,input,select')||document.activeElement?.shadowRoot?.activeElement?.matches('textarea,input,select'))return;
+ // while a source fetch, paper reading or bootstrap is running /overview is not sent: it holds the backend's intake lock for 10-45 s (real-runtime.js realRefreshPaused)
+ if(rt.bootHeld){if(typeof realHoldActive==='function'&&realHoldActive())return;rt.bootHeld=false;liveBoot();return;} // the first read was held: run it now
+ if(typeof realRefreshPaused==='function'&&realRefreshPaused())return;
+ if(liveRefreshWanted())liveRefresh();
+}
+setInterval(liveAutoRefreshTick,10000);
 
 function liveReason(reason){
  const map={'package-saved-review-required':['交付已保存，等待审阅','Package saved; review required'],

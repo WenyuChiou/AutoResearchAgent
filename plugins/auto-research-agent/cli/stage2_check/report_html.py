@@ -4,6 +4,7 @@ from stage2_common.packet_versions import PRIOR_WORK_PACKET_VERSIONS
 import json
 from html import escape
 
+from stage1_deliverable.review_provenance import screened_by_text
 from stage2_check import report as canonical_report
 from stage2_ideation.tables_report import render_tables_html
 
@@ -437,7 +438,12 @@ def _bibliography(bibliography, evidence):
             f"<dt>DOI</dt><dd>{doi}</dd><dt>URL</dt><dd>{url}</dd>"
             f"<dt>Origin</dt><dd>{_text(work['origin'])}</dd>"
             f"<dt>Recorded work evidence level</dt><dd>{_text(work['evidence_level'])}</dd>"
-            f"<dt>Saved sources</dt><dd>{sources}</dd></dl>"
+            + (
+                f"<dt>Screened by</dt><dd>{_text(screened_by_text(work))}</dd>"
+                if screened_by_text(work)
+                else ""
+            )
+            + f"<dt>Saved sources</dt><dd>{sources}</dd></dl>"
             "<h4>Recorded literature roles</h4>"
             "<p>These are saved classifications, not semantic verification.</p>"
             f"<ul>{roles}</ul>{supplemental}</article>"
@@ -482,7 +488,12 @@ def _sources(snapshots, evidence, bibliography, artifact_prefix=""):
             f"<dt>Work</dt><dd>{_text(row['work_id'])}</dd>"
             f"<dt>Version</dt><dd>{_text(row['version_id'])}</dd>"
             f"<dt>Evidence level</dt><dd>{_text(source['evidence_level'])}</dd>"
-            f"<dt>SHA-256</dt><dd><code>{_text(source['sha256'])}</code></dd>"
+            + (
+                f"<dt>Verified by</dt><dd>{_text(row['verified_by'])}</dd>"
+                if "verified_by" in row
+                else ""
+            )
+            + f"<dt>SHA-256</dt><dd><code>{_text(source['sha256'])}</code></dd>"
             + (
                 "<dt>Bibliographic metadata</dt><dd>not recorded in this v1 packet</dd>"
                 if not bibliography["available"]

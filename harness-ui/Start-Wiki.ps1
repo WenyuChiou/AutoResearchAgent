@@ -58,8 +58,8 @@
   and asks you to stop the old one first.
 .PARAMETER EnableRunGrant
   Only with -Real, off by default. Adds --enable-stage1-run, which lets the Stage 1 page create a
-  whole-run permit (the permit form can then delegate, for example automatic adoption of reading
-  results). Without it the Wiki starts with query, public sources and model registered but the page
+  whole-run permit (one permit can then cover several steps, for example searching, fetching
+  sources and model reading of full papers). Without it the Wiki starts with query, public sources and model registered but the page
   cannot create a run permit. The confirmation lists it on its own line when it is on.
 .PARAMETER PrintCommand
   Print the command line the script would run (lines starting with ARA-MODE and ARA-COMMAND)
@@ -95,6 +95,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Commands of Microsoft.PowerShell.Utility / Microsoft.PowerShell.Management that this script still calls. When Windows
+# PowerShell 5.1 inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh), commands of those
+# modules can be 'not recognized'. Some calls sit inside try/catch blocks that would turn such an error into a silent
+# "no / gone / failed", so check once, before anything is read, created or started, and name what is missing.
+$NeededCommands = @('Get-Content', 'Get-Date', 'Invoke-WebRequest', 'Join-Path', 'Move-Item', 'New-Item', 'New-Object', 'Read-Host',
+    'Remove-Item', 'Resolve-Path', 'Select-Object', 'Select-String', 'Start-Process', 'Start-Sleep', 'Test-Path', 'Write-Host')
+$MissingCommands = @($NeededCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($MissingCommands.Count -gt 0) {
+    foreach ($name in $MissingCommands) { [Console]::Error.WriteLine('[ps-command-missing:' + $name + '] Windows PowerShell 找不到命令 ' + $name) }
+    [Console]::Error.WriteLine('什么都没有读、建或启动。常见原因：从 PowerShell 7（pwsh）里启动了 powershell.exe，继承了 PowerShell 7 的 PSModulePath，同名模块遮住了系统自带的。处理：在新开的 Windows PowerShell 窗口里运行，或先清掉 PSModulePath 里 PowerShell 7 的目录。')
+    exit 3
+}
 $DataDirGiven = $PSBoundParameters.ContainsKey('DataDir')
 if ($Port -lt 1024 -or $Port -gt 65535) {
     Write-Host ('-Port 要在 1024 到 65535 之间，收到 ' + $Port + '。') -ForegroundColor Red
@@ -116,8 +128,71 @@ $StopNote = Join-Path $StateDir 'stop-failed.txt'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $ModeName = 'zero-quota'
 if ($Real) { $ModeName = 'real' }
+if ($EnableRunGrant -and -not $Real) {
+    Write-Host '[run-grant-needs-real] -EnableRunGrant 只在真实模式下有效：请同时加 -Real，或去掉 -EnableRunGrant。零额度模式不能创建整轮运行许可。' -ForegroundColor Red
+    exit 2
+}
 # Filled by Initialize-Real (only with -Real).
 $RealQueryRuntime = ''; $RealMaterials = ''; $RealCodex = ''; $RealCodexHome = ''; $RealLimitsFile = ''; $RealSha = ''
+
+function Get-Sha256Hex([string]$Path) {
+    # .NET directly: Get-FileHash is a script function of Microsoft.PowerShell.Utility and is missing when
+    # Windows PowerShell inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh).
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return (-join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })) } finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+# JSON through .NET, not ConvertFrom-Json / ConvertTo-Json (Microsoft.PowerShell.Utility, shadowed on runners that start
+# steps in pwsh). JavaScriptSerializer is in Windows PowerShell 5.1's own .NET. Objects come back as [pscustomobject]
+# and arrays as object[], so property access works as it did with ConvertFrom-Json.
+function New-JsonSerializer {
+    [void][System.Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+    $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $serializer.MaxJsonLength = [int]::MaxValue
+    return $serializer
+}
+
+function ConvertTo-PlainObject {
+    param($Value)
+    if ($Value -is [System.Collections.IDictionary]) {
+        $table = [ordered]@{}
+        foreach ($key in $Value.Keys) { $table[[string]$key] = ConvertTo-PlainObject $Value[$key] }
+        return [pscustomobject]$table
+    }
+    if ($Value -is [System.Collections.IList]) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $Value) { [void]$list.Add((ConvertTo-PlainObject $item)) }
+        return , $list.ToArray()
+    }
+    return $Value
+}
+
+function ConvertFrom-JsonText {
+    param([string]$Text)
+    return (ConvertTo-PlainObject ((New-JsonSerializer).DeserializeObject($Text)))
+}
+
+function ConvertTo-JsonText {
+    param($Object)
+    return (New-JsonSerializer).Serialize($Object)
+}
+
+# 'alive', 'gone' or 'unknown'. Only a clear "no such process" or "has exited" counts as gone: when the state cannot be
+# read (access denied, API failure) the process may still be alive and is treated that way. Not Get-Process, which lives
+# in Microsoft.PowerShell.Management.
+function Get-ProcessLiveness {
+    param([int]$ProcessId)
+    $p = $null
+    try { $p = [System.Diagnostics.Process]::GetProcessById($ProcessId) }
+    catch [System.ArgumentException] { return 'gone' }
+    catch { return 'unknown' }
+    try { if ($p.HasExited) { return 'gone' } else { return 'alive' } }
+    catch { return 'unknown' }
+    finally { $p.Dispose() }
+}
 
 function Invoke-Sync {
     param([string]$File, [string]$Arguments, [string]$WorkDir, [int]$TimeoutMs = 120000)
@@ -139,19 +214,30 @@ function Invoke-Sync {
 
 # ---- process and port facts ----------------------------------------------------------
 function Get-ProcInfo {
+    # $null: the query worked and there is no such process. An object with Failed = $true: the query itself failed, so
+    # nothing is known about the process (callers must not read that as "gone").
     param([int]$ProcessId)
+    $rows = $null
     try {
-        $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $ProcessId)
-        if (-not $p) { return $null }
-        return [pscustomobject]@{ Pid = [int]$p.ProcessId; Parent = [int]$p.ParentProcessId; CommandLine = $p.CommandLine; Created = $p.CreationDate }
-    } catch { return $null }
+        # [wmisearcher] (built into Windows PowerShell 5.1), not Get-CimInstance: the CimCmdlets module is shadowed when
+        # powershell.exe inherits a PowerShell 7 PSModulePath (GitHub windows runners start steps in pwsh).
+        $rows = @(([wmisearcher]('SELECT ProcessId, ParentProcessId, CommandLine, CreationDate FROM Win32_Process WHERE ProcessId=' + [int]$ProcessId)).Get())
+    } catch {
+        return [pscustomobject]@{ Pid = $ProcessId; Parent = 0; CommandLine = ''; Created = $null; Failed = $true; Error = $_.Exception.Message }
+    }
+    if ($rows.Count -eq 0) { return $null }
+    $p = $rows[0]
+    $created = $null
+    # An empty CreationDate (protected process) leaves Created empty: callers then say "start information unreadable".
+    try { $created = [datetime]::SpecifyKind([System.Management.ManagementDateTimeConverter]::ToDateTime([string]$p.CreationDate), [System.DateTimeKind]::Local) } catch { $created = $null }
+    return [pscustomobject]@{ Pid = [int]$p.ProcessId; Parent = [int]$p.ParentProcessId; CommandLine = [string]$p.CommandLine; Created = $created; Failed = $false; Error = '' }
 }
 
 # The process plus everything it started (cmd.exe -> venv launcher -> real python).
 function Get-TreePids {
     param([int]$RootPid)
     $all = @{}
-    try { foreach ($p in (Get-CimInstance Win32_Process)) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId } } catch { }
+    try { foreach ($p in ([wmisearcher]'SELECT ProcessId, ParentProcessId FROM Win32_Process').Get()) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId } } catch { }
     $tree = New-Object System.Collections.ArrayList
     [void]$tree.Add($RootPid)
     $i = 0
@@ -210,22 +296,33 @@ function Test-WikiResponds {
 function Get-InstanceState {
     if (-not (Test-Path -LiteralPath $StateFile)) { return [pscustomobject]@{ Status = 'none'; State = $null; Reason = '' } }
     try {
-        $state = (Get-Content -LiteralPath $StateFile -Raw -Encoding UTF8) | ConvertFrom-Json
+        $state = ConvertFrom-JsonText ([System.IO.File]::ReadAllText($StateFile, [System.Text.Encoding]::UTF8))
         $recPid = [int]$state.pid
         $recPort = [int]$state.port
         $recStart = [datetime]::FromFileTimeUtc([long]$state.process_started_filetime)
     } catch {
-        return [pscustomobject]@{ Status = 'unknown'; State = $null; Reason = '记录文件读不懂：' + $StateFile }
+        return [pscustomobject]@{ Status = 'unknown'; State = $null; Reason = '记录文件读不懂：' + $StateFile + '（' + $_.Exception.Message + '）' }
     }
     if ($recPort -lt 1024 -or $recPort -gt 65535 -or $recPid -le 4) {
         return [pscustomobject]@{ Status = 'unknown'; State = $state; Reason = '记录里的进程号或端口不合理' }
     }
     $info = Get-ProcInfo $recPid
+    if ($info -and $info.Failed) {
+        return [pscustomobject]@{ Status = 'unknown'; State = $state; Reason = ('读不出进程 ' + $recPid + ' 的信息（' + $info.Error + '），无法判断它是否还活着，按可能还活着处理') }
+    }
     if (-not $info) {
+        # The query found no such process. Ask a second, independent way before believing it.
+        $live = Get-ProcessLiveness $recPid
+        if ($live -ne 'gone') {
+            return [pscustomobject]@{ Status = 'unknown'; State = $state; Reason = ('进程 ' + $recPid + ' 的信息查不到，但另一种方式显示它的状态是 ' + $live + '，按可能还活着处理') }
+        }
         # The recorded launcher is gone. If something that looks like our Wiki still
         # listens, it was orphaned: do not touch it and do not start a second one.
         foreach ($lp in (Get-ListenerPids $recPort)) {
             $li = Get-ProcInfo $lp
+            if ($li -and $li.Failed) {
+                return [pscustomobject]@{ Status = 'unknown'; State = $state; Reason = ('记录的启动进程已退出，但读不出端口 ' + $recPort + ' 上进程 ' + $lp + ' 的信息（' + $li.Error + '），无法排除它是孤儿 Wiki') }
+            }
             if ($li -and (Test-Contains $li.CommandLine $RunV9) -and (Test-Contains $li.CommandLine $ProjectsRoot)) {
                 return [pscustomobject]@{ Status = 'unknown'; State = $state; Reason = ('记录的启动进程已退出，但端口 ' + $recPort + ' 上还有一个像本 Wiki 的进程（进程号 ' + $lp + '）') }
             }
@@ -254,7 +351,7 @@ function Get-InstanceState {
 function Write-State {
     param($Object)
     $tmp = $StateFile + '.tmp'
-    [System.IO.File]::WriteAllText($tmp, ($Object | ConvertTo-Json), $Utf8NoBom)
+    [System.IO.File]::WriteAllText($tmp, (ConvertTo-JsonText $Object), $Utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $StateFile -Force
 }
 
@@ -276,12 +373,18 @@ function Stop-Tree {
     }
     $deadline = (Get-Date).AddSeconds(15)
     $gone = $false
+    $live = 'alive'
     while ((Get-Date) -lt $deadline) {
-        $alive = [bool](Get-Process -Id $RootPid -ErrorAction SilentlyContinue)
+        # Only 'gone' counts as gone: 'unknown' (state unreadable) is treated like 'alive'.
+        $live = Get-ProcessLiveness $RootPid
+        $alive = ($live -ne 'gone')
         $listening = $false
         if ($Port -gt 0) { $listening = ((Get-ListenerPids $Port | Where-Object { (Get-TreePids $RootPid) -contains $_ }).Count -gt 0) }
         if (-not $alive -and -not $listening) { $gone = $true; break }
         Start-Sleep -Milliseconds 300
+    }
+    if (-not $gone -and $live -eq 'unknown') {
+        $msg = ($msg + ' 另外：读不出进程 ' + $RootPid + ' 的状态，无法确认它已经退出，按可能还活着处理。').Trim()
     }
     return [pscustomobject]@{ Ok = $gone; Code = $code; Message = $msg }
 }
@@ -371,7 +474,7 @@ function Start-WikiMain {
     $py = ($results | Where-Object { $_.Id -eq 'python' } | Select-Object -First 1).Extra
     if (-not $py) { Write-Host '没有可用的 Python。' -ForegroundColor Red; return 1 }
     if (-not (Test-Path -LiteralPath $Helper)) { Write-Host ('找不到 helper 文件：' + $Helper) -ForegroundColor Red; return 1 }
-    $helperSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Helper).Hash.ToLower()
+    $helperSha = (Get-Sha256Hex $Helper)
 
     # ---- -PrintCommand: show the command line, create and start nothing -------------------------------
     if ($PrintCommand) {
@@ -604,14 +707,15 @@ function Initialize-Real {
         return 2
     }
     # The one file whose bytes are looked at: hash only, compared with the value you gave.
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $RealQueryRuntime).Hash.ToLower()
+    $actual = (Get-Sha256Hex $RealQueryRuntime)
     if ($actual -ne $RealSha) {
         Write-Host ('[real-sha-mismatch] 配置文件的 sha256 和给定值不一致，拒绝启动。实际 ' + $actual + '，给定 ' + $RealSha) -ForegroundColor Red
         return 2
     }
     # The five numbers are read for display; the file is the run-limits file, not a credential.
     $numbers = $null
-    try { $numbers = (Get-Content -LiteralPath $RealLimitsFile -Raw -Encoding UTF8) | ConvertFrom-Json } catch { $numbers = $null }
+    $limitsError = ''
+    try { $numbers = ConvertFrom-JsonText ([System.IO.File]::ReadAllText($RealLimitsFile, [System.Text.Encoding]::UTF8)) } catch { $numbers = $null; $limitsError = $_.Exception.Message }
     $keys = @('model_calls', 'search_calls', 'source_reads', 'rounds', 'seconds')
     $ok = [bool]$numbers
     if ($ok) {
@@ -620,7 +724,7 @@ function Initialize-Real {
         foreach ($k in $keys) { if ($names -notcontains $k) { $ok = $false } elseif (-not ($numbers.$k -is [int] -or $numbers.$k -is [long]) -or $numbers.$k -lt 0) { $ok = $false } }
     }
     if (-not $ok) {
-        Write-Host ('[real-bad-limits] 运行上限文件要正好有这五项，且是非负整数：' + ($keys -join '、')) -ForegroundColor Red
+        Write-Host ('[real-bad-limits] 运行上限文件要正好有这五项，且是非负整数：' + ($keys -join '、') + $(if ($limitsError) { '（读文件失败：' + $limitsError + '）' } else { '' })) -ForegroundColor Red
         return 2
     }
     if (@($keys | Where-Object { $numbers.$_ -gt 0 }).Count -eq 0) {
@@ -647,7 +751,7 @@ function Initialize-Real {
     Write-Host ('配置文件：' + $RealQueryRuntime + '（sha256 已核对一致）')
     Write-Host ('Codex：' + $RealCodex + '；CODEX_HOME：' + $RealCodexHome)
     if ($EnableRunGrant) {
-        Write-Host '  - 页面将可以创建整轮运行许可（-EnableRunGrant）：许可里可以放权，例如让后台自动采纳阅读结果。' -ForegroundColor Yellow
+        Write-Host '  - 页面将可以创建整轮运行许可（-EnableRunGrant）：一份许可可以覆盖多个步骤，例如让后台依次检索、取原文和模型阅读全文。' -ForegroundColor Yellow
         Write-Host 'ARA-REAL-RUN-GRANT: yes'
     } else {
         Write-Host '没有开 -EnableRunGrant：页面不能创建整轮运行许可，只能逐步授权。'

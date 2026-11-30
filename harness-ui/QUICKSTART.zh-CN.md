@@ -51,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -R
   -RunLimits <运行上限 json 文件> -Model <模型名>
 ```
 
-默认只注册检索运行时、公开来源和模型，页面里逐步授权。想让页面能创建整轮运行许可，再单独加 `-EnableRunGrant`（默认关）；加了以后，启动前的确认里会单独列一行“页面将可以创建整轮运行许可”，因为许可里可以放权（例如自动采纳阅读结果）。
+默认只注册检索运行时、公开来源和模型，页面里逐步授权。想让页面能创建整轮运行许可，再单独加 `-EnableRunGrant`（默认关）；加了以后，启动前的确认里会单独列一行“页面将可以创建整轮运行许可”，因为一份许可可以覆盖多个步骤（例如依次检索、取原文和模型阅读全文）。
 
 - `-QueryRuntime` 就是后端的 `--stage1-query-runtime` 配置文件（别名 `-ConfigFile`、`-ConfigSha256`）。脚本只算它的 sha256 和你给的值比对，不一致就拒绝。
 - `-CodexHome` 里要已有 `config.toml`；`-MaterialsRoot` 可选，默认 `<数据目录>\materials`，必须已存在，脚本不替你建。

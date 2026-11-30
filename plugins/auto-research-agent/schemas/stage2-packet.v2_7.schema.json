@@ -86,7 +86,28 @@
         "roles": {"$ref":"stage2-packet.v2.schema.json#/$defs/literature/properties/roles"},
         "findings": {"$ref":"stage2-packet.v2.schema.json#/$defs/literature/properties/findings"},
         "claim_ids": {"$ref":"stage2-packet.v2.schema.json#/$defs/literature/properties/claim_ids"},
-        "reading_status": {"type":"string","minLength":1}
+        "reading_status": {"type":"string","minLength":1},
+        "review_provenance": {"$ref":"#/$defs/review_provenance"}
+      }
+    },
+    "review_provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis","screening_review","screening_decision_event_id","screening_decision_actor_type","superseded_agent_decision_event_id","claim_verifier_counts","coverage_review_actor_type","reading_registered_by"],
+      "properties": {
+        "basis": {"enum":["recorded-at-delivery","derived-from-legacy-delivery-events"]},
+        "screening_review": {"enum":["human","agent-unreviewed","agent-human-confirmed","agent-human-overridden","human-after-unrecorded","unrecorded","not-screened"]},
+        "screening_decision_event_id": {"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},
+        "screening_decision_actor_type": {"enum":["agent","human","unrecorded",null]},
+        "superseded_agent_decision_event_id": {"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},
+        "claim_verifier_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agent","human","unrecorded"],
+          "properties": {"agent":{"type":"integer","minimum":0},"human":{"type":"integer","minimum":0},"unrecorded":{"type":"integer","minimum":0}}
+        },
+        "coverage_review_actor_type": {"enum":["agent","human","unrecorded",null]},
+        "reading_registered_by": {"enum":["agent","human","unrecorded",null]}
       }
     },
     "core_evidence": {
@@ -107,6 +128,7 @@
         "start": {"type":["integer","null"],"minimum":0},
         "end": {"type":["integer","null"],"minimum":1},
         "core_event_sha256": {"$ref":"stage2-packet.v2.schema.json#/$defs/sha"},
+        "verified_by": {"enum":["agent","human","unrecorded"]},
         "core_artifact": {
           "type": "object",
           "additionalProperties": false,

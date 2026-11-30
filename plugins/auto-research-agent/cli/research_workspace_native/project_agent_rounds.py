@@ -28,6 +28,7 @@ def record_round(
             report,
             body,
             "agent:" + stage1.intake._principal(credential),
+            actor_type="agent",
         )
 
     def preflight(state, run, ledger, report, actor, check):

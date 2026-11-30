@@ -51,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -R
   -RunLimits <run limits json file> -Model <model name>
 ```
 
-By default it only registers the query runtime, public sources and the model, and you authorize step by step in the page. To let the page create a whole-run permit, add `-EnableRunGrant` on its own (off by default). When it is on, the confirmation lists a separate line "the page will be able to create a whole-run permit", because a permit can delegate (for example automatic adoption of reading results).
+By default it only registers the query runtime, public sources and the model, and you authorize step by step in the page. To let the page create a whole-run permit, add `-EnableRunGrant` on its own (off by default). When it is on, the confirmation lists a separate line "the page will be able to create a whole-run permit", because one permit can cover several steps (for example searching, fetching sources and model reading of full papers).
 
 - `-QueryRuntime` is the backend's `--stage1-query-runtime` config file (aliases `-ConfigFile` and `-ConfigSha256`). The script only computes its sha256 and compares it with your value; a different hash is refused.
 - `-CodexHome` must already hold `config.toml`. `-MaterialsRoot` is optional, defaults to `<data directory>\materials`, and must already exist; the script does not create it.

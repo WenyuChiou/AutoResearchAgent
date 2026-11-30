@@ -58,18 +58,18 @@ def _saved_single_source_case():
         case.tearDownClass()
 
 
-def _empty_query(ledger, query):
+def _empty_query(ledger, query, records=()):
     attempt = ledger.start(
         "backend",
         {"fixture": "authored-empty-response"},
         backend="openalex",
         parent_id=query,
     )
-    raw = ledger.save_bytes(canonical([]), producer=attempt)
+    raw = ledger.save_bytes(canonical(list(records)), producer=attempt)
     empty = ledger.save_bytes(b"", producer=attempt)
     ledger.finish(
         attempt,
-        outcome="success_empty",
+        outcome="success_nonempty" if records else "success_empty",
         http_status=200,
         exit_code=0,
         stdout=raw,
@@ -86,8 +86,26 @@ def _empty_query(ledger, query):
 
 
 @contextmanager
-def current_core_stage1_case(screened=False, *, metadata_observation=False):
+def current_core_stage1_case(
+    screened=False,
+    *,
+    metadata_observation=False,
+    human_confirmation=False,
+    human_only=False,
+    extra_decisions=(),
+    assessor_type=None,
+    registered_by=None,
+):
     """Yield an eligible native Core package, retaining its actual identity.
+
+    By default every decision is an agent decision. ``human_confirmation``
+    adds an authorized fixture decision that keeps the agent's value;
+    ``human_only`` records the included paper's fixture decision as an
+    authorized decision (after the agent decision the base fixture saved).
+    ``extra_decisions`` adds one authored reference
+    candidate per entry, excluded by the listed actors in order ("agent" or
+    "human"). These are engineering stand-ins for the human screen path, not
+    real reviews.
 
     Core 1.2 is selected by the producer when an authored assessment is present;
     neither record schema nor checkpoint gate/handoff fields are assigned here.
@@ -114,7 +132,31 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 reason="authored-fixture-include",
                 rationale="Synthetic engineering inclusion; not scientific acceptance.",
                 evidence_refs=[discovery["source_ref"]],
+                **(
+                    {
+                        "actor": "authored-fixture-person",
+                        "authorization": {
+                            "input": "Authored fixture person decision.",
+                            "state_sha256": ledger.state_hash(),
+                        },
+                    }
+                    if human_only
+                    else {}
+                ),
             )
+            if human_confirmation:
+                ledger.decide(
+                    paper["work_id"],
+                    "include",
+                    reason="authored-fixture-human-confirmation",
+                    rationale="Synthetic engineering confirmation; not a real human review.",
+                    evidence_refs=[discovery["source_ref"]],
+                    actor="authored-fixture-person",
+                    authorization={
+                        "input": "Authored fixture confirmation of the agent decision.",
+                        "state_sha256": ledger.state_hash(),
+                    },
+                )
             verifier = {
                 "actor": "authored-core-fixture",
                 "actor_type": "agent",
@@ -180,8 +222,10 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 closest=True,
                 assessor="authored-core-fixture",
                 rationale="Explicit synthetic operational assertion; not real identity or scientific acceptance.",
+                **({"assessor_type": assessor_type} if assessor_type else {}),
             )
             for operation in ("references", "cited-by"):
+                before = set(ledger.candidates())
                 _empty_query(
                     ledger,
                     ledger.start_expansion(
@@ -189,7 +233,43 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                         paper["work_id"],
                         paper["version_id"],
                     ),
+                    [
+                        dict(
+                            title=f"Authored reference fixture {number}",
+                            authors=["Synthetic Author"],
+                            year=2024,
+                            version="v1",
+                        )
+                        for number in range(len(extra_decisions))
+                    ]
+                    if operation == "references"
+                    else (),
                 )
+                added = sorted(
+                    set(ledger.candidates()) - before,
+                    key=lambda work: ledger.candidates()[work]["event_id"],
+                )
+                for work_id, actors in zip(added, extra_decisions):
+                    other = ledger.candidates()[work_id]
+                    for actor in actors:
+                        ledger.decide(
+                            work_id,
+                            "exclude",
+                            reason="authored-fixture-exclude",
+                            rationale="Synthetic engineering exclusion; not a real review.",
+                            evidence_refs=[other["discoveries"][-1]["source_ref"]],
+                            **(
+                                {
+                                    "actor": "authored-fixture-person",
+                                    "authorization": {
+                                        "input": "Authored fixture person decision.",
+                                        "state_sha256": ledger.state_hash(),
+                                    },
+                                }
+                                if actor == "human"
+                                else {}
+                            ),
+                        )
         # The reused saved-source fixture completed its discovery query.
         # Add their real coverage receipts rather than replace their history.
         for row in ledger.events():
@@ -235,6 +315,7 @@ def current_core_stage1_case(screened=False, *, metadata_observation=False):
                 ref,
                 reading=reading,
                 expected_ledger_state_sha256=ledger.state_hash(),
+                **({"registered_by": registered_by} if registered_by else {}),
             )
         offer = case.producer.produce_records(
             ref,

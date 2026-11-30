@@ -2103,9 +2103,38 @@ const v1Text = {
  "已排队：服务把这次提交排进了队列，还没有开始执行。点「刷新进度」看进展，不要重复点。": {en:"Queued: the service put this submission in a queue and has not started it. Click Refresh progress to follow it; do not click again.", tw:"已排隊：服務把這次送出排進了佇列，還沒有開始執行。按「重新整理進度」看進展，不要重複按。"},
  "已派发": {en:"Dispatched", tw:"已派發"},
  "已派发，正在等结果：服务已把这次查询派出去，结果出来后才会入账。进度见上面「有一条动作还没有结果」，不要重复点。": {en:"Dispatched, waiting for the result: the service handed this query to its worker and the result is recorded only when it arrives. Progress is in the note above about an action without a result; do not click again.", tw:"已派發，正在等結果：服務已把這次查詢派出去，結果出來後才會記入。進度見上面「有一個動作還沒有結果」，不要重複按。"},
+ "作业进行中，为避免干扰暂停自动刷新，预计 {n} 秒后查看结果{est}。想现在看，点「刷新进度」。": {en:"A job is running. Automatic refresh is paused so it does not interfere; the page will look at the result in about {n} seconds{est}. Click Refresh progress to look now.", tw:"作業進行中，為避免干擾暫停自動重新整理，預計 {n} 秒後查看結果{est}。想現在看，按「重新整理進度」。"},
+ "（页面估计，服务没有给出作业上限）": {en:" (a page estimate; the service gives no limit for the job)", tw:"（頁面估計，服務沒有給出作業上限）"},
+ "正在等结果": {en:"Waiting for the result", tw:"正在等結果"},
+ "正在等结果：服务已收下这次提交，页面会定期读一次进度（已读 {n} 次），出结果后这行会消失。不要重复点。": {en:"Waiting for the result: the service took this submission in. The page reads progress now and then ({n} reads so far) and this line goes away when the result is in. Do not click again.", tw:"正在等結果：服務已收下這次送出，頁面會定期讀一次進度（已讀 {n} 次），出結果後這行會消失。不要重複按。"},
+ "还没有结果": {en:"No result yet", tw:"還沒有結果"},
+ "等了 {n} 分钟（作业暂停读取的时间不算），结果仍然没有出现：服务还没有给出这次提交的结果，页面不再为这次提交自动读取。不会自动重发；点「刷新进度」再读一次，或稍后回来看。": {en:"Waited {n} minutes (time the page was held back from reading does not count) and the result still has not appeared: the service has not given a result for this submission, and the page has stopped reading for it on its own. Nothing is re-sent. Click Refresh progress to read once more, or come back later.", tw:"等了 {n} 分鐘（作業暫停讀取的時間不算），結果仍然沒有出現：服務還沒有給出這次送出的結果，頁面不再為這次送出自動讀取。不會自動重送；按「重新整理進度」再讀一次，或稍後回來看。"},
+ "之前选中的论文已经不在候选里了，请重新选一篇。": {en:"The paper you had selected is no longer in the candidates; pick one again.", tw:"之前選中的論文已經不在候選裡了，請重新選一篇。"},
+ "现在可以做：等着，页面每 {n} 秒自动刷新一次（这类作业读得太勤会拖慢后台）；也可以点「刷新进度」。": {en:"What you can do now: wait. The page refreshes every {n} seconds (reading more often would slow the backend for this kind of job); you can also click Refresh progress.", tw:"現在可以做：等著，頁面每 {n} 秒自動重新整理一次（這類作業讀得太勤會拖慢後台）；也可以按「重新整理進度」。"},
+ "现在读取可能打断正在进行的取源/阅读并使其失败，确定吗？": {en:"Reading now may interrupt the source fetch or reading that is running and make it fail. Are you sure?", tw:"現在讀取可能打斷正在進行的取得來源／閱讀並使其失敗，確定嗎？"},
+ "确定读取": {en:"Yes, read now", tw:"確定讀取"},
+ "取消": {en:"Cancel", tw:"取消"},
+ "取源/阅读进行中，完成后再操作": {en:"A source fetch or reading is running; do this when it has finished", tw:"取得來源／閱讀進行中，完成後再操作"},
+ "已暂停自动读取": {en:"Automatic reading is paused", tw:"已暫停自動讀取"},
+ "没有发出：取源/阅读正在进行，结束后再答复": {en:"Not sent: a source fetch or reading is running; answer when it has finished", tw:"沒有發出：取得來源／閱讀正在進行，結束後再答覆"},
+ "没有发出：取源/阅读正在进行，结束后再发送": {en:"Not sent: a source fetch or reading is running; send when it has finished", tw:"沒有發出：取得來源／閱讀正在進行，結束後再傳送"},
+ "有取源/阅读在进行，已暂停读取，预计 {n} 秒后恢复": {en:"A source fetch or reading is running; reading is paused and resumes in about {n} seconds", tw:"有取得來源／閱讀在進行，已暫停讀取，預計 {n} 秒後恢復"},
+ "现在查看": {en:"Look now", tw:"現在查看"},
+ "取源/阅读进行中，项目列表暂缓读取": {en:"A source fetch or reading is running; the project list is read when it has finished", tw:"取得來源／閱讀進行中，專案列表暫緩讀取"},
+ "有一个未识别类型的作业在进行": {en:"A job of a kind the page does not recognize is running", tw:"有一個未識別類型的作業在進行"},
+ "以下是暂停前的记录，作业结束后会重新读取。": {en:"This is the record from before the pause; it is read again when the job has finished.", tw:"以下是暫停前的紀錄，作業結束後會重新讀取。"},
+ "刚才这次读取可能已经打断了这个取源/阅读。如果它失败了，作业会显示「结果未知」，不会自动重试，页面上也没有能走通的恢复办法：取源失败后，这个服务之后的取源都会被拒，目前需要重启服务；服务重启后取源的所有权也恢复不了，目前只能新建课题再取。阅读失败的，在模型任务记录里核对，不会自动重试。": {en:"The read just made may have interrupted this source fetch or reading. If it failed, the job shows Result unknown and is not retried, and the page has no recovery that works: after a failed fetch this service refuses every later fetch, which currently needs a restart of the service; after a restart the fetch ownership cannot be restored, so for now the only way is a new topic. For a failed reading, check the model task records; it is not retried.", tw:"剛才這次讀取可能已經打斷了這個取得來源／閱讀。如果它失敗了，作業會顯示「結果未知」，不會自動重試，頁面上也沒有走得通的恢復辦法：取得來源失敗後，這個服務之後的取得來源都會被拒，目前需要重新啟動服務；服務重新啟動後取得來源的所有權也恢復不了，目前只能新建課題再取得。閱讀失敗的，到模型任務紀錄核對，不會自動重試。"},
+ "停止正在运行的模型任务；这次请求本身可能打断同时进行的取源": {en:"Stop the running model task. The request itself may interrupt a source fetch that is running at the same time.", tw:"停止正在執行的模型任務；這次請求本身可能打斷同時進行的取得來源"},
+ "结束这条未派发记录；这次请求本身可能打断同时进行的取源": {en:"Close this undispatched record. The request itself may interrupt a source fetch that is running at the same time.", tw:"結束這筆未派發紀錄；這次請求本身可能打斷同時進行的取得來源"},
+ "确定发出": {en:"Yes, send it", tw:"確定送出"},
  "请先看清上面的两项，半秒后可点": {en:"Read the two items above first; this can be pressed in half a second", tw:"請先看清上面的兩項，半秒後可按"},
  "这个课题的检索所有权已经在用了，不需要再恢复。": {en:"Search ownership of this topic is already in use; nothing needs restoring.", tw:"這個課題的檢索所有權已經在使用了，不需要再恢復。"},
  "点「刷新进度」确认当前状态。": {en:"Click Refresh progress to confirm the current state.", tw:"按「重新整理進度」確認目前狀態。"},
+ "这次检索没有发出：检索台账（这个课题存放检索记录的目录）已接近大小上限，再发一条查询会写不下它的新记录，所以服务在发出之前就拒绝了。没有向任何检索来源发出请求，原有记录没有改动。这次仍然占用了 1 次检索名额，预留的秒数也没有退还。": {en:"This search was not sent: the query ledger (the folder where this project stores its search records) is close to its size limit. Adding one more query would not fit its new record, so the service refused it before sending anything. No request went to any search source and existing records were not changed. It still used 1 search slot and the reserved seconds were not returned.", tw:"這次檢索沒有發出：檢索台帳（這個專案存放檢索記錄的目錄）已接近大小上限，再發一條查詢會寫不下它的新記錄，所以服務在發出之前就拒絕了。沒有向任何檢索來源發出請求，原有記錄沒有改動。這次仍然占用了 1 次檢索名額，預留的秒數也沒有退還。"},
+ "不要重复点。上限写死在程序里（约 2 GB、4096 个文件，发送前还要留出 64 MB、256 个文件的余量），页面里没有调整它的入口，换更小的查询批次也没用。需要后台处理这个课题的检索台账，或新建一个课题。": {en:"Do not click again. The limit is fixed in the program (about 2 GB and 4096 files, with 64 MB and 256 files kept free before sending). This page has no control to change it, and a smaller query batch would not help. The backend needs to deal with this project's query ledger, or you can start a new project.", tw:"不要重複點。上限寫死在程式裡（約 2 GB、4096 個檔案，發送前還要留出 64 MB、256 個檔案的餘量），頁面裡沒有調整它的入口，換更小的查詢批次也沒用。需要後台處理這個專案的檢索台帳，或新建一個專案。"},
+ "这次检索没有发出：服务在发出之前就拒绝了，没有向检索来源发出请求。": {en:"This search was not sent: the service refused it before sending, and no request went to any search source.", tw:"這次檢索沒有發出：服務在發出之前就拒絕了，沒有向檢索來源發出請求。"},
+ "看技术细节里的原因码，处理后再点一次。": {en:"Check the reason code in the technical details, deal with it, then click again.", tw:"看技術細節裡的原因碼，處理後再點一次。"},
+ "没有发出": {en:"Not sent", tw:"沒有發出"},
  "这个课题的「准备查询运行」还没有完成（不是唯一一个已完成的作业），所以恢复不了所有权。": {en:"The query-run preparation of this topic is not finished (it is not the one completed job), so ownership cannot be restored.", tw:"這個課題的「準備查詢執行」還沒有完成（不是唯一一個已完成的作業），所以恢復不了所有權。"},
  "需要后台处理，或重开课题。": {en:"The backend must handle it, or reopen the topic.", tw:"需要後台處理，或重開課題。"},
  "已保存的准备记录和这个课题对不上，不能恢复所有权。": {en:"The saved preparation record does not match this topic, so ownership cannot be restored.", tw:"已儲存的準備紀錄和這個課題對不上，不能恢復所有權。"},
@@ -2131,6 +2160,10 @@ function v1Locale() {
  const lang = typeof apps !== 'undefined' ? apps[0]?.lang : undefined;
  return lang === 'en' || lang === 'tw' ? lang : 'zh';
 }
+// Separators written next to markup (a label followed by its text, a sentence end after an interpolation) follow the language:
+// English gets ': ' and '. ', Chinese keeps the full-width colon and full stop. Use these instead of typing '：' or '。' in a template.
+function v1Colon() { return v1Locale() === 'en' ? ': ' : '：'; }
+function v1Stop() { return v1Locale() === 'en' ? '. ' : '。'; }
 // Date text follows the interface language.
 function v1DateLocale() {
  return ({zh:'zh-CN', en:'en-US', tw:'zh-TW'})[v1Locale()];
@@ -2289,6 +2322,8 @@ function v1GateEvent(event) {
 // (an entry 'name=value' only matches that value, for attributes that also carry write actions).
 // test_wiki_v1_write_inventory.cjs reads this list: a visible control that is neither marked data-v1-write nor listed here fails.
 const V1_NOT_A_WRITE = [
+ 'data-ws-stop-confirm', // answers the "send the stop request?" question; the request it allows is the original click's write
+ 'data-ws-refresh-confirm', // answers the "read now?" question; the read it allows is a GET
  'data-page', 'data-stage', 'data-v1-menu', 'data-v1-goto', 'data-v1-home', 'data-v1-open',
  'data-v1-reload', 'data-v1g-guide', 'data-v1g-open', 'data-v1g-close', 'data-v1g-filter', 'data-v1g-raw',
  'data-v1g-download', 'data-v1-leave', 'data-v1-alert-close', 'data-v1-recover', 'data-v1-later', 'data-wiki-home-open',

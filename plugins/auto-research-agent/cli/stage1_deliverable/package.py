@@ -17,6 +17,7 @@ from .common import (
 )
 from .core_records import extended
 from .records import _keys, validate_records
+from .review_provenance import annotate_manifests
 from .screening_records import extended as screened
 
 DOCX = {"status": "available", "reason": "python-docx present in declared runtime"}
@@ -240,7 +241,7 @@ def build(records_path, output, expected_records_sha256):
     generated = _render(records, manifests, output, views.REVIEW_FORMAT)
     generated.update(paper_files)
     generated["papers.jsonl"] = _jsonl(records["papers"])
-    generated["paper_manifest.jsonl"] = _jsonl(manifests)
+    generated["paper_manifest.jsonl"] = _jsonl(annotate_manifests(records, manifests))
     for name, data in generated.items():
         target = safe_path(output, name)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -342,7 +343,7 @@ def validate(root, expected_sha256, *, host_replay=None):
     generated = _render(records, manifests, root, review_format)
     generated.update(paper_files)
     generated["papers.jsonl"] = _jsonl(records["papers"])
-    generated["paper_manifest.jsonl"] = _jsonl(manifests)
+    generated["paper_manifest.jsonl"] = _jsonl(annotate_manifests(records, manifests))
     for name, data in generated.items():
         if safe_path(root, name).read_bytes() != data:
             raise DeliverableError("canonical-to-view semantic replay differs: " + name)
