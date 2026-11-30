@@ -609,6 +609,46 @@ class SavedStage1RecordsTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "execution-unknown")
         self.runner.assert_not_called()
 
+    def test_extra_source_check_refuses_before_the_first_registry_commit(self):
+        # register_source's check_current (original check, then the caller's
+        # check) is the only caller check before its intent commit: a caller
+        # check that refuses must leave no action row and no registry entry.
+        fixture = self.two_sources()
+        records, directory = fixture["pairs"][0]
+        source = records["sources"][0]
+        path = directory / "source/source-fetch-result.json"
+        calls = []
+
+        def owner_lost():
+            calls.append("extra")
+            raise SessionApiError("owner-lost", 409)
+
+        actions = self.intake.db.execute(
+            "SELECT COUNT(*) FROM intake_actions WHERE project=?", (fixture["ref"],)
+        ).fetchone()[0]
+        with self.assertRaises(SessionApiError) as failure:
+            self.producer.register_source(
+                fixture["ref"],
+                source_id=source["source_id"],
+                result_path=path,
+                expected_result_sha256=sha(path.read_bytes()),
+                access_note=source["access_note"],
+                expected_ledger_state_sha256=fixture["ledger"].state_hash(),
+                check_current=owner_lost,
+            )
+        self.assertEqual(failure.exception.code, "owner-lost")
+        self.assertEqual(calls, ["extra"])
+        self.assertEqual(
+            self.intake.db.execute(
+                "SELECT COUNT(*) FROM intake_actions WHERE project=?",
+                (fixture["ref"],),
+            ).fetchone()[0],
+            actions,
+        )
+        current = self.intake._load("alice", fixture["ref"])
+        self.assertEqual(current.get("stage1_saved_registries", {}), {})
+        self.runner.assert_not_called()
+
     def test_yielded_guard_check_refuses_before_admission(self):
         fixture = self.two_sources()
         principal = self.intake._principal("alice-token")
