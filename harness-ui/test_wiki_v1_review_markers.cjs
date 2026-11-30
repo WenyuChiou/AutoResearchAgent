@@ -135,6 +135,21 @@ test('live candidates: an agent decision shows the agent marker and no human wor
   noHuman(strip(html), lang, 'candidate table');
  }
 });
+// A list row carries only current_decision (project_stage1_library_http.py:91): an agent decision a person then confirmed shows as
+// 「人工筛选」 there. The column header says the row is the latest decision only and the full record is on the paper (zh, en, tw).
+// (A row-level "earlier agent decision" hint needs a backend flag on the list row; not done here.)
+test('live candidates: the screening column says it shows only the latest decision, the full record is on the paper (zh, en, tw)', () => {
+ const want = {zh: '此列只显示最近一次决定，完整记录见单篇', en: 'This column shows only the latest decision; the full record is on each paper', tw: '此欄只顯示最近一次決定，完整紀錄見單篇'};
+ for (const lang of LANGS) {
+  const h = live(lang);
+  h.rt.library.rows[0].current_decision = {event_id: 'e2', actor_type: 'human', new_decision: 'include'};
+  const html = h.run('wsCandidatePanel()');
+  const head = html.match(/<thead>[\s\S]*?<\/thead>/)[0];
+  assert.match(head, /data-ws-latest-only/, lang);
+  assert.ok(strip(head).includes(want[lang]), `${lang}: ${strip(head)}`);
+  assert.ok(!head.includes('⁠'), `no Simplified fallback in ${lang}`);
+ }
+});
 test('the paper process: 「现在」 names who decided (agent, then a person who confirmed)', () => {
  for (const lang of LANGS) {
   const h = live(lang);

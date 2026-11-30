@@ -1566,6 +1566,7 @@ const v1Text = {
  "点「继续」从停下的地方接着跑。": {en:"Press Continue to pick up where it stopped.", tw:"按「繼續」從停下的地方接著跑。"},
  "已停下": {en:"Stopped", tw:"已停下"},
  "现在不能续跑，原因代码见技术细节。": {en:"It cannot resume now; the reason code is in the technical details.", tw:"現在不能續跑，原因代碼見技術細節。"},
+ "此列只显示最近一次决定，完整记录见单篇": {en:"This column shows only the latest decision; the full record is on each paper", tw:"此欄只顯示最近一次決定，完整紀錄見單篇"},
  "人工筛选": {en:"Screened by a person", tw:"人工篩選"},
  "代理筛选 · 未经人工审阅": {en:"Agent-screened · not reviewed by a person", tw:"代理篩選 · 未經人工審閱"},
  "代理筛选 · 人工已确认": {en:"Agent-screened · confirmed by a person", tw:"代理篩選 · 人工已確認"},
