@@ -454,7 +454,15 @@ const REAL_LONG_POLICY={
  sourceFollowup:{mode:'hold'},
  // A job in flight whose kind the page cannot tell (a model job whose models.jobs row is missing, or an operation the page does not know):
  // treated as the strictest kind, and the hold bar says so.
- unknown:{mode:'hold'}
+ unknown:{mode:'hold'},
+ // Stage 1 batch reading: the background continuation (progression status 'running', cc/stage1-run-grant-background-20261129,
+ // wiki_project_progression.py:344). It is a reading job: every step it takes is a model reading, a source fetch or its parse, run on the
+ // Host with the same 2 s source guard, and it takes the intake lock for each step's snapshot (wiki_project_progression_http.py:443, under
+ // host.projects._lock). The page learns of each fetch it starts only from the next overview, and that overview read is the exposure, so
+ // the whole run is held. Only the progression status read itself goes out during it (real-gate.js realBatchStatusRead): the backend skips
+ // the ledger replay while a run is live (wiki_project_progression_http.py:479-483) and the page needs it to see the run end.
+ // Limit: the grant's expires_at (the run stops at deadline-exhausted, :447-450), re-checked like any hold.
+ batch:{mode:'hold'}
 };
 // The values below are the backend's; fixtures/long_job_shapes.json holds the shapes and test_long_job_shapes.py checks them against the code.
 const REAL_FOLLOWUP_ACTIVE=['processing-intent','parser-observation-saved']; // project_source_saved_pipeline.py:149, :186 (final: source-core-registered :281, execution-unknown :299)
@@ -513,7 +521,26 @@ function realLongJobs(){
   if(jobs.length)out.push({kind:'bootstrap',key:'bootstrap:'+jobs.map(j=>j.key).join(','),until:null,estimated:false});
   else if(pending.length||REAL_QUERY_ACTIVE.some(status=>stage==='query-action-'+status))out.push({kind:'query',key:'query',until:null,estimated:false});
  }
+ // A background batch reading of this project, from the last progression answer (wiki-stage1-ops.js wsProg); held until the grant expires
+ // (run.budget.grant.expires_at, epoch seconds, wiki_project_progression_http.py:614-632), or the fallback when the answer has no grant.
+ const prog=typeof wsProg==='function'?wsProg():null;
+ if(prog&&prog.state==='read'&&prog.value?.status===REAL_BATCH_RUNNING){
+  const expires=realUnixSeconds(prog.value.run?.budget?.grant?.expires_at);
+  out.push({kind:'batch',key:'batch:'+rt.ref,until:expires!==null?expires*1000+REAL_HOLD_GRACE_S*1000:null,estimated:expires===null});
+ }
  return out;
+}
+const REAL_BATCH_RUNNING='running'; // wiki_project_progression.py:344, :487 (fixtures/batch_reading_status_shapes.json)
+// Called after every progression answer (wiki-stage1-ops.js wsProgHold): a running batch puts its hold in the shared list at once (other
+// tabs see it too); when the answer is no longer running the hold is dropped and the overview is read once.
+function realBatchSync(){
+ realHoldsLoad();
+ const ref=rt.ref,key='batch:'+ref,now=Date.now(),job=realLongJobs().find(j=>j.kind==='batch');
+ if(job){
+  const old=realHolds.get(key),until=job.until!==null?Math.max(job.until,now):old&&old.until>now?old.until:now+REAL_HOLD_FALLBACK_S*1000;
+  realHolds.set(key,{ref,kind:'batch',until,estimated:job.estimated,origin:'progression',afterRead:false});
+ }else if(realHolds.has(key)){realHolds.delete(key);realReadDue=true;}
+ realHoldsSave();
 }
 const realIsHold=kind=>REAL_LONG_POLICY[kind]?.mode==='hold';
 // Hold entries are kept for the whole Host (not per project) and in localStorage (every tab sees them, and they survive F5; real-gate.js).
