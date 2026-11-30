@@ -423,6 +423,23 @@ class ProjectModelTests(unittest.TestCase):
             "result": {"answers": {"scope": {"answers": ["Retain original topic"]}}},
         }
 
+    def test_plan_search_prompt_states_id_charset_rule(self):
+        from research_workspace_native.project_model import _prompt
+
+        text = _prompt(
+            "plan-search", {"brief": {"original_description": "x"}}, "2026-01-01"
+        )
+        for field in ("plan_id", "concept_id", "cluster_id", "family_id"):
+            self.assertIn(field, text)
+        self.assertIn(
+            "lowercase letters, digits, hyphens only, starting with a letter; "
+            "no underscore. Good: plan-1. Bad: plan_1.",
+            text,
+        )
+        self.assertIn("concept_ids items", text)
+        other = _prompt("suggest-topic", {"brief": {}}, "2026-01-01")
+        self.assertNotIn("Good: plan-1", other)
+
     def test_draft_topic_prose_preserves_brief_and_durable_intent_then_history_only(
         self,
     ):

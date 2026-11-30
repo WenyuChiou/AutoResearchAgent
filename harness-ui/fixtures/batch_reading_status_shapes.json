@@ -1,0 +1,126 @@
+{
+ "about": "Shapes of the Stage 1 batch-reading (background continuation) status the V1 page reads from GET/POST /api/projects/{ref}/progression. Read from the backend branch cc/stage1-run-grant-background-20261129 at commit 24f27d1e136c22625382060234522f76245301c2, PR #599 (not merged into main when this file was written; the three files are byte-identical to ecc22ee9, where they were first read, and to abfba9b9). Every shape names the file:line in that commit (paths under harness-ui/). test_batch_reading_status_shapes.py checks the key sets and status values against the backend code when those files are in the working tree (or in BATCH_STATUS_BACKEND_DIR); test_wiki_v1_batch_status.cjs runs the page on these shapes.",
+ "backend": {"branch": "cc/stage1-run-grant-background-20261129", "commit": "24f27d1e136c22625382060234522f76245301c2", "pr": 599,
+  "files": ["harness-ui/wiki_project_progression.py", "harness-ui/wiki_progression_attempts.py", "harness-ui/wiki_project_progression_http.py"]},
+ "conventions": {
+  "field_data": "No value from a real run is kept. Refs, keys and hashes are placeholders of the right type: project 'p' (the page harness project), work ids 'w1'/'w2', 64-hex 0...0NN, grant_ref stage1-run-grant-<32 hex>. Numbers are illustrative.",
+  "times": "`times` lists [dotted path, format, seconds from now] that the page test rewrites relative to its clock: unix = epoch seconds (the grant issuer's clock), iso = datetime.isoformat() with +00:00 (wiki_progression_attempts.py:52-53 _now)."
+ },
+ "statuses": {
+  "about": "Every top-level status the progression route can return. Background-slot statuses: wiki_project_progression.py:344 running, :346 saved/stopped, :348 stopped/not-started, :364 stopped (unsettled claim), :487 running (POST that started an attempt). Precondition statuses (no run object): :203 waiting-for-project-scope, :210/:299 waiting-for-predecessor, :248/:426 waiting-for-spending-grant; :569 in-progress (another POST for the same project is being handled, no run object); :302 saved (all stages saved, no run object). execution-unknown (:238, :265, :293) remains for a stage without a background step.",
+  "background": ["running", "stopped", "saved", "not-started"],
+  "precondition": ["waiting-for-project-scope", "waiting-for-predecessor", "waiting-for-spending-grant", "in-progress"],
+  "other": ["execution-unknown"]
+ },
+ "shapes": {
+  "running": {
+   "sources": [
+    "wiki_project_progression.py:334-399 _view (live=True): status running :344; run dict :386-395 (attempt, attempts_used, attempts_max, stop, resumable, resume_blocked, **inspected['run']); return :397-399 adds status and status_version",
+    "wiki_project_progression.py:413-417 _background: a GET (advance=False) or a POST while an attempt runs returns the view with started=False",
+    "wiki_project_progression.py:197 output keys project_ref, execution_authorized, stages; :205 input_version; :229 stage and key",
+    "wiki_progression_attempts.py:128-151 public (live, not ended): status running, OUTCOME_FIELDS :27-38 are None",
+    "wiki_project_progression.py:372 resume_blocked {code: stage-progression-attempt-running} while live",
+    "wiki_project_progression_http.py:659-670 inspect run: papers :633-641, current_step :595-600, budget :614-632, time_estimate :44-65"
+   ],
+   "times": [["run.attempt.started_at", "iso", -120], ["run.budget.grant.issued_at", "unix", -120], ["run.budget.grant.expires_at", "unix", 3480]],
+   "answer": {
+    "project_ref": "p", "execution_authorized": false, "stages": {}, "input_version": 1, "stage": "stage1",
+    "key": "auto-0000000000000000000000000000000000000000000000000000000000000001",
+    "status": "running", "status_version": "1-41-87-1", "started": false,
+    "run": {
+     "attempt": {"number": 1, "run_id": "auto-0000000000000000000000000000000000000000000000000000000000000001-a1", "started_at": "2000-01-01T00:00:00+00:00", "ended_at": null, "elapsed_seconds": null,
+      "status": "running", "reason": null, "work_ref": null, "operation": null, "error_code": null, "action_count": null, "slices": null, "state_sha256": null},
+     "attempts_used": 1, "attempts_max": 32, "stop": null, "resumable": false,
+     "resume_blocked": {"code": "stage-progression-attempt-running"},
+     "papers": {"done": 1, "readings_registered": 1, "total_known": 3, "agent_screening_decisions": 1, "agent_pending_decisions": 0, "agent_evidence_claims": 2},
+     "current_step": {"operation": "model-operation", "key": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "status": "running", "work_ref": "w2"},
+     "budget": {"actions": {"used": 6, "max": 64}, "model_calls": {"used": 2, "max": 4}, "source_reads": {"used": 1, "max": 4}, "search_calls": {"used": 1, "max": 3}, "seconds": {"used": 600, "max": 1200},
+      "grant": {"status": "active", "grant_ref": "stage1-run-grant-00000000000000000000000000000003", "issued_at": 1000, "expires_at": 4600, "remaining_seconds": 3480, "elapsed_seconds": 120, "max_seconds": 3600},
+      "history_actions": {"used": 31, "max": 256}},
+     "time_estimate": {"papers_to_process": 2, "papers_basis": "known-works-minus-registered-readings", "per_paper_seconds": 300,
+      "assumption": "about 4-5 min model reading plus source fetch per paper; not measured on real data",
+      "estimated_seconds": 600, "available_seconds": 3480, "max_grant_seconds": 10800, "exceeds_available": false, "exceeds_max_grant": false, "blocks": false}
+    }
+   }
+  },
+  "started": {
+   "sources": ["wiki_project_progression.py:479-491 _background after self._runs.start: the live view plus status running, started True, attempt_number, message started-running-in-background (POST reply)"],
+   "base": "running",
+   "merge": {"started": true, "attempt_number": 1, "message": "started-running-in-background"}
+  },
+  "stopped_blocked": {
+   "sources": [
+    "wiki_project_progression.py:346 stopped (last attempt ended, not saved); stop :350-361 = {reason, work_ref, operation, error_code} of the attempt",
+    "wiki_progression_attempts.py:139-144 public (ended): ended fields copied from the saved end record",
+    "wiki_project_progression_http.py:656-658 resume_blocked stage1-run-resume-outcome-unknown with the job fields :120-126 (lane, job_ref, work_ref, job_status, outcome)"
+   ],
+   "base": "running",
+   "merge": {"status": "stopped", "status_version": "1-44-90-0",
+    "run": {
+     "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null, "action_count": 6, "slices": 6, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
+     "stop": {"reason": "durable-action-failed-or-unknown", "work_ref": "w2", "operation": "model-operation", "error_code": null},
+     "resumable": false,
+     "resume_blocked": {"code": "stage1-run-resume-outcome-unknown", "lane": "model", "job_ref": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "work_ref": "w2", "job_status": "failed-or-unknown", "outcome": "unknown"},
+     "current_step": {"operation": "model-operation", "key": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "status": "failed-or-unknown", "work_ref": "w2"}
+    }}
+  },
+  "stopped_resumable": {
+   "sources": [
+    "wiki_project_progression.py:346, :350-361 stopped; :379-387 blocker None -> resumable True (:390), resume_blocked None",
+    "wiki_progression_attempts.py:315-316 reason host-stopped-before-step-boundary (Host shutdown while a step ran; NEUTRAL_STOPS :26)"
+   ],
+   "base": "running",
+   "merge": {"status": "stopped", "status_version": "1-44-90-0",
+    "run": {
+     "attempt": {"ended_at": "2000-01-01T00:02:22+00:00", "elapsed_seconds": 142.3, "status": "stopped", "reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null, "action_count": 3, "slices": 3, "state_sha256": "0000000000000000000000000000000000000000000000000000000000000004"},
+     "stop": {"reason": "host-stopped-before-step-boundary", "work_ref": null, "operation": null, "error_code": null},
+     "resumable": true, "resume_blocked": null
+    }}
+  },
+  "saved": {
+   "sources": ["wiki_project_progression.py:219-225 a saved stage result; :302 status saved with no run object (the GET after the attempt saved the delivery)"],
+   "answer": {"project_ref": "p", "execution_authorized": false, "stages": {"stage1": {"status": "saved", "result_sha256": "0000000000000000000000000000000000000000000000000000000000000005"}}, "input_version": 1, "status": "saved"}
+  },
+  "in_progress": {
+   "sources": ["wiki_project_progression.py:566-571 advance: another POST for this project is being handled; no run object"],
+   "answer": {"project_ref": "p", "status": "in-progress", "execution_authorized": false}
+  },
+  "refused": {
+   "sources": ["wiki_project_progression_http.py:780-783 a SessionApiError reply: {error: code, **error.extra}; wiki_progression_attempts.py:46-49 refusal() is HTTP 409 with extra; wiki_project_progression.py:434-439 the POST raises the same blocker the readback lists"],
+   "http_status": 409,
+   "answer": {"error": "stage1-run-resume-outcome-unknown", "lane": "model", "job_ref": "stage1-run-action-0000000000000000000000000000000000000000000000000000000000000002", "work_ref": "w2", "job_status": "failed-or-unknown", "outcome": "unknown"}
+  }
+ },
+ "resume_blocked_codes": {
+  "about": "Codes of run.resume_blocked and of a 409 POST error, with where they are written.",
+  "stage-progression-attempt-running": "wiki_project_progression.py:372",
+  "stage-progression-claim-unsettled": "wiki_project_progression.py:375",
+  "stage1-run-resume-outcome-unknown": "wiki_project_progression_http.py:658",
+  "stage1-run-resume-blocked-same-stop": "wiki_progression_attempts.py:124",
+  "stage1-run-resume-attempts-exhausted": "wiki_progression_attempts.py:118",
+  "stage1-run-grant-actions-exhausted": "wiki_project_progression_http.py:652",
+  "stage1-run-grant-unavailable": "wiki_project_progression_http.py:29",
+  "stage1-run-grant-stale": "wiki_project_progression_http.py:30",
+  "stage1-run-grant-expired": "wiki_project_progression_http.py:31",
+  "stage1-run-grant-revoked": "wiki_project_progression_http.py:32",
+  "stage1-run-grant-verification-required": "wiki_project_progression_http.py:646-648 (grant not active and the summary has no reason)"
+ },
+ "native_stop_reasons": {
+  "about": "Stop reasons the native Stage 1 loop writes and the attempt passes through (wiki_project_progression_http.py:474 stop(reason)); file plugins/auto-research-agent/cli/research_workspace_native/project_stage1_continuation.py on main.",
+  "no-next-action": "project_stage1_continuation.py:362, :372",
+  "stale-frontier": "project_stage1_continuation.py:416",
+  "handler-failed": "project_stage1_continuation.py:446"
+ },
+ "stop_reasons": {
+  "about": "run.stop.reason / run.attempt.reason values the page names in words; anything else is shown as the raw code. durable-action-<status> is a prefix (wiki_project_progression_http.py:362; the job status follows).",
+  "no-next-action": "research_workspace_native/project_stage1_continuation.py:362, :372 (slice reason, passed through by wiki_project_progression_http.py:474 stop(reason))",
+  "host-stopped": "wiki_project_progression_http.py:443 (should_stop at a step boundary)",
+  "host-stopped-before-step-boundary": "wiki_progression_attempts.py:316",
+  "host-restarted": "wiki_progression_attempts.py:149, :229",
+  "attempt-failed": "wiki_progression_attempts.py:266 (error_code is the exception class, :267)",
+  "attempt-record-missing": "wiki_project_progression.py:356",
+  "dispatch-claim-": "wiki_project_progression.py:366 (prefix; the claim receipt status follows)",
+  "deadline-exhausted": "wiki_project_progression_http.py:450",
+  "grant-action-limit-exhausted": "wiki_project_progression_http.py:447"
+ }
+}
