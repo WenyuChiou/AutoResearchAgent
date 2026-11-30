@@ -694,10 +694,13 @@ function wsAckCapped(truncation) {
  return Number.isSafeInteger(truncation.limit) && Number.isSafeInteger(truncation.unknown_total_result_count) && truncation.unknown_total_result_count >= truncation.limit;
 }
 // Why a query the backend calls truncated cannot be confirmed, and what is possible instead; null when it can be, or is not truncated.
-//  cap  - a source with no total filled the cap. A receipt saying "no" changes nothing (rounds.py:249-252), the round stays incomplete
-//         (rounds.py:178, policy.py:179). What the backend allows: close the round and open the next one (project_stage1_coverage.py:114-115,
-//         121-122, within max_rounds), then run the planned query again; the latest result of a planned query is the one that counts
-//         (policy.py:123-126, 135-136).
+//  cap  - a source with no total filled the cap. A receipt saying "no" changes nothing (rounds.py:249-252) and the round stays
+//         incomplete (rounds.py:178, policy.py:179). There is no way out inside this run: the plan is bound once (run.py:48,
+//         rounds.py:312-313, no search may precede it), a planned query's arguments come from the bound plan alone (rounds.py:87-101)
+//         and its cap from the service (project_stage1.py:72,308), every round must attempt every planned query (rounds.py:151-170 summary, missing_planned_ids,
+//         policy.py:123-126), so another round repeats the same query with the same cap. The only route that changes a query is a new
+//         input version with a new plan (project_intake.py:682 revise), which this page does not offer (v1-real-data-gaps-1128 缺口 31).
+//         So the page names no round, no rerun and no workaround.
 //  none - nothing proves a cut and nothing reached the cap: there is nothing to confirm. A receipt saying "no" makes it not-truncated
 //         (rounds.py:259-270; the receipt branch accepts truncated false, project_stage1_coverage.py:283-297).
 function wsAckWhy(truncation) {
@@ -705,7 +708,7 @@ function wsAckWhy(truncation) {
  if (wsAckCapped(truncation)) return {
   status: v1t('只读了前面的结果（不能靠确认通过）'),
   reason: v1t('有来源没给 provider 总数，读满了结果上限（{limit} 条），后台无法判断还剩多少，所以不能靠确认通过；这条查询会让本轮保持未完成。', {limit: truncation.limit}),
-  next: v1t('把回执改成「否」没有用，后台仍按读满上限算。能走的路：关闭本轮，开启下一轮（受轮数上限限制），再执行这条已规划的检索，以最新一次的结果为准。')};
+  next: v1t('这条检索在当前计划下无法通过覆盖门；当前版本没有在已绑定计划上修改这条检索的入口，需要重新规划（新课题或新计划）后再跑。')};
  return {
   status: v1t('还不能判断是否读全（不能靠确认通过）'),
   reason: v1t('没有 provider 总数证明这条被截断，所以没有可确认的截断。'),

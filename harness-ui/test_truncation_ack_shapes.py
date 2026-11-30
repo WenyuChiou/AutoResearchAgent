@@ -191,8 +191,9 @@ class MultiBackend(unittest.TestCase):
             ledger.receipt(query, truncated=False, note="synthetic note")
             after, _ = self.offer(ledger, query)
             outcomes[name] = after["document"]["truncation"]["status"]
-        # the next steps the page names: a receipt saying "no" resolves a query with no evidence of a cut (rounds.py:268-270)
-        # and does nothing for one where a source with no total filled the cap (rounds.py:249-252)
+        # what the page says: a receipt saying "no" resolves a query with no evidence of a cut (rounds.py:268-270) and does
+        # nothing for one where a source with no total filled the cap (rounds.py:249-252); for that one the page names no way out,
+        # because the bound plan cannot be revised (see the test below)
         self.assertEqual(outcomes, {"multi_backend": "accepted", "known_and_capped": "truncated", "unknown_below_cap": "not-truncated"})
 
 
@@ -359,6 +360,19 @@ class Notes(unittest.TestCase):
             length = len(matches[0].read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(int(last or first), length, f"{path}:{first}-{last}")
 
+
+    def test_the_bound_plan_cannot_be_revised_so_the_page_names_no_rerun_or_next_round(self):
+        # The page says a cap-filled query has no way through inside this plan. That rests on these facts of the backend:
+        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/run.py", 48))
+        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/rounds.py", 312))
+        self.assertIn('"plan-must-precede-search"', line_of("stage1_coverage/rounds.py", 313))
+        callers = sorted(str(p.relative_to(CLI)).replace("\\", "/") for p in CLI.rglob("*.py") if ".bind_plan(" in p.read_text(encoding="utf-8"))
+        self.assertEqual(callers, ["research_workspace_native/project_stage1.py", "research_workspace_native/project_stage1_queries.py", "stage1_coverage/__main__.py"],
+                         "bind_plan is only called when a ledger is created: a new entry here means the page's wording must be revisited")
+        self.assertIn("def revise", line_of("research_workspace_native/project_intake.py", 682), "the only route that changes a query is a new input version")
+        self.assertIn("self.limit", line_of("research_workspace_native/project_stage1.py", 308), "the cap is the service's, not per query")
+        cap = FIXTURE["receipt_offer"]["cases"]["known_and_capped"]["document"]["truncation"]
+        self.assertGreaterEqual(cap["unknown_total_result_count"], cap["limit"])
 
 if __name__ == "__main__":
     unittest.main()

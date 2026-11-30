@@ -217,11 +217,14 @@ test('request: a button forged onto a query that cannot be confirmed sends nothi
 });
 
 // ---------- why a query cannot be confirmed, and what to do (review 1129 P2-1) ----------
+// Review 1129 (targeted): with the plan bound once, a rerun has the same arguments and every round must run it, so a cap-filled query
+// is not helped by another round or another run. The page names no such way out.
+const NO_ROUTE = /开下一轮|開下一輪|開啟下一輪|下一轮|下一輪|再执行|再執行|重新执行|重新執行|关闭本轮|關閉本輪|next round|open the next|run (this|it|the)[^.]* again|run again|rerun|re-run/i;
 const WHY = {
  cap: {
   status: {zh: '只读了前面的结果（不能靠确认通过）', en: 'Only the first results were read (cannot pass by acknowledgment)', tw: '只讀了前面的結果（不能靠確認通過）'},
   reason: {zh: /读满了结果上限（1 条）.*不能靠确认通过.*本轮保持未完成/, en: /filled the cap of 1.*cannot pass by acknowledgment.*round stays incomplete/, tw: /讀滿了結果上限（1 條）.*不能靠確認通過.*本輪保持未完成/},
-  next: {zh: /把回执改成「否」没有用.*关闭本轮，开启下一轮.*再执行这条已规划的检索，以最新一次的结果为准/, en: /Setting the receipt to No does not help.*close this round, open the next one.*run this planned query again; the latest result counts/, tw: /把回執改成「否」沒有用.*關閉本輪，開啟下一輪.*再執行這條已規劃的檢索，以最新一次的結果為準/}
+  next: {zh: /这条检索在当前计划下无法通过覆盖门；当前版本没有在已绑定计划上修改这条检索的入口，需要重新规划（新课题或新计划）后再跑/, en: /Under the current plan this query cannot pass the coverage gate.*no way to change a query on a plan that is already bound.*planned again \(a new topic or a new plan\)/, tw: /這條檢索在目前計畫下無法通過覆蓋門檻；目前版本沒有在已綁定計畫上修改這條檢索的入口，需要重新規劃（新課題或新計畫）後再跑/}
  },
  none: {
   status: {zh: '还不能判断是否读全（不能靠确认通过）', en: 'Cannot tell yet whether it was read to the end (cannot pass by acknowledgment)', tw: '還不能判斷是否讀全（不能靠確認通過）'},
@@ -239,6 +242,7 @@ test('cannot confirm: the state, the reason and the next step are written per re
    assert.ok(!text.includes(wrong[lang]), `${lang}/${name}: it does not say "not yet confirmed", which reads as if it still can be`);
    assert.match(text, want.reason[lang], `${lang}/${name}: reason\n${text}`);
    assert.match(text, want.next[lang], `${lang}/${name}: next step\n${text}`);
+   if (kind === 'cap') assert.ok(!NO_ROUTE.test(text), `${lang}/${name}: the page must not suggest a round or a rerun, the backend has no such way out\n${text}`);
    assert.ok(!html.includes('coverage-ack'), `${lang}/${name}: no confirm control`);
    assert.ok(!html.includes(MARK), `${lang}/${name}: no fallback text`);
    // the offer list carries the same wording
