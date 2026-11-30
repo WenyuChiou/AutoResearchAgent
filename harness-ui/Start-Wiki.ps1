@@ -91,6 +91,7 @@ param(
     [string]$MaterialsRoot = '',
     [string]$ConfirmReal = '',
     [switch]$EnableRunGrant,
+    [ValidateRange(1, 300)][int]$SourceCapSeconds = 300,
     [switch]$PrintCommand
 )
 
@@ -657,7 +658,8 @@ function Get-RunArgs {
         $text += ' --stage1-query-runtime "' + $RealQueryRuntime + '" --stage1-query-runtime-sha256 ' + $RealSha +
             ' --stage1-materials-root "' + $RealMaterials + '"' +
             ' --enable-public-sources --enable-content-model --model ' + $Model +
-            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '"'
+            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '"' +
+            ' --source-cap-seconds ' + $SourceCapSeconds
         if ($EnableRunGrant) { $text += ' --enable-stage1-run' }
     }
     return $text
