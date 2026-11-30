@@ -997,5 +997,5 @@ document.addEventListener('click',async e=>{
   }
  }catch(error){rt.error=error.message;if(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart)livePaint();else if(realReqSeq!==reqStart)realActEnd(realActSet({id:actId,ref:rt.ref,tail:'',state:'fail',kind:'read',code:error.message,t0:Date.now()}),{}),livePaint();else realActNotSent(actId,'','invalid',error.message);}
 },true);
-// The confirmed stop request is sent by the same function the click used (kept at the end of the file: the request snapshot compares calls in order).
+// The confirmed stop request is sent by the same function the click used (listed in the request snapshot's ADDED_WRITES).
 function realPostAgain(tail,body,ref){return livePost(tail,body,ref);}

@@ -170,4 +170,126 @@ function callsOf(src, callees) {
  return out;
 }
 
-module.exports = {strip, pair, functionsOf, blocksOf, undefinedTriggers, callsOf};
+// The request an argument text describes, without the parts that do not change the request: spacing, comments, the names of
+// local variables, the quote style and template-string-versus-concatenation. Literal text is kept, a local name becomes `·`,
+// property names, object keys, called function names and the operators are kept:
+//   'stage1/x/'+p.input_version   and   `stage1/x/${proj.input_version}`   ->  `stage1/x/${·.input_version}`
+//   {...liveBound(),offer_ref:row.offer.offer_ref}                         ->  {...liveBound(),offer_ref:·.offer.offer_ref}
+// A shorthand key ({ref}) is a key and kept. A `+` chain with a string literal in it is read as one string; anything else is
+// rendered token by token. Limits: `a.b` and `a?.b` stay different; a parenthesised concatenation stays in its parentheses;
+// two local names swapped (f(a,b) -> f(b,a)) look the same.
+const KEEP = new Set(['true', 'false', 'null', 'undefined', 'this', 'typeof', 'new', 'void', 'in', 'of', 'instanceof', 'await', 'async',
+ 'function', 'return', 'NaN', 'Infinity', 'JSON', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Math', 'Date', 'Promise', 'Error',
+ 'encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'window', 'document', 'location', 'URLSearchParams', 'Set', 'Map', 'globalThis']);
+const PUNCT = ['...', '===', '!==', '**=', '??=', '||=', '&&=', '?.', '==', '!=', '<=', '>=', '&&', '||', '??', '=>', '**', '++', '--', '+=', '-='];
+const LOW = new Set(['?', ':', '||', '&&', '??', '===', '!==', '==', '!=', '<', '>', '<=', '>=', '=', '=>', 'in', 'instanceof', '+=', '-=']);
+function tokensOf(text) {
+ const out = [];
+ let i = 0;
+ const strUntil = q => { // a quoted string from i (the quote); returns the text with simple escapes undone
+  let k = i + 1, s = '';
+  while (k < text.length && text[k] !== q) { if (text[k] === '\\') { s += text[k + 1]; k += 2; } else s += text[k++]; }
+  i = k + 1; return s;
+ };
+ const template = () => { // from i (the backtick): parts are strings and {tokens}
+  const parts = [];
+  let k = i + 1, s = '';
+  while (k < text.length && text[k] !== '`') {
+   if (text[k] === '\\') { s += text[k + 1]; k += 2; continue; }
+   if (text[k] === '$' && text[k + 1] === '{') {
+    let depth = 1, j = k + 2;
+    while (j < text.length && depth) { // the end of ${ ... } (strings inside are skipped)
+     const c = text[j];
+     if (c === '{') depth++; else if (c === '}') depth--;
+     else if (c === '"' || c === "'" || c === '`') { const q = c; j++; while (j < text.length && text[j] !== q) { if (text[j] === '\\') j++; j++; } }
+     if (depth) j++;
+    }
+    parts.push(s, {tokens: tokensOf(text.slice(k + 2, j))}); s = ''; k = j + 1; continue;
+   }
+   s += text[k++];
+  }
+  parts.push(s); i = k + 1; return parts;
+ };
+ while (i < text.length) {
+  const c = text[i];
+  if (/\s/.test(c)) { i++; continue; }
+  if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue; }
+  if (c === '/' && text[i + 1] === '*') { const e = text.indexOf('*/', i + 2); i = e < 0 ? text.length : e + 2; continue; }
+  if (c === '"' || c === "'") { out.push({t: 'str', parts: [strUntil(c)]}); continue; }
+  if (c === '`') { out.push({t: 'str', parts: template()}); continue; }
+  const word = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+  if (word) { out.push({t: 'id', v: word[0]}); i += word[0].length; continue; }
+  const num = /^(?:0[xX][\da-fA-F]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)/.exec(text.slice(i));
+  if (num) { out.push({t: 'num', v: num[0]}); i += num[0].length; continue; }
+  const p = PUNCT.find(x => text.startsWith(x, i)) || c;
+  out.push({t: 'p', v: p}); i += p.length;
+ }
+ return out;
+}
+function groupsOf(tokens) { // nest (...), [...], {...} into {t:'g', open, items}
+ const root = {items: []}, stack = [root];
+ for (const tok of tokens) {
+  if (tok.t === 'p' && '([{'.includes(tok.v)) { const g = {t: 'g', open: tok.v, items: []}; stack.at(-1).items.push(g); stack.push(g); }
+  else if (tok.t === 'p' && ')]}'.includes(tok.v) && stack.length > 1) stack.pop();
+  else stack.at(-1).items.push(tok);
+ }
+ return root.items;
+}
+const CLOSE = {'(': ')', '[': ']', '{': '}'};
+function renderString(parts) {
+ return '`' + parts.map(p => typeof p === 'string' ? p.replace(/[`\\]/g, '\\$&').replace(/\$\{/g, '\\${') : '${' + p.text + '}').join('') + '`';
+}
+function renderItems(items, brace) { // a comma list
+ const segments = [[]];
+ for (const it of items) { if (it.t === 'p' && it.v === ',') segments.push([]); else segments.at(-1).push(it); }
+ return segments.map(seg => renderSegment(seg, brace)).join(',');
+}
+function renderSegment(seg, brace) {
+ if (brace && seg.length === 1 && seg[0].t === 'id') return seg[0].v; // shorthand key {ref}
+ const pieces = [[]], ops = [];
+ for (const it of seg) { if ((it.t === 'p' || it.t === 'id') && LOW.has(it.v)) { ops.push(it.v); pieces.push([]); } else pieces.at(-1).push(it); }
+ let out = '';
+ pieces.forEach((piece, n) => { out += renderPiece(piece, brace && n === 0 && ops[0] === ':') + (n < ops.length ? (/^\w/.test(ops[n]) ? ' ' + ops[n] + ' ' : ops[n]) : ''); });
+ return out;
+}
+function renderPiece(piece, isKey) {
+ const operands = [[]];
+ let plain = true;
+ for (const it of piece) {
+  if (it.t === 'p' && it.v === '+') operands.push([]);
+  else { if (it.t === 'p' && ['-', '*', '/', '%', '**'].includes(it.v)) plain = false; operands.at(-1).push(it); }
+ }
+ if (plain && operands.length > 1 && operands.every(o => o.length) && operands.some(o => o.length === 1 && o[0].t === 'str')) {
+  const parts = [];
+  for (const o of operands) {
+   if (o.length === 1 && o[0].t === 'str') o[0].parts.forEach(p => parts.push(typeof p === 'string' ? p : {text: renderItems(groupsOf(p.tokens), false)}));
+   else parts.push({text: renderTokens(o, false)});
+  }
+  const merged = [];
+  for (const p of parts) { if (typeof p === 'string' && typeof merged.at(-1) === 'string') merged[merged.length - 1] += p; else merged.push(p); }
+  return renderString(merged);
+ }
+ return renderTokens(piece, isKey);
+}
+function renderTokens(items, isKey) {
+ let out = '';
+ items.forEach((it, k) => {
+  const prev = items[k - 1], next = items[k + 1];
+  let s;
+  if (it.t === 'g') s = it.open + renderItems(it.items, it.open === '{') + CLOSE[it.open];
+  else if (it.t === 'str') s = renderString(it.parts.map(p => typeof p === 'string' ? p : {text: renderItems(groupsOf(p.tokens), false)}));
+  else if (it.t === 'id') {
+   const property = prev && prev.t === 'p' && (prev.v === '.' || prev.v === '?.');
+   const called = next && next.t === 'g' && next.open === '(';
+   s = property || called || KEEP.has(it.v) || (isKey && items.length === 1) ? it.v : '·';
+  } else s = it.v;
+  if (/^[\w$]/.test(s) && /[\w$]$/.test(out)) out += ' ';
+  out += s;
+ });
+ return out;
+}
+function requestShape(text) {
+ return renderItems(groupsOf(tokensOf(text)), false);
+}
+
+module.exports = {strip, pair, functionsOf, blocksOf, undefinedTriggers, callsOf, requestShape};
