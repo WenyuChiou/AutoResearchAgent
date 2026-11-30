@@ -6,6 +6,12 @@ from stage1_ledger.bindings import claim_binding
 
 IDENTITY_FIELDS = {"title", "authors", "year", "identifier", "version"}
 TEXT_LEVELS = {"abstract", "full_text", "full-text", "primary_data_or_table"}
+# Assessor names the native agent services write for automated reviews.
+AGENT_ASSESSOR_PREFIXES = ("agent:", "ai:")
+
+
+def agent_assessor(assessor):
+    return isinstance(assessor, str) and assessor.startswith(AGENT_ASSESSOR_PREFIXES)
 
 
 class EvidenceReplay:
@@ -37,6 +43,14 @@ class EvidenceReplay:
             )
             require(
                 payload["version_id"] in work["version_ids"], "coverage-review-version"
+            )
+            # A self-declared human type cannot contradict an agent assessor.
+            require(
+                not (
+                    payload.get("assessor_type") == "human"
+                    and agent_assessor(payload["assessor"])
+                ),
+                "coverage-review-assessor-type-conflict",
             )
             clusters = {c["cluster_id"] for c in plan["proposal"]["clusters"]}
             require(

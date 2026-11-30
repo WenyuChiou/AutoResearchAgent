@@ -161,6 +161,16 @@ historical failures and unfinished attempts. Missing reasons or source records
 display as Unknown. The existing claim section preserves the recorded evidence
 relations independently of access and screening.
 
+Canonical 1.2 papers record who screened them in `reading_status` and
+`review_provenance` (see the table in
+`references/research-workspace/PROJECT_STAGE_CONTRACT.md`); the screening and
+claims CSVs, `paper_manifest.jsonl`, README and coverage record show the actor
+and per-decision counts. A 1.2 package generated before these fields still
+says `human-reviewed` in its files: that delivery predates reviewer markers,
+and the label does not mean a person reviewed the paper. Its files are never
+rewritten; readers display `reviewer-unrecorded-legacy` or replay the actor
+from the archived decision events.
+
 The provenance manifest binds canonical records, input, inventory, exporter,
 interpreter, installed dependencies and counts. Replay uses the public offline
 validator on a disposable relocated copy, checks historical validator evidence

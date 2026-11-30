@@ -361,13 +361,53 @@ An unscreened candidate has no invented `DecisionEvent`.
 null, metadata evidence level and Unknown reading/classification fields.
 They have no fabricated source receipt or claim. If a selected version already
 has a source attempt, claim or current review, missing registered reading still
-refuses delivery. Human-reviewed rows retain the original complete source and
-claim guards. The server compares the full library to its current Core
+refuses delivery. Rows with a registered reading retain the original complete
+source and claim guards. The server compares the full library to its current Core
 projection during production, registration, delivery and explicit recovery.
 Raw artifacts retain original refs and hashes, including historical versions.
 The exact complete Core journal is also archived and hash/chain checked;
 query, source and decision history cannot be shortened by rewriting counts.
 Legacy fully annotated `1.0/1.1` contracts remain unchanged.
+
+Each `1.2.0` paper also carries `review_provenance`, replayed from the bound
+decision history, claim verifiers, current coverage review and the saved
+reading registration. `reading_status` for a registered reading names who made
+the current screening decision:
+
+| `reading_status` | Rule (current decision; earlier decisions of the same work) |
+|---|---|
+| `human-screened` | Current decision is human; no earlier non-human decision. |
+| `agent-screened-unreviewed` | Current decision is an agent decision. |
+| `agent-screened-human-confirmed` | Current decision is human; the latest earlier non-human decision is an agent decision with the same value. |
+| `agent-screened-human-overridden` | Current decision is human; that agent decision had a different value. |
+| `human-screened-prior-actor-unrecorded` | Current decision is human; the latest earlier non-human decision has no recorded actor (not guessed to be an agent). |
+| `screening-actor-unrecorded` | The current decision has no recorded actor type. |
+
+README and `coverage_and_stop.md` count these per current decision
+(include, exclude, pending, not screened) and count claims by verifier.
+
+A coverage review without `assessor_type` or a reading registration without
+`registered_by` is reported as `unrecorded`, never as human. `assessor_type`
+is declared by the writing service, not bound to an authorization like a
+human `DecisionEvent`; write and replay only reject `human` for an assessor
+named `agent:` or `ai:`. `reading_registered_by` cannot be replayed from the
+package itself (the registry is not archived there).
+
+Packages written before these fields keep the historical `human-reviewed`
+label in their bytes; nothing on disk is rewritten. That label never meant a
+person reviewed the paper:
+
+- the Stage 2 import and the Stage 2 input context replay the screening actor
+  from the archived decision events (`basis:
+  derived-from-legacy-delivery-events`, reading registration `unrecorded`)
+  and add the limitations `stage1-delivery-predates-reviewer-markers` and
+  `reviewer-unrecorded-legacy`;
+- the Harness UI and project atlas display the raw label as
+  `reviewer-unrecorded-legacy` ("Reviewer not recorded (legacy format)");
+- a Stage 2 packet activated before this change still opens unchanged; its
+  saved reports replay byte for byte, and the next ideation snapshot adds an
+  unresolved notice that the label is not a human review. A new import never
+  writes the label.
 
 The graph, complete library, notes and bibliography consume the same saved
 Index. The existing project screening-library panel exposes the real discovery
