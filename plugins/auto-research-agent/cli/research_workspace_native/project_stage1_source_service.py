@@ -438,12 +438,17 @@ class ProjectStage1SourceService:
             self._tokens.pop(ref, None)
             self._identities.pop(ref, None)
 
-    def _current_scope(self, principal, ref, grant):
+    def _current_scope(self, principal, ref, grant, *, run_grant_checked=False):
         with _core_boundary():
-            return self._scope_snapshot(principal, ref, grant)
+            return self._scope_snapshot(
+                principal, ref, grant, run_grant_checked=run_grant_checked
+            )
 
-    def _scope_snapshot(self, principal, ref, grant):
-        run_adapter.check_grant(self, principal, ref, grant)
+    def _scope_snapshot(self, principal, ref, grant, *, run_grant_checked=False):
+        # run_grant_checked=True only from _saved_job_current, right after its
+        # run_adapter.check_job ran check_grant on this same grant object.
+        if not run_grant_checked:
+            run_adapter.check_grant(self, principal, ref, grant)
         state = self.intake._load(principal, ref)
         binding = self.intake.binding(ref)
         run, ledger, _ = self.stage1._ledger(state, binding)
@@ -906,7 +911,13 @@ class ProjectStage1SourceService:
                 "source-job-ledger-frontier-changed",
             )
         else:
-            _, ledger = self._current_scope(principal, ref, grant)
+            # check_job above already ran check_grant on this same grant, in
+            # this call, under the caller's project lock (every caller holds
+            # intake._lock; a run-grant revoke takes it too); only the clock
+            # comparison lies between. The execute proof stays in check_job.
+            _, ledger = self._current_scope(
+                principal, ref, grant, run_grant_checked=True
+            )
             _check(
                 ledger.state_hash() == job["binding"]["ledger_state_sha256"]
                 and sha((ledger.root / "stage_events.jsonl").read_bytes())
