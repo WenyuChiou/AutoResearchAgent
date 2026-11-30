@@ -4,7 +4,8 @@
 // job's guard waits only 2 s for it (portable_source_worker_profile.py:108; see REAL_LONG_POLICY in real-runtime.js).
 // Which requests take the lock (backend read for this gate):
 //   GET  /api/projects...            every project read (project_host.py:840-937; source routes project_stage1_source_http.py:36-44;
-//                                    progression wiki_project_progression_http.py:22; run grant wiki_stage1_run_grant_http.py:148)
+//                                    progression wiki_project_progression_http.py:22 (let through during a batch-only hold, see
+//                                    realBatchStatusRead below); run grant wiki_stage1_run_grant_http.py:148)
 //   GET  /api/v9/chat/state          harness_chat.py:372 status -> harness_chat_tools.py:110 projects.read
 //   GET  /api/v9/materials, /files/  materials_http.py:16-21 material_project -> projects.read (project_intake.py:736)
 //   POST /api/projects...            every project write goes through ProjectIntakeService._perform under the lock (project_intake.py:159)
@@ -66,10 +67,19 @@ function realGateHeld(kind,user){
  if(user===true){if(!rt.refreshConfirm){rt.refreshConfirm=true;livePaint();}}
  else if(!rt.autoReadHeld){rt.autoReadHeld=true;livePaint();}
 }
+// While the only holds are batch readings (REAL_LONG_POLICY.batch in real-runtime.js), the progression status read still goes out: it is
+// how the page sees the background run end (the backend skips the ledger replay while a run is live, wiki_project_progression_http.py
+// :479-483 on cc/stage1-run-grant-background-20261129). Any other hold in flight (a source fetch, a reading) holds it as before.
+const REAL_BATCH_STATUS=/^\/api\/projects\/[^\/?]+\/progression(?:[?]|$)/;
+function realBatchStatusRead(url,method,now=Date.now()){
+ if(String(method||'GET').toUpperCase()!=='GET'||!REAL_BATCH_STATUS.test(String(url)))return false;
+ const live=[...realHolds.values()].filter(hold=>hold.until>now);
+ return live.length>0&&live.every(hold=>hold.kind==='batch');
+}
 const realNativeFetch=typeof fetch==='function'?fetch:null;
 if(realNativeFetch)fetch=function(url,init){
  const kind=realGateKind(url,init&&init.method);
- if(kind&&realGateBlocked()){
+ if(kind&&realGateBlocked()&&!realBatchStatusRead(url,init&&init.method)){
   const error=new Error(kind==='read'?'read-held-by-long-job':'write-held-by-long-job');error.v1Held=true;
   const user=realUserRead>0;
   queueMicrotask(()=>{try{realGateHeld(kind,user);}catch(_){}});

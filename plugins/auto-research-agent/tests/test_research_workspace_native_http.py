@@ -545,31 +545,54 @@ class SessionHttpTests(unittest.TestCase):
 
     def test_local_verification_does_not_count_against_request_deadline(self):
         # A read whose marked local verification lasts past the request's own
-        # deadline still answers; each request has its own meter. The marked
-        # pass is held until 0.7 s after this request's saved deadline (read
-        # from the server, like the re-arm test) instead of a fixed sleep, and
-        # the deadline is 2 s so that the unmarked part before the pass
-        # (parsing, authentication) cannot use it up on a loaded machine:
-        # with 0.8 s the socket was sometimes closed before the pass began.
-        meters = []
+        # deadline still answers; each request has its own meter.
+        #
+        # The countdown under test starts when the handler reaches the view,
+        # not at accept: the server deadline is 30 s (so the unmarked prefix --
+        # thread start, parsing, authentication -- can never use it up, however
+        # slow the machine), and the view restarts this request's deadline at
+        # 0.8 s from now with a fresh timer, then holds a marked pass until
+        # 0.7 s after that point. Only RequestDeadline.left()'s exclusion of
+        # the marked pass keeps the socket open; without it the restarted
+        # timer closes it and the read gets no reply.
+        #
+        # Earlier versions failed intermittently with (None, None): the second
+        # request was refused for lack of a connection slot (see below), and a
+        # slow unmarked prefix could use up a short accept-time deadline.
+        meters, late = [], []
 
         def view(credential, ref):
             meters.append(verification_clock.current())
-            # The previous request's entry may not be released yet; this
-            # request's deadline is the latest one.
-            until = max(row[0] for row in server._deadlines.values())
+            with server._deadline_lock:
+                # The previous request's entry may not be released yet; this
+                # request still carries its 30 s deadline, the latest one.
+                request, (_, timer, deadline) = max(
+                    server._deadlines.items(), key=lambda item: item[1][0]
+                )
+                timer.cancel()
+                deadline.until = time.monotonic() + 0.8
+                restarted = threading.Timer(0.8, server._expire, (request,))
+                restarted.daemon = True
+                server._deadlines[request] = (deadline.until, restarted, deadline)
+                restarted.start()
             with verification_clock.local_verification(10):
-                time.sleep(max(0.0, until + 0.7 - time.monotonic()))
+                time.sleep(max(0.0, deadline.until + 0.7 - time.monotonic()))
+            late.append(time.monotonic() - deadline.until)
             return {"status": "read", "ref": ref}
 
         self.api.view = Mock(side_effect=view)
-        server = self.bounded_server(timeout=2.0)
+        # Two slots: the first request's handler releases its slot only after
+        # its reply is sent, so with one slot the second connection could
+        # arrive first and be refused outright (also a (None, None) reply).
+        server = self.bounded_server(timeout=30, cap=2)
         for _ in range(2):
-            status, body, seconds = self.read_bounded(server)
+            status, body, _ = self.read_bounded(server)
             self.assertEqual(
                 (status, body), (200, {"status": "read", "ref": "project-a"})
             )
-            self.assertGreater(seconds, 2.0)  # answered after its 2 s deadline
+        # Both replies were produced after their restarted 0.8 s deadline.
+        self.assertEqual(len(late), 2)
+        self.assertTrue(all(seconds > 0.5 for seconds in late), late)
         self.assertIsInstance(meters[0], verification_clock.Meter)
         self.assertIsNot(meters[0], meters[1])
 
