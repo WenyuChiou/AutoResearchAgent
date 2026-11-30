@@ -64,6 +64,7 @@ class BackgroundE2ETests(unittest.TestCase):
             patch.object(delivery_fixture, "submit_body", side_effect=funded)
         )
         self.case, fx = stack.enter_context(saved_stage1_case())
+        self.fx = fx
         self.ref = fx["ref"]
         self.clock = SimpleNamespace(now=1_900_000_000)
         self.issuer = ProjectStage1RunGrantService(
@@ -324,6 +325,65 @@ class BackgroundE2ETests(unittest.TestCase):
         self.assertEqual(second["budget"]["model_calls"], dict(used=2, max=2))
         self.assertGreater(second["attempt"]["action_count"], 0)
         self.assertEqual(second["papers"]["done"], 2)
+
+    def test_background_adoption_is_recorded_as_agent_never_human(self):
+        """#589 intersection: what the background run writes is agent work.
+
+        The harness stops at coverage (the grant has no query/delivery lane), so
+        this asserts at the deepest step it reaches: the saved ledger events,
+        the reading registry and the #589 classifier on the replayed history.
+        """
+        from stage1_deliverable.review_provenance import (
+            READING_STATUS,
+            claim_verifier,
+            screening_review,
+        )
+
+        self.build(fail_second=False)
+        self.assertTrue(self.advance()["started"])
+        run = self.settle()["run"]
+        print("E2E agent-marker stop", run["stop"])
+        self.assertEqual(run["papers"]["done"], 2)
+        state = self.case.intake._load("alice", self.ref)
+        adopted = {}
+        for (raw,) in self.case.intake.db.execute(
+            "SELECT receipt FROM intake_actions WHERE project=?", (self.ref,)
+        ).fetchall():
+            row = __import__("json").loads(raw)
+            if row["kind"] == "stage1-agent-analysis" and row["status"] == "saved":
+                adopted[row["reading"]["work_id"]] = row
+        self.assertEqual(len(adopted), 2)
+        events = {
+            row["payload"]["event_id"]: row["payload"]
+            for row in self.fx["ledger"].events()
+        }
+        for work, receipt in adopted.items():
+            self.assertEqual(receipt["actor_type"], "agent")
+            decision = events[receipt["decision_event_id"]]
+            self.assertEqual(
+                (decision["kind"], decision["actor_type"]), ("DecisionEvent", "agent")
+            )
+            claims = [events[e] for e in receipt["claim_event_ids"].values()]
+            self.assertTrue(claims)
+            self.assertEqual({claim_verifier(c) for c in claims}, {"agent"})
+            history = [
+                e
+                for e in events.values()
+                if e["kind"] == "DecisionEvent" and e["subject_id"] == work
+            ]
+            history.sort(key=lambda e: int(e["event_id"].lstrip("e")))
+            review, _ = screening_review(history)
+            # What a delivery would record for this paper: never human-reviewed.
+            self.assertEqual(review, "agent-unreviewed")
+            self.assertEqual(READING_STATUS[review], "agent-screened-unreviewed")
+            registered = [
+                entry["payload"]
+                for name, entry in state["stage1_saved_registries"].items()
+                if name.startswith("stage1-reading-registry-")
+                and entry["payload"].get("work_id") == work
+                and entry["payload"].get("registered_by") is not None
+            ]
+            self.assertEqual({r["registered_by"] for r in registered}, {"agent"})
 
     def test_overview_read_time_with_a_real_ledger_and_about_2048_rows(self):
         """Measurement only: real Stage 1 ledger (2 papers) plus ~2048 action rows."""
