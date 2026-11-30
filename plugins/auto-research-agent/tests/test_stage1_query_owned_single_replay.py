@@ -38,7 +38,7 @@ class QueryOwnedSingleReplayTests(unittest.TestCase):
     def setUp(self):
         raw = tempfile.TemporaryDirectory()
         self.addCleanup(raw.cleanup)
-        self.base = Path(raw.name)
+        self.base = Path(raw.name).resolve()  # macOS temp is a symlink
         self.root = self.base / "ledger"
         self.root.mkdir()
         self.manifest = b'{"manifest": true}'
