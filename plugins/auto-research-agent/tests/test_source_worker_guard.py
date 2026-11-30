@@ -1199,7 +1199,9 @@ class GuardSignatureTests(unittest.TestCase):
 # Saved pipeline (parse + Core registration). Each list is the literal order of
 # full verifications (check-like calls) and the writes/actions around them.
 # Changes made by the merge-checks PR, all with only reads and no external
-# action between the removed check and the kept one (project lock held):
+# action or durable write between the removed check and the kept one (the
+# in-process project lock is held from begin_core to the final _save, not
+# around the parser; other processes are not blocked by it):
 #   _save: the check before the transaction and the one in write() are gone;
 #     _change_job's check_commit (right before and right after the commit)
 #     stays. The row update before the commit is uncommitted.
@@ -1242,12 +1244,42 @@ PIPELINE_ANCHORS = {
     "parse_acquired_source",
     "self.intake.db.commit",
     "self._register",
+    "self.intake._perform",
+    "self._observe",
+    "validate_run",
     "change",
+}
+# Wiring: which check an anchor is handed. Removing a full check upstream made
+# several of these the only full check before a write, so swapping the passed
+# callable (for example check_current=lambda: None) must fail the signature.
+PIPELINE_WIRING_KEYWORDS = {
+    "check_current",
+    "check_deadline",
+    "check_commit",
+    "full_validation",
 }
 
 
+def _anchor_wiring(node):
+    items = []
+    for argument in node.args:
+        text = ast.unparse(argument)
+        if text in PIPELINE_CHECKS:
+            items.append(text)
+    for keyword in node.keywords:
+        if keyword.arg is None:
+            items.append("**" + ast.unparse(keyword.value))
+        elif keyword.arg in PIPELINE_WIRING_KEYWORDS:
+            items.append(keyword.arg + "=" + ast.unparse(keyword.value))
+    return "[" + ",".join(items) + "]" if items else ""
+
+
 def pipeline_check_signature(function):
-    """Ordered (scope, call) of checks and anchors in one function."""
+    """Ordered (scope, call) of checks and anchors in one function.
+
+    An anchor also records the check it is handed (positional check names and
+    the PIPELINE_WIRING_KEYWORDS), so a changed wiring changes the signature.
+    """
     found = []
 
     def visit(node, scope):
@@ -1259,14 +1291,16 @@ def pipeline_check_signature(function):
             name = ast.unparse(node.func)
             if name in PIPELINE_CHECKS:
                 keywords = ",".join(
-                    keyword.arg + "=" + ast.unparse(keyword.value)
+                    (keyword.arg or "**") + "=" + ast.unparse(keyword.value)
                     for keyword in node.keywords
                 )
                 found.append(
                     (node.lineno, node.col_offset, scope, name + "(" + keywords + ")")
                 )
             elif name in PIPELINE_ANCHORS:
-                found.append((node.lineno, node.col_offset, scope, name))
+                found.append(
+                    (node.lineno, node.col_offset, scope, name + _anchor_wiring(node))
+                )
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
 
@@ -1275,22 +1309,32 @@ def pipeline_check_signature(function):
 
 
 PIPELINE_RUN_SAVED_SIGNATURE = [
-    ("run_saved", "self._save"),  # processing-intent
+    ("run_saved", "self._save[check]"),  # processing-intent
     ("lambda", "check(worker_gate=True)"),  # parser worker gates (light)
-    ("run_saved", "parse_acquired_source"),
+    (
+        "run_saved",
+        "parse_acquired_source[check_current=lambda: check(worker_gate=True)]",
+    ),
     ("lambda", "check(worker_gate=True)"),
-    ("run_saved", "self._save"),  # parser-observation-saved
+    ("run_saved", "self._save[check]"),  # parser-observation-saved
     ("run_saved", "check.begin_core"),
-    ("produce", "prepare_saved_sdk_import"),
-    ("produce", "owned.start_source"),
-    ("produce", "complete_saved_sdk_import"),
-    ("run_saved", "self.stage1._mutate"),
-    ("run_saved", "self.records.register_source"),
+    # the only full check before start_source is inside prepare
+    ("produce", "prepare_saved_sdk_import[check_current=check]"),
+    ("produce", "owned.start_source[**args]"),
+    # the only full check before the writer lock file is inside complete
+    ("produce", "complete_saved_sdk_import[check_current=check]"),
+    ("run_saved", "self.stage1._mutate[check_deadline=check]"),
+    # the only pipeline checks before the registry commits are inside
+    ("run_saved", "self.records.register_source[check_current=check]"),
     ("run_saved", "check.frontier"),
-    ("run_saved", "self._save"),  # source-core-registered
+    ("run_saved", "self._save[check]"),  # source-core-registered
     ("run_saved", "service._change_job"),  # failure path: execution-unknown
 ]
-PIPELINE_SAVE_SIGNATURE = [("_save", "service._change_job")]
+PIPELINE_SAVE_SIGNATURE = [("_save", "service._change_job[check_commit=check]")]
+PIPELINE_CALL_SIGNATURE = [
+    ("__call__", "self._observe[full_validation=not worker_gate]"),
+]
+PIPELINE_OBSERVE_SIGNATURE = [("_observe", "validate_run")]
 PIPELINE_BEGIN_CORE_SIGNATURE = [("begin_core", "self()")]
 PIPELINE_FRONTIER_SIGNATURE = [("frontier", "self()")]
 PREPARE_IMPORT_SIGNATURE = [("prepare_saved_sdk_import", "check_current()")]
@@ -1309,7 +1353,15 @@ REGISTER_SOURCE_SIGNATURE = [
     ("check_current", "original_check()"),
     ("check_current", "extra_check()"),
     ("register_source", "original_check()"),
-    ("register_source", "self._register"),
+    ("register_source", "self._register[check_current]"),
+]
+REGISTER_SIGNATURE = [
+    ("reserve", "check_current()"),
+    (
+        "_register",
+        "self.intake._perform[check_deadline=check_current,"
+        "**{'reserve': reserve} if action_body is not None else {}]",
+    ),
 ]
 CHANGE_JOB_SIGNATURE = [
     ("_change_job", "change"),
@@ -1388,6 +1440,20 @@ class PipelineGuardSignatureTests(unittest.TestCase):
         from research_workspace_native import project_stage1_records as mod
 
         self.assert_signature(mod, "register_source", REGISTER_SOURCE_SIGNATURE)
+        self.assert_signature(mod, "_register", REGISTER_SIGNATURE)
+
+    def test_the_guard_replays_the_ledger_unless_it_is_a_worker_gate(self):
+        from research_workspace_native import project_source_saved_pipeline as mod
+
+        self.assert_signature(mod, "__call__", PIPELINE_CALL_SIGNATURE)
+        self.assert_signature(mod, "_observe", PIPELINE_OBSERVE_SIGNATURE)
+        observe = self.function(mod, "_observe")
+        gate = next(
+            node
+            for node in ast.walk(observe)
+            if isinstance(node, ast.If) and "validate_run" in ast.unparse(node)
+        )
+        self.assertEqual(ast.unparse(gate.test), "full_validation")
 
     def test_change_job_checks_right_before_and_after_the_commit(self):
         from research_workspace_native import project_stage1_source_service as mod
