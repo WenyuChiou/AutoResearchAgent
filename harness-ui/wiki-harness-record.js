@@ -62,11 +62,15 @@ const wikiRecReasons = {
 const wikiRecLabels = {
  queries:'检索词', backend_attempts:'检索尝试', backend_failures:'检索失败', success_empty:'成功但没有结果', discoveries:'发现',
  decisions:'决定数', works:'文献', claims:'证据', source_attempts:'原文获取尝试', acquired_full_text:'取得全文',
- full_text_acquisition_fraction:'全文获取比例', access_state_counts:'访问状态', rounds:'检索轮数', recent_complete:'最近一轮完整',
+ full_text_acquisition_fraction:'全文获取比例', access_state_counts:'访问状态', rounds:'检索轮数', recent_complete:'最近一轮完整', rounds_with_accepted_truncation:'靠确认通过的轮数（不完整）', accepted_truncations:'已确认接受的截断',
  consecutive_zero_yield_rounds:'连续零收获轮数', budget_exhausted:'额度用尽', blockers:'阻塞项', next_allowed_action:'下一步允许',
  event_id:'检查点编号', current:'是当前版本', status:'状态', gate:'检查结果', blocking_items:'阻塞项', candidates:'候选数',
  reason:'原因', selection_status:'选择状态', receipt_saved:'已保存选择回执', planning_status:'规划状态', configured:'已登记', saved:'已保存'
 };
+// project_harness_record.py:153-159 writes this text instead of true when the recent sweep rests on a truncation the researcher accepted;
+// the page words it in all three languages and does not call that round complete, so the field's own "complete" label is swapped too.
+const wikiRecAcceptedRecent = '否：靠研究者确认的截断通过，不完整';
+const wikiRecAcceptedRecentLabel = '最近一轮的结果';
 const wikiRecBlockedKeys = {'failed-check':'failedCheck', 'wrong-project':'wrongProject', 'stale-version':'staleVersion', 'duplicate-click':'duplicate', 'over-limit':'overLimit'};
 const wikiRecBlockedNote = '只数已保存的失败记录；在写入之前就被拒绝的请求不会留下记录，不在这些次数里。';
 
@@ -137,6 +141,15 @@ function wikiRecReason(code) {
 function wikiRecInferred(row) {
  return row?.inferred === true || row?.source?.inferred === true;
 }
+// The two fields the backend added for an accepted truncation get their own formatting; every other field goes through wikiRecScalar
+// unchanged (fixtures/record_render_baseline.json holds the text the code rendered before).
+// project_harness_record.py:153-159: recent_complete is this text instead of true when the sweep rests on an accepted truncation.
+// project_harness_record.py:162-185: accepted_truncations is one sentence per accepted truncation, assembled by the backend (Chinese).
+function wikiRecAcceptedItem(key, item) {
+ if (key === 'recent_complete' && item === wikiRecAcceptedRecent) return v1t(item);
+ if (key === 'accepted_truncations' && Array.isArray(item) && item.length && item.every(line => typeof line === 'string')) return item.length > 1 ? item.map((line, i) => (i + 1) + '. ' + line).join(' ') : item[0];
+ return wikiRecScalar(item);
+}
 function wikiRecScalar(value) {
  if (value === null || value === undefined) return v1t('没有保存');
  if (value === true) return v1t('是');
@@ -152,7 +165,7 @@ function wikiRecRowText(row) {
  if (value === null || value === undefined) text = row.missing ? v1t('还没有：{reason}', {reason: row.missing}) : v1t('还没有');
  else {
   text = value && typeof value === 'object' && !Array.isArray(value)
-   ? Object.entries(value).map(([key, item]) => (wikiRecLabels[key] ? v1t(wikiRecLabels[key]) : key) + ' ' + wikiRecScalar(item) + (inferredKeys.includes(key) ? v1t('（推算）') : '')).join(' · ')
+   ? Object.entries(value).map(([key, item]) => (key === 'recent_complete' && item === wikiRecAcceptedRecent ? v1t(wikiRecAcceptedRecentLabel) : wikiRecLabels[key] ? v1t(wikiRecLabels[key]) : key) + ' ' + wikiRecAcceptedItem(key, item) + (inferredKeys.includes(key) ? v1t('（推算）') : '')).join(' · ')
    : wikiRecScalar(value);
   if (row.missing) text += ' · ' + v1t('还没有：{reason}', {reason: row.missing});
  }
