@@ -21,6 +21,7 @@ from .project_intake import ProjectIntakeService
 from .project_intake_contract import _fields, _text
 from .session_api import _check, _hash
 from .project_query_history import bound_run
+from .planned_query_contract import tree_sha
 
 MAX_QUERIES = 256
 BINDING_FIELDS = ("project_id", "input_version", "brief_sha256", "plan_manifest_sha256")
@@ -98,10 +99,13 @@ class ProjectStage1Service:
         _check(
             run["binding"] == _basis(binding), "stage1-ledger-source-version-differs"
         )
+        frontier_report = None
         if run.get("query_owned"):
             bound_run(self.intake, state, _basis(binding), run)
             _check(self.query_service is not None, "stage1-query-owner-unconnected")
-            self.query_service.saved_frontier(state["project_ref"])
+            frontier, frontier_report = self.query_service.saved_frontier_with_report(
+                state["project_ref"]
+            )
         ledger = CoverageLedger(self.intake._path(state["project_ref"], run["path"]))
         _check(
             sha((ledger.root / "run_manifest.json").read_bytes())
@@ -109,9 +113,18 @@ class ProjectStage1Service:
             "stage1-ledger-manifest-differs",
         )
         # Replay only reads and hashes the saved ledger files: a pure local
-        # integrity pass, measured apart from the request deadline and done once
-        # per request for an unchanged ledger (validate_run_scoped).
-        report = validate_run_scoped(ledger.root)
+        # integrity pass, measured apart from the request deadline. A query-owned
+        # run reuses the replay report its saved frontier just computed (one
+        # replay per call, nothing cached), after checking that the ledger bytes
+        # still hash to the frontier's tree hash; otherwise it replays here.
+        if frontier_report is not None:
+            _check(
+                tree_sha(ledger.root) == frontier["tree_sha256"],
+                "stage1-ledger-changed-after-frontier",
+            )
+            report = frontier_report
+        else:
+            report = validate_run_scoped(ledger.root)
         _check(report["valid"], "stage1-ledger-replay-failed")
         if run.get("query_owned") and run.get("last_checkpoint") is not None:
             _check(

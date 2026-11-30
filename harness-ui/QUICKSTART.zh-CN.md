@@ -55,6 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -R
 
 - `-QueryRuntime` 就是后端的 `--stage1-query-runtime` 配置文件（别名 `-ConfigFile`、`-ConfigSha256`）。脚本只算它的 sha256 和你给的值比对，不一致就拒绝。
 - `-CodexHome` 里要已有 `config.toml`；`-MaterialsRoot` 可选，默认 `<数据目录>\materials`，必须已存在，脚本不替你建。
+- `-SourceCapSeconds`（1 到 300，默认 300）是一次来源获取的期限。真实运行需要 300 秒，因为抓取、解析和登记共用这一个期限，而每次完整校验要花几秒；脚本会显式传 `--source-cap-seconds 300`。
 - 脚本只传路径，不读、不写、不打印这些文件的内容（唯一例外是上面的 sha256，以及从运行上限文件读出 5 个数字显示在确认里）。凭据留在你自己的 `CODEX_HOME`，脚本里没有。
 - 启动前会打印“会联网、会调用模型、各项额度上限”，要求输入确认词 `START-REAL`；非交互时用 `-ConfirmReal START-REAL`。输错或不输，什么都不启动。想先看将要执行的命令行：加 `-PrintCommand`（只打印，不启动、不建任何东西）。
 - 这些参数只是注册，不是授权：每一步仍要在页面里授权。

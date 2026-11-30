@@ -277,18 +277,19 @@ class HumanConfirmationDeliveryTests(unittest.TestCase):
             paper = next(p for p in records["papers"] if p["work_id"] in included)
             ledger = fixture["ledger"]
             before = len(ledger.events())
-            with self.assertRaisesRegex(Exception, "assessor-type-conflict"):
-                ledger.review_work(
-                    work_id=paper["work_id"],
-                    version_id=paper["version_id"],
-                    cluster_claims={},
-                    identity_status="unverifiable",
-                    identity_claims={},
-                    closest=False,
-                    assessor="agent:fixture",
-                    rationale="Conflicting fixture declaration.",
-                    assessor_type="human",
-                )
+            for assessor in ("agent:fixture", "Agent:fixture", "  AI:fixture"):
+                with self.assertRaisesRegex(Exception, "assessor-type-conflict"):
+                    ledger.review_work(
+                        work_id=paper["work_id"],
+                        version_id=paper["version_id"],
+                        cluster_claims={},
+                        identity_status="unverifiable",
+                        identity_claims={},
+                        closest=False,
+                        assessor=assessor,
+                        rationale="Conflicting fixture declaration.",
+                        assessor_type="human",
+                    )
             self.assertEqual(len(ledger.events()), before)
 
 
@@ -474,6 +475,22 @@ class LegacyActivatedStage2Tests(unittest.TestCase):
                 self.assertTrue(all(LEGACY_DISPLAY in item for item in notices))
                 replacement, _ = _replacement_unresolved(packet, [])
                 self.assertTrue(set(notices) <= set(replacement))
+                # The first ideation after upgrade shows the model the legacy-label
+                # notice without rewriting the saved packet or its file.
+                from stage2_ideation.prompts import build_research_task
+
+                saved = (
+                    (root / "packet.json").read_bytes()
+                    if (root / "packet.json").exists()
+                    else None
+                )
+                before = deepcopy(packet)
+                task = build_research_task(packet, "a" * 64)
+                self.assertEqual(packet, before)
+                if saved is not None:
+                    self.assertEqual((root / "packet.json").read_bytes(), saved)
+                for item in notices:
+                    self.assertIn(item, task["prompt"])
                 records = fixture["records"]
                 for paper in records["papers"]:
                     if paper["reading_status"] != "human-reviewed":
@@ -550,6 +567,44 @@ class ScreeningReviewRuleTests(unittest.TestCase):
         self.assertEqual(display_status("human-screened"), "human-screened")
         self.assertTrue(agent_assessor("agent:alice") and agent_assessor("ai:model"))
         self.assertFalse(agent_assessor("alice"))
+
+    def test_agent_assessor_prefix_ignores_case_and_surrounding_space(self):
+        from stage1_coverage.evidence import agent_assessor
+
+        for name in ("Agent:x", "AI:model", " agent:x", "	ai:y ", "AGENT:Z"):
+            self.assertTrue(agent_assessor(name), name)
+        for name in ("model:x", "agents:x", "alice", "", None, 3):
+            self.assertFalse(agent_assessor(name), repr(name))
+
+    def test_legacy_label_notice_reaches_ideation_input_without_changing_packet(self):
+        from stage1_deliverable.review_provenance import LEGACY_DISPLAY, review_notices
+        from stage2_ideation.prompts import _payload
+
+        literature = [
+            dict(origin="stage1", work_id="w1", reading_status="human-reviewed"),
+            dict(origin="stage1", work_id="w2", reading_status="human-reviewed"),
+        ]
+        packet = dict(
+            brief={},
+            resources=[],
+            comparison="",
+            literature=literature,
+            sources=[],
+            evidence=[],
+            unresolved=["kept item"],
+        )
+        before = deepcopy(packet)
+        payload = _payload(packet)
+        self.assertEqual(packet, before)
+        notices = review_notices(literature)
+        self.assertEqual(len(notices), 2)
+        self.assertEqual(payload["unresolved"], ["kept item", *notices])
+        # An already present notice is not repeated.
+        packet["unresolved"] = ["kept item", notices[0]]
+        self.assertEqual(
+            _payload(packet)["unresolved"], ["kept item", notices[0], notices[1]]
+        )
+        self.assertTrue(all(LEGACY_DISPLAY in item for item in notices))
 
 
 if __name__ == "__main__":
