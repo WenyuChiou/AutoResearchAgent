@@ -337,6 +337,10 @@ class ReadingReuseCases(ProjectQueryCases):
                         seen["lifecycle_admitted"] += 1
 
                     gate("reserve")
+                    # OwnedProcessChannel admits spawn twice: before recording
+                    # the dispatch intent (process_channel.py:102) and again
+                    # under the store lock right before Popen (:128).
+                    gate("spawn")
                     gate("spawn")
                     if tamper == "ledger-after-spawn":
                         same_size_rewrite(self.text_artifact(context))
@@ -524,7 +528,8 @@ class ReadingReuseCases(ProjectQueryCases):
                 ("_run_job", "full"),  # background job start
                 ("_run_job", "reused"),
                 ("_admit:reserve", "reused"),
-                ("_admit:spawn", "full"),  # codex starts; may reach the service
+                ("_admit:spawn", "full"),  # before the native spawn intent
+                ("_admit:spawn", "full"),  # right before Popen; codex may reach
                 *lifecycle,
                 ("_admit:attach", "reused"),
                 ("_admit:action:turn/start", "full"),  # prompt to the model
