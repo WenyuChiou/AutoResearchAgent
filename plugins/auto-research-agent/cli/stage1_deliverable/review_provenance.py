@@ -188,8 +188,8 @@ def summary_lines(records):
         "Evidence claims by verifier: "
         + "; ".join(f"{key}: {verifiers.count(key)}" for key in VERIFIER_KEYS)
     )
-    if not recorded(records):
-        lines.append(LEGACY_NOTICE)
+    # Only recorded packages reach this function (views.py), so there is no
+    # legacy branch here; legacy packages are flagged by review_notices.
     return lines
 
 
