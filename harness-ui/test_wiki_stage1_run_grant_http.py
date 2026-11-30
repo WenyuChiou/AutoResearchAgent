@@ -462,6 +462,18 @@ class RunGrantHttpTests(Fixture, unittest.TestCase):
         status, body = self.call("POST", self.url(tail="progression"), advance)
         self.assertEqual(status, 200, body)
         self.assertEqual((body["status"], body["started"]), ("running", True))
+        # Wait (bounded) for the background attempt to finish before closing:
+        # close() stops the thread at its next step boundary, so closing at
+        # once could stop it before its first dispatch (seen on macOS CI).
+        import time as _time
+
+        waited_until = _time.monotonic() + 30
+        while _time.monotonic() < waited_until:
+            status, polled = self.call("GET", self.url(tail="progression"))
+            if polled.get("status") != "running":
+                break
+            _time.sleep(0.05)
+        self.assertNotEqual(polled.get("status"), "running", polled)
         self.assertTrue(self.host.wiki_project_progression.close(10)["threads_joined"])
         ((args, kwargs),) = self.dispatched
         self.assertEqual(args[1], self.ref)
