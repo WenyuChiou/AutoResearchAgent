@@ -54,8 +54,8 @@ function wsActIdFromAttrs(attrs) {
 // The 48-code table of the history page (wikiRecBlockedReasons) is the fallback for codes not listed here.
 const wsActCodes = v1Lazy({
  'stage1-library-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
- 'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:307
- 'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:312
+ 'stage1-coverage-acknowledgment-invalid': ['确认记录的格式不对，服务没有接受。', '刷新页面后重试；仍不行需要后台看。'], // project_stage1_coverage.py:309
+ 'stage1-coverage-acknowledgment-reason-invalid': ['服务认为理由太敷衍（重复字符或词太少），没有保存。', '用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。'], // project_stage1_coverage.py:314
  'stage1-ledger-state-stale': ['页面依据的记录已经变了（别处刚改过），这次没有保存，也没有自动重发。页面已重新读取最新状态。', '看一眼当前内容，确认后再点一次。'],
  'project-source-consent-required': ['这个课题保存范围时没有同意读取公开来源，所以不能取源；范围版本目前不能修改（需要后台）。', '要继续取源，需要后台修改范围，或新建一个课题并把两项同意都勾上。'],
  'stage1-screening-decision-invalid': ['筛选决定的值不对：只能是纳入、排除或待定。', '选纳入、排除或待定之一，再点一次。'],
@@ -695,14 +695,14 @@ function wsAckCapped(truncation) {
 }
 // Why a query the backend calls truncated cannot be confirmed, and what is possible instead; null when it can be, or is not truncated.
 //  cap  - a source with no total filled the cap. A receipt saying "no" changes nothing (rounds.py:249-252) and the round stays
-//         incomplete (rounds.py:178, policy.py:179). There is no way out inside this run: the plan is bound once (run.py:48,
+//         incomplete (rounds.py:178, policy.py:179). There is no way out inside this run: the plan is bound once (run.py:49,
 //         rounds.py:312-313, no search may precede it), a planned query's arguments come from the bound plan alone (rounds.py:87-101)
 //         and its cap from the service (project_stage1.py:72,308), every round must attempt every planned query (rounds.py:151-170 summary, missing_planned_ids,
 //         policy.py:123-126), so another round repeats the same query with the same cap. The only route that changes a query is a new
 //         input version with a new plan (project_intake.py:682 revise), which this page does not offer (v1-real-data-gaps-1128 缺口 31).
 //         So the page names no round, no rerun and no workaround.
 //  none - nothing proves a cut and nothing reached the cap: there is nothing to confirm. A receipt saying "no" makes it not-truncated
-//         (rounds.py:259-270; the receipt branch accepts truncated false, project_stage1_coverage.py:283-297).
+//         (rounds.py:259-270; the receipt branch accepts truncated false, project_stage1_coverage.py:285-299).
 function wsAckWhy(truncation) {
  if (!truncation || typeof truncation !== 'object' || truncation.status !== 'truncated' || wsAckKnown(truncation)) return null;
  if (wsAckCapped(truncation)) return {

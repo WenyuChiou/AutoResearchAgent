@@ -25,7 +25,8 @@ from pathlib import Path
 import test_project_coverage_truncation as host_cases
 from research_workspace_native import project_harness_record, project_stage1, project_stage1_coverage
 from research_workspace_native.project_harness_record import _stage1
-from research_workspace_native.project_stage1_coverage import offers, prepare
+from research_workspace_native.project_stage1_coverage import offers
+from research_workspace_native.project_stage1_coverage import prepare as _prepare
 from research_workspace_native.session_api import SessionApiError
 from stage1_coverage import rounds
 from stage1_coverage.plan import compile_plan
@@ -42,6 +43,11 @@ FIXTURE = json.loads((HERE / "fixtures/truncation_ack_shapes.json").read_text(en
 CLI = Path(project_stage1_coverage.__file__).resolve().parents[1]
 OPS = (HERE / "wiki-stage1-ops.js").read_text(encoding="utf-8")
 BINDING, RUN = host_cases.BINDING, host_cases.RUN
+
+
+def prepare(*args, **kwargs):
+    """The Host route passes actor_type=human (project_stage1_coverage.py:380-403); the V1 page is that human form."""
+    return _prepare(*args, actor_type="human", **kwargs)
 
 # Values that are the backend's own words (compared literally); every other scalar is a placeholder (compared by type).
 LITERAL = {"status", "rule", "limit", "rationale_min_chars", "unknown_total_result_count", "count", "source", "reason", "backend",
@@ -334,7 +340,7 @@ class Notes(unittest.TestCase):
         ("research_workspace_native/project_stage1_coverage.py", 134, 'receipt_offer["truncation"] = dict('),
         ("research_workspace_native/project_stage1_coverage.py", 14, "FIELDS = "),
         ("research_workspace_native/project_stage1_coverage.py", 19, "def meaningful_reason"),
-        ("research_workspace_native/project_stage1_coverage.py", 283, 'elif operation == "receipt"'),
+        ("research_workspace_native/project_stage1_coverage.py", 285, 'elif operation == "receipt"'),
         ("research_workspace_native/project_stage1.py", 27, "BODY_FIELDS = "),
         ("research_workspace_native/project_harness_record.py", 153, "def _recent_status"),
         ("research_workspace_native/project_harness_record.py", 162, "def _accepted_limits"),
@@ -363,7 +369,7 @@ class Notes(unittest.TestCase):
 
     def test_the_bound_plan_cannot_be_revised_so_the_page_names_no_rerun_or_next_round(self):
         # The page says a cap-filled query has no way through inside this plan. That rests on these facts of the backend:
-        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/run.py", 48))
+        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/run.py", 49))
         self.assertIn('"plan-already-bound"', line_of("stage1_coverage/rounds.py", 312))
         self.assertIn('"plan-must-precede-search"', line_of("stage1_coverage/rounds.py", 313))
         callers = sorted(str(p.relative_to(CLI)).replace("\\", "/") for p in CLI.rglob("*.py") if ".bind_plan(" in p.read_text(encoding="utf-8"))

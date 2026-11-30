@@ -262,11 +262,11 @@
   }
  },
  "request": {
-  "about": "POST /api/projects/{ref}/stage1/coverage with operation 'receipt' and the acknowledgment. The Host page sends the same fields (web/projects-coverage.js:196-197 builds review, :232 the submit; web/projects.js:368 adds revision, input_version, brief_sha256, ledger_state_sha256, confirmed and key). The person and the reviewed state are never in the request: the session and the ledger supply them (project_stage1_coverage.py:314-322).",
+  "about": "POST /api/projects/{ref}/stage1/coverage with operation 'receipt' and the acknowledgment. The Host page sends the same fields (web/projects-coverage.js:196-197 builds review, :232 the submit; web/projects.js:368 adds revision, input_version, brief_sha256, ledger_state_sha256, confirmed and key). The person and the reviewed state are never in the request: the session and the ledger supply them (project_stage1_coverage.py:316-324).",
   "sources": [
-   "project_stage1_coverage.py:283-322 prepare(): review keys {truncated, note, truncation_acknowledgment}; truncation_acknowledgment keys exactly {truncated_backends, rationale}",
+   "project_stage1_coverage.py:285-324 prepare(): review keys {truncated, note, truncation_acknowledgment}; truncation_acknowledgment keys exactly {truncated_backends, rationale}",
    "project_stage1.py:27 BODY_FIELDS = key, revision, input_version, brief_sha256, confirmed; project_stage1.py:359 + ledger_state_sha256; project_stage1_coverage.py:14 FIELDS = operation, offer_ref, offer_sha256, review",
-   "project_stage1_coverage.py:19-30 meaningful_reason; project_stage1_coverage.py:311-312 the reason check; stage1_coverage/rounds.py:299-306 the Core reason check (at least MIN_RATIONALE_CHARS characters, at most 1024 UTF-8 bytes)"
+   "project_stage1_coverage.py:19-30 meaningful_reason; project_stage1_coverage.py:313-314 the reason check; stage1_coverage/rounds.py:299-306 the Core reason check (at least MIN_RATIONALE_CHARS characters, at most 1024 UTF-8 bytes)"
   ],
   "body": {
    "revision": 1,
@@ -291,7 +291,7 @@
  },
  "answer": {
   "about": "The result the producer returns; the intake receipt (status, replayed, ...) wraps it like every other write. Nothing in it says the round or Stage 1 is complete.",
-  "sources": ["project_stage1_coverage.py:395-402 producer return dict(operation, event_id, ledger_state_sha256, scientific_acceptance, stage1_complete, grants_external_permission)"],
+  "sources": ["project_stage1_coverage.py:411-418 producer return dict(operation, event_id, ledger_state_sha256, scientific_acceptance, stage1_complete, grants_external_permission)"],
   "result": {
    "operation": "receipt",
    "event_id": "e000041",
@@ -305,10 +305,10 @@
   "about": "Reason codes. host = SessionApiError codes (HTTP 400/409) raised by the Host before anything is written; core = LedgerError messages raised by the coverage replay when the Host asks it to observe the receipt (rounds.py), before the write. Each value is the file:line of the string literal.",
   "host": {
    "stage1-coverage-review-fields": {"at": "project_stage1_coverage.py:35", "status": 400},
-   "stage1-coverage-truncated-invalid": {"at": "project_stage1_coverage.py:292", "status": 400},
-   "stage1-coverage-acknowledgment-invalid": {"at": "project_stage1_coverage.py:307", "status": 400},
-   "stage1-coverage-acknowledgment-reason-invalid": {"at": "project_stage1_coverage.py:312", "status": 400},
-   "stage1-coverage-offer-stale": {"at": "project_stage1_coverage.py:214", "status": 409}
+   "stage1-coverage-truncated-invalid": {"at": "project_stage1_coverage.py:294", "status": 400},
+   "stage1-coverage-acknowledgment-invalid": {"at": "project_stage1_coverage.py:309", "status": 400},
+   "stage1-coverage-acknowledgment-reason-invalid": {"at": "project_stage1_coverage.py:314", "status": 400},
+   "stage1-coverage-offer-stale": {"at": "project_stage1_coverage.py:215", "status": 409}
   },
   "core": {
    "acknowledgment-needs-total-rule": "stage1_coverage/rounds.py:276",
