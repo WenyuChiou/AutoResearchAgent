@@ -34,11 +34,10 @@ TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
 OBSERVED = "images/observed-bls.png"
 WORKFLOW = "images/household-loop.png"
 SQ1_COMPARISON = "images/sq1-quarterly-comparison.png"
-AGING = "images/sq2-preset-five-runs-2x2.png"
-FEEDBACK = "images/sq3-added-feedback-five-runs.png"
-FEEDBACK_REGIONAL = "images/sq3-feedback-five-runs-2x2.png"
-QUARTERLY_DATA = "data/sq2-sq3-five-run-bands.csv"
-PAIRED_DATA = "data/2030-five-paired-runs.csv"
+AGING = "images/sq2-quarterly-four-scenarios.png"
+FEEDBACK = "images/sq3-regional-total-spending-feedback-effect.png"
+AGING_DATA = "data/sq2-quarterly-growth-by-seed.csv"
+FEEDBACK_DATA = "data/sq3-regional-quarterly-paired-effects.csv"
 
 SQ1_SCORES = [
     ["Method", "Level error", "Correct rises or falls"],
@@ -46,17 +45,14 @@ SQ1_SCORES = [
     ["CPI basket", "15.99%", "48 / 80"],
     ["Seasonal ridge", "12.36%", "50 / 80"],
 ]
-AGE_MIX_CAPTION = (
-    "Table 4. U.S. spending gaps in 2030. Each price rule uses fixed 2025 age shares for comparison. "
-    "The percentages use fixed-age spending with preset prices as their reference. "
-    "Medians across five paired runs. The extra gap is calculated within each run."
-)
-AGE_MIX_SPENDING = [
-    ["Age mix", "65+ share", "Preset price", "Price feedback", "Extra gap (pp)"],
-    ["2025 fixed mix", "28.22%", "0.00%", "0.00%", "0.000"],
-    ["+5 pp", "33.22%", "−1.71%", "−1.93%", "−0.220"],
-    ["+10 pp", "38.22%", "−3.42%", "−3.69%", "−0.275"],
-    ["+15 pp", "43.22%", "−5.13%", "−5.52%", "−0.402"],
+
+SQ2_GROWTH = [
+    ["Quarter", "Fixed 2025 age shares", "+5 pp", "+10 pp", "+15 pp"],
+    ["2026 Q4", "2.71%", "2.36%", "2.01%", "1.65%"],
+    ["2027 Q4", "2.48%", "2.13%", "1.77%", "1.41%"],
+    ["2028 Q4", "2.35%", "2.00%", "1.64%", "1.28%"],
+    ["2029 Q4", "2.32%", "1.97%", "1.61%", "1.24%"],
+    ["2030 Q4", "2.32%", "1.97%", "1.61%", "1.24%"],
 ]
 
 Cell = str | tuple[tuple[str, str], ...]
@@ -83,21 +79,27 @@ def table(caption: str, rows: Sequence[Sequence[Cell]], *, compact: bool = False
     )
 
 
-def figure_caption(label: str, description: str) -> str:
-    return f'<figcaption class="figure-caption"><strong>{escape(label)}</strong> {escape(description)}</figcaption>'
+def figure_caption(label: str, description: str, *, data_path: str | None = None) -> str:
+    data_link = f' <a href="{escape(data_path)}">Plot data (CSV)</a>' if data_path else ""
+    return (
+        f'<figcaption class="figure-caption"><strong>{escape(label)}</strong> '
+        f'{escape(description)}{data_link}</figcaption>'
+    )
 
 
 def with_note(note: str, visual: str) -> str:
     return f'<div class="paired-visual"><ul class="visual-note"><li>{note}</li></ul>{visual}</div>'
 
 
-def study_figure(path: str, alt: str, label: str, description: str) -> str:
+def study_figure(
+    path: str, alt: str, label: str, description: str, *, data_path: str | None = None,
+) -> str:
     image_path = escape(path)
     return (
         '<figure class="study-figure">'
         f'<a href="{image_path}" target="_blank" rel="noopener" title="Open the full-size figure">'
         f'<img src="{image_path}" alt="{escape(alt)}"></a>'
-        f'{figure_caption(label, description)}</figure>'
+        f'{figure_caption(label, description, data_path=data_path)}</figure>'
     )
 
 
@@ -225,7 +227,7 @@ def main() -> None:
     text("### 1.4 Scientific Questions")
     text("- **SQ1.** How well does the LLM simulation reproduce historical spending levels and quarterly changes by region and age?")
     text("- **SQ2.** How does a higher share of older households change spending on the same price and income path?")
-    text("- **SQ3.** How much does the aging-related spending gap change when household fuel purchases affect gasoline prices?")
+    text("- **SQ3.** How much does gasoline price feedback change the spending gap between an aging and a fixed age mix across U.S. regions and nationwide?")
 
     text("### 1.5 Study Goal")
     text("This study uses a **large language model** to estimate how an older U.S. age mix could change household spending. We start by checking the simulation against **observed spending**.")
@@ -272,25 +274,44 @@ def main() -> None:
     text("The historical comparison looks at typical spending. To estimate **total spending** in the next section, we multiply each group’s average by the number of households it represents.")
 
     text("### SQ2 · Spending under Population Aging")
-    text(with_note('The bottom panel shows the <strong>U.S. total</strong>. <strong>Below zero</strong> means less spending than in the <strong>same quarter</strong> with 2025 age shares held fixed.', study_figure(AGING, "Quarterly spending gaps in four regions and the United States with preset gasoline prices", "Figure 4.", "Quarterly spending gaps with preset gasoline prices. Age shares change once a year. Lines and shading show the median and full range across five runs at temperature 0.7 on one price and income path.")))  # @stepover
-    text("- We raise the **65+ share by 5, 10, or 15 percentage points** by 2030. With **preset gasoline prices**, the +15-point case spends **5.13% less** than the 2030 fixed-age case.")
-    text("- From 2026 to 2030, annual spending grows **10.01% with fixed age shares** and **5.45% in the +15-point case**. A larger aging shift slows growth on this path.")
+    text(study_figure(
+        AGING,
+        "Quarterly spending growth under four age mixes in four U.S. regions and nationwide",
+        "Figure 4.",
+        "Growth in total spending per household with preset gasoline prices, 2026–2030. "
+        "Lines show medians and bands span five runs on the same price and income path.",
+        data_path=AGING_DATA,
+    ))  # @stepover
+    text(table(
+        "U.S. spending growth per household from the previous year’s Q4. "
+        "Medians across five runs. pp denotes the rise in the 65+ share by 2030.",
+        SQ2_GROWTH,
+        compact=True,
+    ))  # @stepover
+    text("- U.S. spending **continues to rise at a slower rate**. In 2030 Q4, year-over-year growth is "
+         "**2.32%** with fixed age shares and **1.24%** in the +15-point scenario.")
+    text("- Older households **spend less on average** in the simulation, so their rising share slows spending growth.")
 
-    text("### SQ3 · Spending with Gasoline Feedback")
-    text(with_note(f'We compare the <strong>aging-versus-fixed gap</strong> under each price rule. Spending outside gasoline is shared between them. <strong>Below zero</strong> means feedback widens that gap. <a href="{FEEDBACK_REGIONAL}" target="_blank" rel="noopener">Manuscript Figure 5</a> · <a href="{QUARTERLY_DATA}">Quarterly data (CSV)</a>.', study_figure(FEEDBACK, "Quarterly change in the U.S. spending gap due to gasoline feedback, with ranges across five paired runs", "Gasoline feedback effect.", "U.S. gap with feedback minus the gap at preset prices. Both use fixed-age spending at preset prices as the denominator. Lines and shading show the median and full range across five paired runs on one economic path.")))  # @stepover
-    text("- In the **+15-point case**, feedback widens the 2030 gap by **0.40 percentage points** on the chart’s common scale. Inventories in this case exceed the historical range.")
-    text("- Feedback **widens the 2030 spending gap in all five runs** for each aging scenario. The change in age shares accounts for most of the gap.")
+    text("### SQ3 · What Gasoline Price Feedback Adds")
+    text(study_figure(
+        FEEDBACK,
+        "Quarterly effect of gasoline price feedback on the spending gap in four U.S. regions and nationwide",
+        "Figure 5.",
+        "Additional change in the gap in eight-category spending when gasoline prices respond, 2026–2030. "
+        "Both gaps use fixed-age spending at preset prices as the reference. "
+        "Lines show medians and bands span five paired runs. "
+        "In the +15-point scenario, gasoline stocks exceed their historical range.",
+        data_path=FEEDBACK_DATA,
+    ))  # @stepover
+    text("- The spending gap **widens a little more over time** with gasoline price feedback. "
+         "In 2030 Q4, the U.S. gap is **0.32 percentage points wider** in the +10-point scenario.")
+    text("- In the simulation, the older age mix **uses less gasoline**. "
+         "More fuel stays in storage, lowering later pump prices and **reducing fuel spending further**.")
 
-    text("## 04 · Discussion")
-    text("### What Gasoline Feedback Adds")
-    text("- Each row compares an aging case with the **fixed 2025 age mix**. The last column shows what gasoline feedback adds.")
-    text(with_note(f'Most of the spending gap is already present with preset prices. Gasoline makes up <strong>about 3.6%</strong> of spending under fixed age shares. <a href="{PAIRED_DATA}">Table data (CSV)</a>.', table(AGE_MIX_CAPTION, AGE_MIX_SPENDING, compact=True)))  # @stepover
-    text("- For the **+10-point case**, lower pump prices widen the spending gap. The two age mixes buy more similar amounts of gasoline, which **partly offsets** the price effect.")
-
-    text("## 05 · Conclusion")
-    text("- The historical replay **fits typical spending in some groups**. It understates quarterly swings across regions and ages.")
-    text("- On the same price and income path, aging **slows spending growth**. Annual spending still rises in every scenario.")
-    text("- **Gasoline price feedback** slightly widens the aging-related spending gap in the five matched runs. The **change in age shares** accounts for most of the gap.")
+    text("## 04 · Conclusion")
+    text("- The LLM replay **captures typical spending for some groups**. Its smaller quarterly swings limit what it tells us about short-term changes.")
+    text("- U.S. spending per household **rises across all four scenarios** from 2025 Q4 to 2030 Q4. A larger share of older households slows that growth.")
+    text("- Gasoline price feedback **slightly widens the gap from the fixed age mix** through lower pump prices. The age shift accounts for most of the gap.")
 
 
 def record() -> bytes:
@@ -490,10 +511,10 @@ def play(trace: bytes, open_browser: bool) -> None:
         f"/var/traces/{TRACE_PATH.name}": ("application/json", trace),
         f"/{PROMPT_PDF}": ("application/pdf", HERE / PROMPT_PDF),
         f"/{SUPPLEMENT_PDF}": ("application/pdf", HERE / SUPPLEMENT_PDF),
-        f"/{QUARTERLY_DATA}": ("text/csv; charset=utf-8", HERE / QUARTERLY_DATA),
-        f"/{PAIRED_DATA}": ("text/csv; charset=utf-8", HERE / PAIRED_DATA),
+        f"/{AGING_DATA}": ("text/csv; charset=utf-8", HERE / AGING_DATA),
+        f"/{FEEDBACK_DATA}": ("text/csv; charset=utf-8", HERE / FEEDBACK_DATA),
     }
-    for name in (OBSERVED, WORKFLOW, SQ1_COMPARISON, AGING, FEEDBACK, FEEDBACK_REGIONAL):
+    for name in (OBSERVED, WORKFLOW, SQ1_COMPARISON, AGING, FEEDBACK):
         routes["/" + name] = ("image/png", HERE / name)
 
     class Handler(BaseHTTPRequestHandler):
