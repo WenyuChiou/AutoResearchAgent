@@ -228,7 +228,7 @@ kbd {
     opacity: var(--figure-future);
 }
 
-#root:has(.renderings) .line:not(:has(.renderings)):not(.current-line) {
+#root:has(.renderings) .line:not(:has(.renderings)) {
     display: none;
 }
 
@@ -558,6 +558,12 @@ kbd {
 
     #root .markdown .prompt-example :is(th, td) {
         overflow-wrap: anywhere;
+    }
+}
+
+@media (max-width: 350px) {
+    #root .prompt-example th:first-child {
+        width: 6rem;
     }
 }
 
