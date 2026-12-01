@@ -9,10 +9,20 @@ from stage2_check.contracts import decode_json
 from stage2_common import Stage2Error, canonical_hash
 
 from .delivery import inspect_delivery
+from .operator_message import (
+    OPERATOR_MESSAGE_FILE,
+    OPERATOR_ORIGIN,
+    OPERATOR_VERSION,
+    check_receipt,
+    operator_origin,
+    read_operator_file,
+    read_operator_message,
+)
 from .store import _workflow_bytes, finish_action, inspect_workflow, start_action
 
 KINDS = {"select", "compare", "clarify", "revise", "merge", "reopen"}
 SETTINGS = {"contract": "stage2-human-interaction", "version": "1.0.0"}
+OPERATOR_BOUNDARY = "The operating agent supplied this operator-user-message file. File bytes, the externally supplied sha256 and the report binding are checked; no native session journal was checked. Whether the words came from the user, whether a person wrote them, and their semantic interpretation are not established. This record grants no execution permissions."
 
 
 def _require(condition, reason):
@@ -198,11 +208,21 @@ def _record(state, delivery, decision, raw, message_index, *, input_origin=None)
         "authority_boundary": "Native message role/text and file bytes are checked; the host must establish actual human origin and interpretation. This record grants no tool permissions.",
     }
     if input_origin is not None:
-        result.update(
-            schema_version="1.1.0",
-            input_origin=copy.deepcopy(input_origin),
-            authority_boundary="ProjectHost retained a confirmed UI request. Request bytes, project and report bindings are checked; actual human identity and semantic interpretation are not established. This record grants no execution permissions.",
-        )
+        kind = input_origin.get("kind") if isinstance(input_origin, dict) else None
+        if kind == "projecthost-ui-submission":
+            result.update(
+                schema_version="1.1.0",
+                input_origin=copy.deepcopy(input_origin),
+                authority_boundary="ProjectHost retained a confirmed UI request. Request bytes, project and report bindings are checked; actual human identity and semantic interpretation are not established. This record grants no execution permissions.",
+            )
+        elif kind == OPERATOR_ORIGIN:
+            result.update(
+                schema_version=OPERATOR_VERSION,
+                input_origin=copy.deepcopy(input_origin),
+                authority_boundary=OPERATOR_BOUNDARY,
+            )
+        else:
+            raise Stage2Error("human-input-origin-unsupported")
     result["record_sha256"] = canonical_hash(result)
     return result
 
@@ -226,7 +246,13 @@ def record_interaction(
     """Append one user decision through existing action records, retaining its source."""
     state = inspect_workflow(run_dir, expected_head)
     delivery = inspect_delivery(delivery_dir, manifest_sha256)
-    raw = Path(message_path).read_bytes()
+    # Only the new operator source adds the bounded, no-symlink read; the
+    # native-codex and ProjectHost reads are unchanged.
+    raw = (
+        read_operator_file(message_path)
+        if input_origin == OPERATOR_ORIGIN
+        else Path(message_path).read_bytes()
+    )
     origin = None
     message_file = "native-user-message.jsonl"
     settings = SETTINGS
@@ -267,6 +293,36 @@ def record_interaction(
         settings = {
             "contract": "stage2-human-interaction",
             "version": "1.1.0",
+            "input_origin": input_origin,
+        }
+    elif input_origin == OPERATOR_ORIGIN:
+        check_receipt(raw, expected_message_sha256)
+        _require(
+            type(message_index) is int and message_index == 0,
+            "operator-message-index",
+        )
+        _require(
+            expected_project_ref is None and expected_input_version is None,
+            "operator-message-host-context-unsupported",
+        )
+        message = read_operator_message(
+            raw,
+            expected={
+                "report": {
+                    "delivery_manifest_sha256": manifest_sha256,
+                    "workflow_head_sha256": delivery["manifest"][
+                        "workflow_head_sha256"
+                    ],
+                },
+                "decision": decision,
+            },
+        )
+        origin = operator_origin(message)
+        text = message["user_text"]
+        message_file = OPERATOR_MESSAGE_FILE
+        settings = {
+            "contract": "stage2-human-interaction",
+            "version": OPERATOR_VERSION,
             "input_origin": input_origin,
         }
     else:
