@@ -47,12 +47,19 @@ SQ1_SCORES = [
 ]
 
 SQ2_GROWTH = [
-    ["Quarter", "Fixed 2025 age shares", "+5 pp", "+10 pp", "+15 pp"],
-    ["2026 Q4", "2.71%", "2.36%", "2.01%", "1.65%"],
-    ["2027 Q4", "2.48%", "2.13%", "1.77%", "1.41%"],
-    ["2028 Q4", "2.35%", "2.00%", "1.64%", "1.28%"],
-    ["2029 Q4", "2.32%", "1.97%", "1.61%", "1.24%"],
-    ["2030 Q4", "2.32%", "1.97%", "1.61%", "1.24%"],
+    ["Year", "Fixed", "+5 pp", "+10 pp", "+15 pp"],
+    ["2026", "2.71%", "2.36%", "2.01%", "1.65%"],
+    ["2027", "2.48%", "2.13%", "1.77%", "1.41%"],
+    ["2028", "2.35%", "2.00%", "1.64%", "1.28%"],
+    ["2029", "2.32%", "1.97%", "1.61%", "1.24%"],
+    ["2030", "2.32%", "1.97%", "1.61%", "1.24%"],
+]
+
+SQ3_GAP = [
+    ["Increase in 65+ share", "Added spending gap"],
+    ["+5 pp", "−0.25 pp"],
+    ["+10 pp", "−0.32 pp"],
+    ["+15 pp", "−0.47 pp"],
 ]
 
 Cell = str | tuple[tuple[str, str], ...]
@@ -267,10 +274,24 @@ def main() -> None:
 
     text("## 03 · Results")
     text("### SQ1 · Historical Spending")
-    text("- We compare **quarterly spending medians** with BLS for **2023 Q1–2025 Q2**. We chose the LLM replay rules after seeing the scored period. The two forecasts use data available at each forecast date.")
-    text(with_note('The LLM fits spending levels best for <strong>South 65+</strong> (6.42% error). It shows smaller quarterly swings in all eight groups.', study_figure(SQ1_COMPARISON, "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age", "Figure 3.", "Quarterly median spending per consumer unit by region and age, 2023 Q1–2025 Q2. The LLM shows a replay informed by the scored BLS period. Shading shows the middle half of simulated spending.")))  # @stepover
-    text(with_note('The LLM gets <strong>51 of 80 directions right</strong> and has a <strong>14.61% level error</strong>. Seasonal ridge has the lowest level error at 12.36%.', table("Table 3. For each group, level error divides the sum of absolute errors by total BLS spending over the scored quarters. We average those ratios. Correct rises or falls counts matching quarterly directions out of 80.", SQ1_SCORES)))  # @stepover
-    text("- The replay captures **typical spending in some groups**. It **understates quarterly swings** in all eight groups. These scores describe fit to the historical period.")
+    text(study_figure(
+        SQ1_COMPARISON,
+        "Historical LLM, CPI basket and seasonal ridge spending against BLS by region and age",
+        "Figure 3.",
+        "Quarterly spending medians by region and age, 2023 Q1–2025 Q2. "
+        "The LLM replay uses rules chosen after seeing the scored BLS period. "
+        "Shading spans the middle half of simulated spending.",
+    ))  # @stepover
+    text(table(
+        "Table 3. Level error is the total absolute gap as a share of BLS spending, averaged across groups. "
+        "Correct rises or falls counts matching quarterly directions out of 80.",
+        SQ1_SCORES,
+        compact=True,
+    ))  # @stepover
+    text("- The LLM has a **14.61% level error** across groups. Its best fit is **South 65+ (6.42%)**. "
+         "Seasonal ridge has the lowest error overall (12.36%).")
+    text("- The LLM matches **51 of 80 quarterly rises or falls** but **understates the swings** in all eight groups. "
+         "The replay is more useful for typical spending than individual quarters.")
     text("The historical comparison looks at typical spending. To estimate **total spending** in the next section, we multiply each group’s average by the number of households it represents.")
 
     text("### SQ2 · Spending under Population Aging")
@@ -283,8 +304,8 @@ def main() -> None:
         data_path=AGING_DATA,
     ))  # @stepover
     text(table(
-        "U.S. spending growth per household from the previous year’s Q4. "
-        "Medians across five runs. pp denotes the rise in the 65+ share by 2030.",
+        "U.S. Q4 spending growth from the previous year’s Q4. Medians across five runs. "
+        "Fixed keeps 2025 age shares. pp denotes percentage points added to the 65+ share by 2030.",
         SQ2_GROWTH,
         compact=True,
     ))  # @stepover
@@ -297,14 +318,21 @@ def main() -> None:
         FEEDBACK,
         "Quarterly effect of gasoline price feedback on the spending gap in four U.S. regions and nationwide",
         "Figure 5.",
-        "Additional change in the gap in eight-category spending when gasoline prices respond, 2026–2030. "
-        "Both gaps use fixed-age spending at preset prices as the reference. "
-        "Lines show medians and bands span five paired runs. "
-        "In the +15-point scenario, gasoline stocks exceed their historical range.",
+        "Effect of gasoline price feedback on the aging-related spending gap, 2026–2030. "
+        "Both gaps use the fixed age mix with preset prices. Lines and bands show medians and ranges across five paired runs. "
+        "Gasoline stocks exceed their historical range in the +15-point scenario.",
         data_path=FEEDBACK_DATA,
     ))  # @stepover
-    text("- The spending gap **widens a little more over time** with gasoline price feedback. "
-         "In 2030 Q4, the U.S. gap is **0.32 percentage points wider** in the +10-point scenario.")
+    text(with_note(
+        'The U.S. spending gap <strong>widens modestly</strong> with gasoline price feedback. '
+        'The +10-point scenario adds <strong>0.32 percentage points</strong> to the gap by 2030 Q4.',
+        table(
+            "U.S. spending gap added by gasoline price feedback in 2030 Q4. "
+            "Negative values indicate a wider gap. Medians across five paired runs.",
+            SQ3_GAP,
+            compact=True,
+        ),
+    ))  # @stepover
     text("- In the simulation, the older age mix **uses less gasoline**. "
          "More fuel stays in storage, lowering later pump prices and **reducing fuel spending further**.")
 
