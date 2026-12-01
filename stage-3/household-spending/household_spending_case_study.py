@@ -107,20 +107,48 @@ def study_figure(
 
 
 def spending_prompt_table() -> str:
+    history = (
+        ("housing", "2792.86", "2824.63", "2860.83", "2869.41", "2870.84"),
+        ("groceries", "1177.63", "1190.30", "1202.75", "1206.41", "1210.51"),
+        ("food away", "550.60", "555.71", "556.80", "562.11", "565.97"),
+        ("transportation", "1565.69", "1583.50", "1603.79", "1608.60", "1609.41"),
+        ("healthcare", "1397.19", "1408.36", "1433.41", "1435.82", "1449.92"),
+        ("insurance pensions", "459.43", "464.65", "470.61", "472.02", "472.26"),
+        ("entertainment", "465.42", "470.72", "476.75", "478.19", "478.42"),
+        ("other", "1920.44", "1942.28", "1967.18", "1973.07", "1974.06"),
+    )
+    history_rows = "".join(
+        f'<tr><th scope="row"><em>{category}</em></th>'
+        + "".join(f"<td><strong><em>{amount}</em></strong></td>" for amount in amounts)
+        + "</tr>"
+        for category, *amounts in history
+    )
     return f"""<div class="table-wrap prompt-example">
-<table>
-<caption>Table 2. Example prompt for quarterly household spending (excerpt).</caption>
-<thead><tr><th scope="col">Prompt type</th><th scope="col">Example</th></tr></thead>
+<table class="prompt-blocks">
+<caption>Table 2. Household spending prompt adapted from Table S3.</caption>
+<thead><tr><th scope="col">Prompt block</th><th scope="col">Example</th></tr></thead>
 <tbody>
 <tr><th scope="row">Household profile</th><td><em>Decide spending for this US consumer unit in <strong>2026 Q1</strong>. Use the information below. Fixed profile: <strong>South</strong>, reference age <strong>76</strong> at sampling, <strong>2</strong> people, <strong>0</strong> earners, <strong>owner with mortgage</strong>, <strong>4</strong> vehicles.</em></td></tr>
-<tr><th scope="row">Income and prices</th><td><em>Maximum spending this quarter: <strong>31209</strong>. It is a separate hard limit.</em><br><em>Changes from prior quarter: general prices <strong>+0.761%</strong>, medical prices <strong>+0.858%</strong>, market wages <strong>+0.845%</strong>. Annual gasoline forecast: <strong>$3.07</strong> per gallon.</em></td></tr>
-<tr><th scope="row">Spending history and reference</th><td><em>Nominal USD by category | previous four simulated quarters, oldest first | same-season price-adjusted reference</em><br><em>housing | <strong>2792.86</strong> | <strong>2824.63</strong> | <strong>2860.83</strong> | <strong>2869.41</strong> | <strong>2870.84</strong></em></td></tr>
-<tr><th scope="row">Decision and output</th><td><em>Return only eight integer percentage adjustments from -100 to 150 in the table order. Their implied spending must total at most <strong>31209</strong>.</em></td></tr>
+<tr><th scope="row">Income and prices</th><td>
+<p><em>Your estimated annual income before taxes is <strong>$125,185.71</strong>. Of that, <strong>$69,054.96</strong> comes from retirement or Supplemental Security Income linked to inflation, and <strong>$56,130.75</strong> comes from other sources. You have <strong>$0.00</strong> in wages. Your starting annual income was <strong>$123,304.84</strong>. You can spend up to <strong>$31,209</strong> this quarter.</em></p>
+<p><em>Since last quarter, overall prices rose by <strong>0.761%</strong> and health care prices rose by <strong>0.858%</strong>. Wages in the broader economy rose by <strong>0.845%</strong>. The gasoline price forecast for this year is <strong>$3.07 per gallon</strong>.</em></p>
+</td></tr>
+<tr><td colspan="2">
+<p><strong>Spending history and reference</strong></p>
+<p><em>Nominal USD by category | previous four simulated quarters, oldest first | same-season price-adjusted reference</em></p>
+<div class="table-wrap prompt-history" role="region" aria-label="Spending history in dollars" tabindex="0">
+<table aria-label="Spending history and reference in dollars">
+<thead><tr><th scope="col">Category</th><th scope="col"><strong><em>2025 Q1</em></strong></th><th scope="col"><strong><em>2025 Q2</em></strong></th><th scope="col"><strong><em>2025 Q3</em></strong></th><th scope="col"><strong><em>2025 Q4</em></strong></th><th scope="col">Reference</th></tr></thead>
+<tbody>{history_rows}</tbody>
+</table>
+</div>
+</td></tr>
+<tr><th scope="row">Decision and output</th><td><em>The reference already reflects price changes. Consider how purchasing power, housing and routine obligations affect the budget. Change categories where the household would cut back, substitute, or defer a purchase. Keep a category at zero adjustment when the information supports its reference. Return only eight integer percentage adjustments from -100 to 150 in the table order. Their implied spending must total at most <strong>31209</strong>.</em></td></tr>
 </tbody>
 </table>
 </div>
-<p class="prompt-note">Fixed wording is <em>italic</em>. Values that change are <strong><em>bold italic</em></strong>. The housing row illustrates the spending history.</p>
-<p><a href="{escape(PROMPT_PDF)}">Read the full recorded prompt (Table S3)</a> · <a href="{escape(SUPPLEMENT_PDF)}">Model settings and supplementary methods</a></p>"""
+<p class="prompt-note">Income and prices are written out from the recorded inputs. Values that vary are <strong><em>bold italic</em></strong>.</p>
+<p><a href="{escape(PROMPT_PDF)}">Original prompt (Table S3 PDF)</a> · <a href="{escape(SUPPLEMENT_PDF)}">Model settings and supplementary methods</a></p>"""
 
 
 def fuel_example(title: str, arithmetic: str, detail: str) -> str:
@@ -252,7 +280,7 @@ def main() -> None:
     text("- For the **2026–2030 aging scenarios**, we use 500 households across six age groups, with 125 per region. Each starts from its saved 2025 spending history and year-end budget.")
 
     text("### 2.3 Quarterly Simulation Workflow")
-    text(with_note('Follow one household in <strong>2026 Q1</strong>. The prompt pairs its background and recent spending with prices, income, and a budget. The model returns one percentage change per category.', spending_prompt_table()))  # @stepover
+    text(with_note('This <strong>prompt example</strong> gives a South household in <strong>2026 Q1</strong> its last four simulated quarters of spending, current prices, income, and a budget. The model returns one percentage change per category.', spending_prompt_table()))  # @stepover
     text(workflow_figure())  # @stepover
     text(workflow_cue("household-inputs"))  # @stepover
     text(workflow_cue("model-decision"))  # @stepover
@@ -482,8 +510,25 @@ PLAYER = """<!doctype html>
             });
         });
     };
-    const workflowObserver = new MutationObserver(syncWorkflow);
-    workflowObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+    let activePrompt;
+    const reportObserver = new MutationObserver(() => {
+        syncWorkflow();
+        const prompt = root.querySelector(".line.current-line:has(.prompt-example)");
+        if (prompt === activePrompt) return;
+        activePrompt = prompt;
+        if (!prompt) return;
+        requestAnimationFrame(() => {
+            if (prompt === activePrompt && prompt.isConnected) {
+                prompt.scrollIntoView({block: "start", behavior: "instant"});
+            }
+        });
+    });
+    reportObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+    root.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        const history = event.target.closest(".prompt-history");
+        if (history && history.scrollWidth > history.clientWidth) event.stopPropagation();
+    });
 
     const requestedStep = new URLSearchParams(location.search).get("step");
     const opensChapter = [...document.querySelectorAll(".chapters a")].some(
