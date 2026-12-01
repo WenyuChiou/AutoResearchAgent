@@ -305,6 +305,7 @@ def main() -> None:
         "Quarterly spending medians by region and age, 2023 Q1–2025 Q2. "
         "The LLM replay uses rules chosen after seeing the scored BLS period. "
         "Shading spans the middle half of simulated spending.",
+        css_class="study-figure results-figure",
     ))  # @stepover
     text(study_figure(
         SQ1_TABLE,
@@ -329,6 +330,7 @@ def main() -> None:
         "Growth in total spending per household with preset gasoline prices, 2026–2030. "
         "Lines show medians and bands span five runs on the same price and income path.",
         data_path=AGING_DATA,
+        css_class="study-figure results-figure",
     ))  # @stepover
     text(table(
         "U.S. Q4 spending growth from the previous year’s Q4. Medians across five runs. "
@@ -349,6 +351,7 @@ def main() -> None:
         "Both gaps use the fixed age mix with preset prices. Lines and bands show medians and ranges across five paired runs. "
         "Gasoline stocks exceed their historical range in the +15-point scenario.",
         data_path=FEEDBACK_DATA,
+        css_class="study-figure results-figure",
     ))  # @stepover
     text(with_note(
         'The U.S. spending gap <strong>widens modestly</strong> with gasoline price feedback. '

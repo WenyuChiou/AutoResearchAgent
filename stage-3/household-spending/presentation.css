@@ -561,6 +561,7 @@ kbd {
     margin-inline: auto;
 }
 
+#root .results-figure .figure-caption,
 #root .table-image .figure-caption,
 #root .markdown .table-wrap-compact > table > caption {
     text-align: center;
