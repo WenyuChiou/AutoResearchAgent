@@ -510,23 +510,27 @@ PLAYER = """<!doctype html>
 </html>"""
 
 
-def player_path(step: int | None = None) -> str:
+def player_path(step: int | None = None, *, version: str | None = None) -> str:
     query = {"trace": ENTRY, "animate": "1"}
+    if version is not None:
+        query["v"] = version
     if step is not None:
         query["step"] = str(step)
     return "?" + urlencode(query)
 
 
 def player_document(trace: bytes) -> bytes:
+    style_revision = sha256((HERE / "presentation.css").read_bytes()).hexdigest()[:12]
+    page_version = sha256(trace + style_revision.encode("ascii")).hexdigest()[:12]
     chapters = []
     for index, step in enumerate(json.loads(trace)["steps"]):
         for rendering in step["renderings"]:
             if rendering["type"] == "markdown" and rendering["data"].startswith("## "):
                 label = rendering["data"][3:].split(" · ", 1)[-1]
-                chapters.append(f'<a href="{escape(player_path(index))}">{escape(label)}</a>')
+                url = player_path(index, version=page_version)
+                chapters.append(f'<a href="{escape(url)}">{escape(label)}</a>')
     document = PLAYER.replace("{{TITLE}}", escape(STUDY_TITLE))
     document = document.replace("{{CHAPTERS}}", "\n".join(chapters))
-    style_revision = sha256((HERE / "presentation.css").read_bytes()).hexdigest()[:12]
     document = document.replace("{{STYLE_REVISION}}", style_revision)
     return document.replace("{{ENTRY}}", ENTRY).encode("utf-8")
 

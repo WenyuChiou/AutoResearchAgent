@@ -229,7 +229,7 @@ kbd {
     opacity: var(--figure-future);
 }
 
-#root .line:has(> span:nth-child(2) > .code-container:empty):not(.current-line) {
+#root:has(.renderings) .line:not(:has(.renderings)) {
     display: none;
 }
 
@@ -475,13 +475,62 @@ kbd {
         padding-inline: .35rem .65rem;
     }
 
-    #root .line-number {
-        padding-right: .12rem;
+    #root:has(.renderings) .line {
+        grid-template-columns: minmax(0, 1fr);
+        padding-inline: .65rem;
+    }
+
+    #root:has(.renderings) .line-number {
+        display: none;
     }
 
     #root .markdown th,
     #root .markdown td {
         padding-inline: .38rem;
+    }
+}
+
+@media (max-width: 520px) {
+    #root .markdown table[data-column-labels] {
+        display: block;
+        font-size: 1rem;
+    }
+
+    #root .markdown table[data-column-labels] :is(caption, tbody, tr, th, td) {
+        display: block;
+    }
+
+    #root .markdown table[data-column-labels] thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    #root .markdown table[data-column-labels] tbody tr {
+        border-top: 1px solid var(--rule);
+        padding-block-end: .45rem;
+    }
+
+    #root .markdown table[data-column-labels] tbody th {
+        background: var(--page);
+        font-weight: 700;
+    }
+
+    #root .markdown table[data-column-labels] td {
+        padding: .32rem .6rem;
+        overflow-wrap: anywhere;
+    }
+
+    #root .markdown table[data-column-labels] td::before {
+        content: attr(data-column-label);
+        content: attr(data-column-label) / "";
+        display: block;
+        color: var(--muted);
+        font-size: .82em;
+        font-weight: 700;
     }
 }
 
