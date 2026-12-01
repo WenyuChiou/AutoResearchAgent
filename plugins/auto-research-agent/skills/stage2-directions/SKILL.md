@@ -243,3 +243,18 @@ It checks read, write, search and child capabilities; it does not require A/B
 runs or evaluator answer files. Keep independent research checks in the workflow.
 Formal comparisons additionally require the documented denied-read and inventory
 proof; a production pass cannot replace it or establish scientific improvement.
+
+## Hosts other than Codex
+
+The sections above name native Codex search, reading and capture. When this
+skill runs in another host (for example Claude Code), use that host's own
+search, reading and user-question tools in their place, and record the results
+through the offline `stage2_*` commands. Skip steps that need the Codex runtime
+(`stage2_live` captures, extraction and judging calls) or run them from a
+Codex session. `stage2_workflow human-record` today reads only Codex
+session-log lines: do not hand-write one; ask the user to submit the choice on
+the page, or leave the decision pending. Setup, the command list and the
+human-only decisions are in
+[the operator guide](../../references/operator-guide.md). Evidence from a
+non-Codex host is offline registration-level evidence only, not eligible for
+formal A/B, and its effect on research quality is Unknown.

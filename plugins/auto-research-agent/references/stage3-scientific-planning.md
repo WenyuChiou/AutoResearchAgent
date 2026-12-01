@@ -116,6 +116,11 @@ Every result remains `not-run` with
 version. `revision_impact` identifies affected questions/designs and preserves
 unaffected evidence; changed core meaning or selection returns to Stage2.
 
+An operator that is not Codex can pass `--message-origin operator-user-message`
+with a Stage3OperatorUserMessage file and `--expected-message-sha256`; the
+Stage3PlanDecision1.1.0 record is operator-attested and can never become
+`host-verified` (see [the operator-attested message contract](stage2-operator-message.md)).
+
 CLI entry: `python -m stage3_plan` with the plugin's `cli` on `PYTHONPATH`.
 Commands are `draft`, `inspect`, `check`, `render`, `record-plan-decision`;
 each command's `--help` lists its required external bindings. Draft needs the
