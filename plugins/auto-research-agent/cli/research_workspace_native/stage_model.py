@@ -17,6 +17,7 @@ import time
 import tomllib
 
 from stage1_deliverable.common import canonical, private_output, sha
+from stage1_retrieval import verification_clock
 from stage1_retrieval.verification_clock import local_verification
 from .bootstrap import _account
 from .frame_journal import _validated
@@ -60,6 +61,8 @@ class StageModel:
     """Use checked own-account inputs; every semantic unit owns one new thread.
 
     ``deadline`` is an absolute time.monotonic() deadline, not Unix time.
+    Local verification that the caller's active meter measures during the
+    run does not count against it (``_unit_clock``).
     ``admit`` must durably reserve the unit at phase=reserve and return literal
     True at every later phase without reserving another model call.
     ``runtime_factory`` is an explicit injected seam for synthetic tests only.
@@ -235,8 +238,8 @@ class StageModel:
         )
         return True
 
-    def _gate(self, request, deadline, phase, event):
-        self._verify_source(deadline)
+    def _gate(self, request, deadline, phase, event, now=None):
+        self._verify_source(deadline, now)
         action = event.get("action", {})
         if phase == "action":
             method, payload = action.get("method"), action.get("payload", {})
@@ -277,16 +280,34 @@ class StageModel:
             is True
         )
 
-    def _verify_source(self, deadline):
-        if time.monotonic() >= deadline:
+    def _verify_source(self, deadline, now=None):
+        now = now or time.monotonic
+        if now() >= deadline:
             raise SessionLeaseExpired("unit deadline expired")
         result = self._check_source()
-        if time.monotonic() >= deadline:
+        if now() >= deadline:
             raise SessionLeaseExpired("unit deadline expired")
         return result
 
-    def _spec(self, folder, deadline):
-        remaining = math.floor(min(600, deadline - time.monotonic()))
+    @staticmethod
+    def _unit_clock():
+        """time.monotonic() minus local verification measured during this run.
+
+        The meter active when ``run`` starts (the broker's job meter) is kept
+        for the whole unit, also inside the enforcing handshake meter, so
+        every deadline check here subtracts the same, capped amount. ``deadline``
+        stays an absolute time.monotonic() value at the moment ``run`` is
+        called. Without a meter this is exactly time.monotonic().
+        """
+        meter = verification_clock.current()
+        if meter is None:
+            return lambda: time.monotonic()
+        base = meter.excluded()
+        return lambda: time.monotonic() - (meter.excluded() - base)
+
+    def _spec(self, folder, deadline, now=None):
+        now = now or time.monotonic
+        remaining = math.floor(min(600, deadline - now()))
         _require(remaining >= 1, "unit deadline expired")
         checked = self.checked
         return dict(
@@ -354,6 +375,7 @@ class StageModel:
                 model=self.model,
             )
         folder = self.root / sha(unit_key.encode("utf8"))
+        now = self._unit_clock()
         request = dict(
             unit_key=unit_key,
             prompt=prompt,
@@ -401,10 +423,10 @@ class StageModel:
                 self._current = dict(request, status="reserved")
             try:
                 _require(
-                    self._gate(request, deadline, "reserve", {}) is True,
+                    self._gate(request, deadline, "reserve", {}, now) is True,
                     "unit reservation refused",
                 )
-                spec = self._spec(folder, deadline)
+                spec = self._spec(folder, deadline, now)
                 spec_path = folder / "runtime-spec.json"
                 spec_sha = _save(spec_path, spec)
                 receipt.update(
@@ -412,7 +434,7 @@ class StageModel:
                     spec_sha256=spec_sha,
                     native_store_path=spec["store_path"],
                 )
-                gates = {"verify_source": lambda _: self._verify_source(deadline)}
+                gates = {"verify_source": lambda _: self._verify_source(deadline, now)}
                 for name, phase in (
                     ("admit_spawn", "spawn"),
                     ("admit_lifecycle", "lifecycle"),
@@ -420,7 +442,7 @@ class StageModel:
                     ("admit_action", "action"),
                 ):
                     gates[name] = lambda event, phase=phase: self._gate(
-                        request, deadline, phase, event
+                        request, deadline, phase, event, now
                     )
                 runtime = self.factory(
                     [(spec_path, spec_sha)],
@@ -445,7 +467,7 @@ class StageModel:
                             text=prompt,
                         ),
                     )
-                while time.monotonic() < deadline:
+                while now() < deadline:
                     entry = runtime._entries[0]
                     with entry["store"]._lock:
                         data = _database(Path(spec["store_path"]), spec["project_id"])
@@ -465,7 +487,7 @@ class StageModel:
                         ):
                             receipt["failure"] = "native-evidence: " + str(error)[:256]
                             break
-                    time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+                    time.sleep(min(0.05, max(0, deadline - now())))
                 else:
                     receipt.update(
                         failure="unit-deadline-expired: terminal-not-observed",
