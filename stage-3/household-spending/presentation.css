@@ -228,7 +228,7 @@ kbd {
     opacity: var(--figure-future);
 }
 
-#root .line:has(> span:nth-child(2) > .code-container:empty):not(.current-line) {
+#root:has(.renderings) .line:not(:has(.renderings)):not(.current-line) {
     display: none;
 }
 
@@ -330,6 +330,11 @@ kbd {
     #root .study-figure img {
         max-height: 72svh;
     }
+}
+
+#root .table-image img {
+    width: min(100%, 36rem);
+    margin-inline: 0;
 }
 
 #root .figure-caption,
@@ -583,8 +588,27 @@ kbd {
         padding-inline: .6rem;
     }
 
+    #root .header-title {
+        flex-wrap: nowrap;
+    }
+
+    #root .header-title > span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    #root .icon-buttons {
+        flex: none;
+    }
+
+    #root .icon-buttons button:not([title^="Step backward (into"], [title^="Step forward (into"]) {
+        display: none;
+    }
+
     #root .icon-buttons button {
-        min-height: 2.25rem;
+        min-width: 44px;
+        min-height: 44px;
     }
 
     #root .line {

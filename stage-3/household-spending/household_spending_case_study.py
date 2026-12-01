@@ -9,6 +9,7 @@ to rebuild the GitHub Pages entry, --trace-only to record the talk, or
 import argparse
 from collections.abc import Sequence
 from dataclasses import asdict
+from hashlib import sha256
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -34,17 +35,11 @@ TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
 OBSERVED = "images/observed-bls.png"
 WORKFLOW = "images/household-loop.png"
 SQ1_COMPARISON = "images/sq1-quarterly-comparison.png"
+SQ1_TABLE = "images/sq1-table-3.png"
 AGING = "images/sq2-quarterly-four-scenarios.png"
 FEEDBACK = "images/sq3-regional-total-spending-feedback-effect.png"
 AGING_DATA = "data/sq2-quarterly-growth-by-seed.csv"
 FEEDBACK_DATA = "data/sq3-regional-quarterly-paired-effects.csv"
-
-SQ1_SCORES = [
-    ["Method", "Level error", "Correct rises or falls"],
-    ["LLM", "14.61%", "51 / 80"],
-    ["CPI basket", "15.99%", "48 / 80"],
-    ["Seasonal ridge", "12.36%", "50 / 80"],
-]
 
 SQ2_GROWTH = [
     ["Year", "Fixed", "+5 pp", "+10 pp", "+15 pp"],
@@ -100,11 +95,12 @@ def with_note(note: str, visual: str) -> str:
 
 def study_figure(
     path: str, alt: str, label: str, description: str, *, data_path: str | None = None,
+    css_class: str = "study-figure",
 ) -> str:
     image_path = escape(path)
     return (
-        '<figure class="study-figure">'
-        f'<a href="{image_path}" target="_blank" rel="noopener" title="Open the full-size figure">'
+        f'<figure class="{escape(css_class)}">'
+        f'<a href="{image_path}" target="_blank" rel="noopener" title="Open the full-size image">'
         f'<img src="{image_path}" alt="{escape(alt)}"></a>'
         f'{figure_caption(label, description, data_path=data_path)}</figure>'
     )
@@ -282,11 +278,14 @@ def main() -> None:
         "The LLM replay uses rules chosen after seeing the scored BLS period. "
         "Shading spans the middle half of simulated spending.",
     ))  # @stepover
-    text(table(
-        "Table 3. Level error is the total absolute gap as a share of BLS spending, averaged across groups. "
-        "Correct rises or falls counts matching quarterly directions out of 80.",
-        SQ1_SCORES,
-        compact=True,
+    text(study_figure(
+        SQ1_TABLE,
+        "LLM, 14.61% scaled error and 51 of 80 directions. CPI basket, 15.99% and 48 of 80. "
+        "Seasonal ridge, 12.36% and 50 of 80.",
+        "Table 3.",
+        "Scaled error measures the total absolute gap as a share of BLS spending, averaged across groups. "
+        "The last column counts matching quarterly rises or falls out of 80.",
+        css_class="study-figure table-image",
     ))  # @stepover
     text("- The LLM has a **14.61% level error** across groups. Its best fit is **South 65+ (6.42%)**. "
          "Seasonal ridge has the lowest error overall (12.36%).")
@@ -385,8 +384,8 @@ def record() -> bytes:
         sys.settrace(prior_trace)
         pop_renderings()
 
-    last_line = frames[-1]["stack"][0]["line_number"]
-    hidden = [n for n in range(1, len(lines) + 1) if not first_line <= n <= last_line]
+    playback_lines = {step["stack"][0]["line_number"] for step in frames}
+    hidden = [n for n in range(1, len(lines) + 1) if n not in playback_lines]
     recorded = {
         "files": {source_path.name: source},
         "hidden_line_numbers": {source_path.name: hidden},
@@ -425,7 +424,7 @@ PLAYER = """<!doctype html>
 </script>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="runtime/player.css">
-<link rel="stylesheet" href="presentation.css">
+<link rel="stylesheet" href="presentation.css?v={{STYLE_REVISION}}">
 <script type="module" src="runtime/viewer-pages.js"></script>
 </head>
 <body>
@@ -433,7 +432,7 @@ PLAYER = """<!doctype html>
     <div class="study-heading">
         <p class="report-kind">Case Study</p>
         <h1>{{TITLE}}</h1>
-        <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time. Select a figure to enlarge it.</p>
+        <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time. Select an image to enlarge it.</p>
     </div>
     <nav class="chapters" aria-label="Chapters">{{CHAPTERS}}</nav>
 </header>
@@ -527,6 +526,8 @@ def player_document(trace: bytes) -> bytes:
                 chapters.append(f'<a href="{escape(player_path(index))}">{escape(label)}</a>')
     document = PLAYER.replace("{{TITLE}}", escape(STUDY_TITLE))
     document = document.replace("{{CHAPTERS}}", "\n".join(chapters))
+    style_revision = sha256((HERE / "presentation.css").read_bytes()).hexdigest()[:12]
+    document = document.replace("{{STYLE_REVISION}}", style_revision)
     return document.replace("{{ENTRY}}", ENTRY).encode("utf-8")
 
 
@@ -542,7 +543,7 @@ def play(trace: bytes, open_browser: bool) -> None:
         f"/{AGING_DATA}": ("text/csv; charset=utf-8", HERE / AGING_DATA),
         f"/{FEEDBACK_DATA}": ("text/csv; charset=utf-8", HERE / FEEDBACK_DATA),
     }
-    for name in (OBSERVED, WORKFLOW, SQ1_COMPARISON, AGING, FEEDBACK):
+    for name in (OBSERVED, WORKFLOW, SQ1_COMPARISON, SQ1_TABLE, AGING, FEEDBACK):
         routes["/" + name] = ("image/png", HERE / name)
 
     class Handler(BaseHTTPRequestHandler):
