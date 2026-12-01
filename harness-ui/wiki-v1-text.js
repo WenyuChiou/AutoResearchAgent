@@ -884,7 +884,10 @@ const v1Text = {
  "阅读登记：{n} · 缺少登记的文献 {n2} 篇": {en:"Reading records: {n} · papers missing records: {n2}", tw:"閱讀登記：{n} · 缺少登記的文獻 {n2} 篇"},
  "已完整": {en:"Complete", tw:"已完整"},
  "保存记录还没接通": {en:"Saving records is not connected yet", tw:"儲存紀錄還沒接通"},
- "准备已审阅文献交付": {en:"Prepare reviewed-literature delivery", tw:"準備已審閱文獻交付"},
+ "准备文献交付": {en:"Prepare the literature delivery", tw:"準備文獻交付"},
+ "已读取的候选里有 {n} 篇的当前筛选决定由代理写下，交付会把它们标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。": {en:"In the loaded candidates, the current screening decision of {n} papers was written by the agent. The delivery marks them {tag}, and they do not count as reviewed by you; this changes only when you record a confirming or overriding screening decision.", tw:"已讀取的候選裡有 {n} 篇的目前篩選決定由代理寫下，交付會把它們標為 {tag}，不算你本人已審；你本人記下確認或推翻的篩選決定後才改變。"},
+ "交付会按记录标明每篇由谁筛选：代理写下的决定标为 {tag}，不算你本人已审；你本人记下确认或推翻的筛选决定后才改变。": {en:"The delivery marks each paper by who screened it, as recorded: a decision written by the agent is marked {tag} and does not count as reviewed by you; this changes only when you record a confirming or overriding screening decision.", tw:"交付會依紀錄標明每篇由誰篩選：代理寫下的決定標為 {tag}，不算你本人已審；你本人記下確認或推翻的篩選決定後才改變。"},
+ "交付和页面会把这些篇标为 {tag}，直到你本人记下确认或推翻的筛选决定。": {en:"The delivery and these pages mark these papers {tag} until you record a confirming or overriding screening decision.", tw:"交付和頁面會把這些篇標為 {tag}，直到你本人記下確認或推翻的篩選決定。"},
  "请先完成当前文献的阅读审阅登记": {en:"Please finish the reading review records for the current papers first", tw:"請先完成目前文獻的閱讀審閱登記"},
  "单篇的来源获取和 Codex 阅读在「来源与图谱」里每篇论文的「这篇的处理」中做。": {en:"Per-paper source retrieval and Codex reading are done in ‘Handling for this paper’ for each paper in ‘Sources & graph’.", tw:"單篇的來源取得和 Codex 閱讀在「來源與圖譜」裡每篇論文的「這篇的處理」中進行。"},
  "现在卡着：{items}": {en:"Currently blocked: {items}", tw:"現在卡著：{items}"},
@@ -1004,7 +1007,7 @@ const v1Text = {
  "依据摘要": {en:"Based on abstract", tw:"依據摘要"},
  "依据全文": {en:"Based on full text", tw:"依據全文"},
  "审阅这条证据": {en:"Review this evidence", tw:"審閱這條證據"},
- "这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅已保存来源笔记」。无法核实的字段保持「未提供」。": {en:"There is no review entry to save for this evidence now: the backend only opens review for reading output that has already been read. First click ‘Review saved source notes’ under this paper’s handling in ‘Sources & graph’. Fields that cannot be verified stay ‘Not available’.", tw:"這條證據現在沒有可儲存的審閱入口：後台只對已讀取的閱讀輸出開放審閱。先在「來源與圖譜」裡這篇的處理中點「審閱已儲存來源筆記」。無法核實的欄位保持「未提供」。"},
+ "这条证据现在没有可保存的审阅入口：后台只对已读取的阅读输出开放审阅。先在「来源与图谱」里这篇的处理中点「审阅这篇的阅读草稿」。无法核实的字段保持「未提供」。": {en:"There is no review entry to save for this evidence now: the backend only opens review for reading output that has already been read. First click ‘Review this paper’s reading draft’ under this paper’s handling in ‘Sources & graph’. Fields that cannot be verified stay ‘Not available’.", tw:"這條證據現在沒有可儲存的審閱入口：後台只對已讀取的閱讀輸出開放審閱。先在「來源與圖譜」裡這篇的處理中點「審閱這篇的閱讀草稿」。無法核實的欄位保持「未提供」。"},
  "此片段支持或反对的主张": {en:"Claim this passage supports or opposes", tw:"此片段支持或反對的主張"},
  "关系": {en:"Relationship", tw:"關係"},
  "证据范围": {en:"Evidence scope", tw:"證據範圍"},
@@ -1015,6 +1018,28 @@ const v1Text = {
  "保存这条证据审阅": {en:"Save this evidence review", tw:"儲存這條證據審閱"},
  "请先选关系": {en:"Please choose a relationship first", tw:"請先選關係"},
  "请明确确认已审阅": {en:"Please explicitly confirm that you have reviewed it", tw:"請明確確認已審閱"},
+ "审阅这篇的阅读草稿": {en:"Review this paper’s reading draft", tw:"審閱這篇的閱讀草稿"},
+ "现在还不能做这一步：页面没有读到 Codex 任务记录": {en:"Cannot do this step now: the page has not read the Codex task records", tw:"現在還不能做這一步：頁面沒有讀到 Codex 任務紀錄"},
+ "这篇还没有保存的 Codex 阅读草稿：先运行一次已授权的 Codex 阅读": {en:"This paper has no saved Codex reading draft yet: first run an authorized Codex reading", tw:"這篇還沒有儲存的 Codex 閱讀草稿：先執行一次已授權的 Codex 閱讀"},
+ "证据片段审阅": {en:"Evidence passage review", tw:"證據片段審閱"},
+ "每条片段单独保存你核对后的主张和关系；原始输出不变，无法核实就选「无法核实」。": {en:"Each passage saves, on its own, the claim and relationship you checked; the original output stays unchanged. If it cannot be verified, choose ‘Cannot be verified’.", tw:"每條片段單獨儲存你核對後的主張和關係；原始輸出不變，無法核實就選「無法核實」。"},
+ "审阅证据片段 {n}": {en:"Review evidence passage {n}", tw:"審閱證據片段 {n}"},
+ "来源编号：{n}": {en:"Source ID: {n}", tw:"來源編號：{n}"},
+ "这篇的阅读草稿是按旧的输入版本或研究简述做的，不能在现在的版本上审阅：要重新运行一次已授权的 Codex 阅读": {en:"This paper’s reading draft was made for an older input version or research brief and cannot be reviewed on the current one: run an authorized Codex reading again", tw:"這篇的閱讀草稿是按舊的輸入版本或研究簡述做的，不能在現在的版本上審閱：要重新執行一次已授權的 Codex 閱讀"},
+ "页面读到的前 {n} 条 Codex 任务里没有这篇的阅读草稿；后面的任务可以点「读取更多 Codex 任务」接着读": {en:"The first {n} Codex tasks the page read have no reading draft for this paper; click ‘Load more Codex tasks’ to read the later ones", tw:"頁面讀到的前 {n} 條 Codex 任務裡沒有這篇的閱讀草稿；後面的任務可以點「讀取更多 Codex 任務」接著讀"},
+ "可能还有更新的阅读草稿，在后面的任务记录里": {en:"There may be a newer reading draft in the later task records", tw:"可能還有更新的閱讀草稿，在後面的任務紀錄裡"},
+ "读取更多 Codex 任务": {en:"Load more Codex tasks", tw:"讀取更多 Codex 任務"},
+ "重新读取后面的 Codex 任务": {en:"Read the later Codex tasks again", tw:"重新讀取後面的 Codex 任務"},
+ "已经有交付：引文和某条交付证据相同的片段，在「证据」页那条证据旁边审阅；其余片段在这里审阅。": {en:"A delivery exists: a passage whose quote matches a delivered evidence item is reviewed beside that item on the ‘Evidence’ page; the other passages are reviewed here.", tw:"已經有交付：引文和某條交付證據相同的片段，在「證據」頁那條證據旁邊審閱；其餘片段在這裡審閱。"},
+ "这条已经保存过；同一条不能再保存": {en:"This one is already saved; the same passage cannot be saved again", tw:"這條已經儲存過；同一條不能再儲存"},
+ "这篇的阅读笔记已经登记过了，不用再保存。": {en:"This paper’s reading notes are already registered; there is no need to save them again.", tw:"這篇的閱讀筆記已經登記過了，不用再儲存。"},
+ "这条证据已经审阅过了": {en:"This evidence has already been reviewed", tw:"這條證據已經審閱過了"},
+ "阅读笔记已保存": {en:"Reading notes saved", tw:"閱讀筆記已儲存"},
+ "已保存过": {en:"Already saved", tw:"已儲存過"},
+ "草稿把这段原文关联到记录里已有的一条主张（可能是代理写的，不一定有人审过）。在这里保存，会另记一条你审阅过的主张。": {en:"The draft links this passage to a claim already in the record (it may be agent-written and not yet reviewed by anyone). Saving here records a separate claim that you reviewed.", tw:"草稿把這段原文關聯到紀錄裡已有的一條主張（可能是代理寫的，不一定有人審過）。在這裡儲存，會另記一條你審閱過的主張。"},
+ "保存一条后记录会更新、页面重新读取：其他片段里没保存的文字会清空，请一条一条保存。": {en:"Saving one updates the record and the page reads it again: unsaved text in the other passages is cleared, so save them one at a time.", tw:"儲存一條後紀錄會更新、頁面重新讀取：其他片段裡沒儲存的文字會清空，請一條一條儲存。"},
+ "刚才的保存已经完成。记录更新后，阅读草稿要重新读取；如果下面没有自动出现，请点「审阅这篇的阅读草稿」继续。": {en:"The save just went through. The record changed, so the reading draft has to be read again; if it does not appear below by itself, click ‘Review this paper’s reading draft’ to continue.", tw:"剛才的儲存已經完成。紀錄更新後，閱讀草稿要重新讀取；如果下面沒有自動出現，請點「審閱這篇的閱讀草稿」繼續。"},
+ "这段引文和上面一条证据相同，审阅表单在上面那一条下。": {en:"This quote is the same as an evidence item above; its review form is under that item.", tw:"這段引文和上面一條證據相同，審閱表單在上面那一條下。"},
  "这次操作没有完成，服务拒绝了这次提交；已保存的内容没有丢，原因见下面的技术细节。": {en:"This action did not complete; the service rejected this submission. What was already saved is not lost; the cause is in the technical details below.", tw:"這次操作沒有完成，服務拒絕了這次提交；已儲存的內容沒有遺失，原因見下面的技術細節。"},
  "这次读取没有完成；已经读到的内容没有丢，原因见下面的技术细节。": {en:"This read did not complete; what was already read is not lost. The cause is in the technical details below.", tw:"這次讀取沒有完成；已經讀到的內容沒有遺失，原因見下面的技術細節。"},
  "这次没有完成；已保存的内容没有丢，原因见下面的技术细节。": {en:"This did not complete; what was already saved is not lost. The cause is in the technical details below.", tw:"這次沒有完成；已儲存的內容沒有遺失，原因見下面的技術細節。"},
@@ -1218,6 +1243,30 @@ const v1Text = {
  "模型阅读全文": {en:"Model reads the full text", tw:"模型閱讀全文"},
  "整理记录": {en:"Organize records", tw:"整理紀錄"},
  "生成交付": {en:"Produce the delivery", tw:"產生交付"},
+ "勾了：后台读完每篇论文后会自动采纳阅读结果，写入代理筛选决定和证据主张，不用你逐篇确认。这是放权，默认不勾。": {en:"Ticked: after each paper is read, the background adopts the reading result automatically, writes an agent screening decision and evidence claims, and does not ask you per paper. This is delegation and is off by default.", tw:"勾了：後台讀完每篇論文後會自動採納閱讀結果，寫入代理篩選決定和證據主張，不用你逐篇確認。這是放權，預設不勾。"},
+ "能自动做：已勾选的检索、取原文、模型阅读全文、整理记录、生成交付。": {en:"Can run automatically: the ticked search, full-text retrieval, model reading, record organizing and delivery.", tw:"能自動做：已勾選的檢索、取原文、模型閱讀全文、整理紀錄、產生交付。"},
+ "勾了「自动采纳阅读结果」后，后台读完每篇论文会做这四件事：": {en:"With automatic adoption of reading results ticked, the background does these four things after each paper is read:", tw:"勾了「自動採納閱讀結果」後，後台讀完每篇論文會做這四件事："},
+ "按模型的判断，写入一条纳入、排除或待定的代理筛选决定。": {en:"It writes an agent screening decision (include, exclude or pending) based on the model's judgment.", tw:"依模型的判斷，寫入一條納入、排除或待定的代理篩選決定。"},
+ "把模型提出的证据主张写进账本。": {en:"It writes the evidence claims the model proposed into the ledger.", tw:"把模型提出的證據主張寫進帳本。"},
+ "这些决定和主张计入覆盖门。覆盖门不区分人和代理：代理写下的纳入或排除，会让这篇不再算待审，影响能否停止检索。": {en:"These decisions and claims count toward the coverage gate. The gate does not tell people and agents apart: an include or exclude written by the agent means the paper no longer counts as awaiting review, which affects whether searching can stop.", tw:"這些決定和主張計入覆蓋門。覆蓋門不區分人和代理：代理寫下的納入或排除，會讓這篇不再算待審，影響能否停止檢索。"},
+ "代理写下的纳入，会让这篇进入交付里交给 Stage 2 的论文清单，也会通过覆盖门影响能否进入 Stage 2；正式放行仍要你本人做。": {en:"An include written by the agent puts the paper on the list handed to Stage 2 in the delivery, and through the coverage gate it also affects whether Stage 2 can be entered. The formal release is still yours to make.", tw:"代理寫下的納入，會讓這篇進入交付裡交給 Stage 2 的論文清單，也會透過覆蓋門影響能否進入 Stage 2；正式放行仍要你本人做。"},
+ "它们都标为代理产生，不算你本人已审，也不算接受科学结论。": {en:"They are all marked as agent-produced. They do not count as reviewed by you and do not accept any scientific conclusion.", tw:"它們都標為代理產生，不算你本人已審，也不算接受科學結論。"},
+ "没勾自动采纳：后台没有权限做上面四件事，读完后会停在采纳这一步，不会写入任何筛选决定或证据主张。": {en:"Automatic adoption not ticked: the background has no permission for the four things above. After reading it stops at the adoption step and writes no screening decision or evidence claim.", tw:"沒勾自動採納：後台沒有權限做上面四件事，讀完後會停在採納這一步，不會寫入任何篩選決定或證據主張。"},
+ "之后仍要你本人做的审阅（后端列为必须由人完成的外部审阅）：内容 Core 审阅、同版本 Wiki 审阅、正式的 Stage 1 到 Stage 2 放行。": {en:"Reviews that are still yours (the backend lists them as external reviews a person must do): the content Core review, the same-version Wiki review and the formal Stage 1 to Stage 2 release.", tw:"之後仍要你本人做的審閱（後端列為必須由人完成的外部審閱）：內容 Core 審閱、同版本 Wiki 審閱、正式的 Stage 1 到 Stage 2 放行。"},
+ "勾了。后台读完每篇论文后，会按模型的判断写入纳入、排除或待定的代理筛选决定，并把模型提出的证据主张写进账本。这些计入覆盖门，但标为代理产生，不算你本人已审。不再逐篇问你，许可创建后不能改。": {en:"Ticked. After each paper is read, the background writes an agent screening decision (include, exclude or pending) based on the model's judgment and writes the evidence claims the model proposed into the ledger. These count toward the coverage gate but are marked as agent-produced and do not count as reviewed by you. It no longer asks you per paper, and the permit cannot be changed once it is created.", tw:"勾了。後台讀完每篇論文後，會依模型的判斷寫入納入、排除或待定的代理篩選決定，並把模型提出的證據主張寫進帳本。這些計入覆蓋門，但標為代理產生，不算你本人已審。不再逐篇問你，許可建立後不能改。"},
+ "请在下面的确认步骤里点确认": {en:"Use the confirm button in the step below", tw:"請在下面的確認步驟裡按確認"},
+ "自动采纳阅读结果（放权：读完每篇后台直接采纳，不用你逐篇确认）": {en:"Adopt reading results automatically (delegation: after each paper is read, the background adopts it directly, with no per-paper confirmation from you)", tw:"自動採納閱讀結果（放權：讀完每篇後台直接採納，不用你逐篇確認）"},
+ "没勾「模型阅读全文」，就没有阅读结果可以采纳。后端不强制这一点，页面只是提醒。": {en:"Without Model reads the full text there is no reading result to adopt. The backend does not enforce this; the page only reminds you.", tw:"沒勾「模型閱讀全文」，就沒有閱讀結果可以採納。後端不強制這一點，頁面只是提醒。"},
+ "失败的篇：一篇模型阅读失败，整个队列会停，现在不会自动跳过这一篇。": {en:"Failed papers: when one model reading fails, the whole queue stops. It does not skip that paper automatically yet.", tw:"失敗的篇：一篇模型閱讀失敗，整個佇列會停，現在不會自動跳過這一篇。"},
+ "许可只管授权。要让后台真的往下跑，还要由本机操作者带着同意书重新启动服务：先建课题，再写同意书，再重启。做法见快速上手文档的「真实运行」一节。": {en:"The permit only grants authorization. For the background to really keep going, the local operator must restart the service with a consent form: create the topic first, then write the consent form, then restart. See the Real run section of the quick start document.", tw:"許可只管授權。要讓後台真的往下跑，還要由本機操作者帶著同意書重新啟動服務：先建立課題，再寫同意書，再重啟。做法見快速上手文件的「真實執行」一節。"},
+ "这份许可覆盖到哪一步，之后哪一步还要你来": {en:"How far this permit reaches, and what is still yours afterwards", tw:"這份許可覆蓋到哪一步，之後哪一步還要你來"},
+ "之后仍然要你": {en:"Still yours afterwards", tw:"之後仍然要你"},
+ "请先看清上面的说明，半秒后可点": {en:"Read the notes above first; the button works in half a second", tw:"請先看清上面的說明，半秒後可點"},
+ "创建许可之前，请确认这一项放权": {en:"Before the permit is created, confirm this delegation", tw:"建立許可之前，請確認這一項放權"},
+ "放权": {en:"Delegated", tw:"放權"},
+ "自动采纳阅读结果": {en:"Automatic adoption of reading results", tw:"自動採納閱讀結果"},
+ "没勾「模型阅读全文」，就没有阅读结果可以采纳。": {en:"Without Model reads the full text there is no reading result to adopt.", tw:"沒勾「模型閱讀全文」，就沒有閱讀結果可以採納。"},
+ "确认放权并创建运行许可": {en:"Confirm the delegation and create the run permit", tw:"確認放權並建立執行許可"},
  "这次启动的运行上限是 0（或没有可用秒数），不会创建运行许可。要真实运行，请本机操作者用非零的运行上限重新启动。": {en:"The run limit of this launch is 0 (or no seconds are available), so no run permit will be created. For a real run, the local operator must restart with a non-zero run limit.", tw:"這次啟動的執行上限是 0（或沒有可用秒數），不會建立執行許可。要真實執行，請本機操作者以非零的執行上限重新啟動。"},
  "这次启动没有开启整轮运行（--enable-stage1-run，需要内容模型和公开来源），所以不能创建运行许可。": {en:"This launch did not enable the full run (--enable-stage1-run, which needs a content model and public sources), so a run permit cannot be created.", tw:"這次啟動沒有開啟整輪執行（--enable-stage1-run，需要內容模型和公開來源），所以不能建立執行許可。"},
  "这个课题还没有确认范围或检索计划，先确认范围。": {en:"This project has not confirmed its scope or search plan; confirm the scope first.", tw:"這個專案還沒有確認範圍或檢索計畫，請先確認範圍。"},
@@ -1501,7 +1550,59 @@ const v1Text = {
  "题名": {en:"Title", tw:"題名"},
  "访问与版本": {en:"Access and version", tw:"存取與版本"},
  "研究方法与样本": {en:"Research method and sample", tw:"研究方法與樣本"},
+ "{name}：{detail}": {en:"{name}: {detail}", tw:"{name}：{detail}"},
  "{id}：{min}": {en:"{id}: {min}", tw:"{id}：{min}"},
+ "不能续跑": {en:"Cannot resume", tw:"不能續跑"},
+ "读取暂停": {en:"Reading paused", tw:"讀取暫停"},
+ "有作业在跑，推进状态稍后再读": {en:"A job is running; the progression status will be read later", tw:"有作業在跑，推進狀態稍後再讀"},
+ "有一次提交正在保存，推进状态稍后再读": {en:"A submission is being saved; the progression status will be read later", tw:"有一次提交正在儲存，推進狀態稍後再讀"},
+ "后台正在跑。": {en:"The background run is going.", tw:"後台正在跑。"},
+ "派发记录本身是失败或结果未知，要先核对，不能当成已开始。": {en:"The dispatch record itself failed or has an unknown result. Check it first; it cannot count as started.", tw:"派發紀錄本身是失敗或結果未知，要先核對，不能當成已開始。"},
+ "有一篇的模型调用或取原文结果未知，要先核对（或证明从没发出并退役），不会重发。": {en:"One paper's model call or full-text retrieval has an unknown result. Check it first (or prove it was never sent and retire it); it is not sent again.", tw:"有一篇的模型呼叫或取原文結果未知，要先核對（或證明從沒發出並退役），不會重送。"},
+ "最近 3 次续跑都一开始就停在同一篇、同一原因，而且什么都没变。先处理这一篇：核对或退役它的作业、改额度，或换新版本。": {en:"The last 3 resumes all stopped at once on the same paper for the same reason, and nothing has changed. Handle that paper first: check or retire its job, change the budget, or start a new version.", tw:"最近 3 次續跑都一開始就停在同一篇、同一原因，而且什麼都沒變。先處理這一篇：核對或退役它的作業、改額度，或換新版本。"},
+ "这个课题版本已经开始过 32 次，到上限了。": {en:"This project version has been started 32 times, which is the limit.", tw:"這個專案版本已經開始過 32 次，到上限了。"},
+ "运行许可的动作数用完了，要新的运行许可。": {en:"The run permit's actions are used up; a new run permit is needed.", tw:"執行許可的動作數用完了，要新的執行許可。"},
+ "还没有运行许可。": {en:"There is no run permit yet.", tw:"還沒有執行許可。"},
+ "运行许可绑的是课题的旧版本。": {en:"The run permit is bound to an older version of the project.", tw:"執行許可綁的是專案的舊版本。"},
+ "运行许可已过期，不会自动续期。": {en:"The run permit has expired and is not renewed automatically.", tw:"執行許可已過期，不會自動續期。"},
+ "运行许可已撤销。": {en:"The run permit was revoked.", tw:"執行許可已撤銷。"},
+ "没有下一步可做了（许可没勾的操作也会停在这里）。": {en:"There is no next step (an operation the permit does not include also stops here).", tw:"沒有下一步可做了（許可沒勾的操作也會停在這裡）。"},
+ "服务关闭时，在两步之间停下了。": {en:"The service was shut down and the run stopped between two steps.", tw:"服務關閉時，在兩步之間停下了。"},
+ "服务停下时正在跑的那一步可能已经完成了；续跑时会先检查它，结果未知就不续跑、不重发。": {en:"The step that was running when the service stopped may have finished. A resume checks it first; if its result is unknown, nothing is resumed or sent again.", tw:"服務停下時正在跑的那一步可能已經完成了；續跑時會先檢查它，結果未知就不續跑、不重送。"},
+ "服务重启过，上一次尝试没有跑完。": {en:"The service was restarted, so the last attempt did not finish.", tw:"服務重啟過，上一次嘗試沒有跑完。"},
+ "这次尝试意外出错，错误类型见技术细节。": {en:"This attempt failed unexpectedly; the error type is in the technical details.", tw:"這次嘗試意外出錯，錯誤類型見技術細節。"},
+ "这是旧版同步推进留下的记录，没有尝试记录。": {en:"This was left by the older synchronous progression and has no attempt record.", tw:"這是舊版同步推進留下的紀錄，沒有嘗試紀錄。"},
+ "运行许可的时间用完了。": {en:"The run permit's time is used up.", tw:"執行許可的時間用完了。"},
+ "运行许可的动作数用完了。": {en:"The run permit's actions are used up.", tw:"執行許可的動作數用完了。"},
+ "中途有别的写入插进来，停下了。": {en:"Another write came in midway, so the run stopped.", tw:"中途有別的寫入插進來，停下了。"},
+ "某一步报错，错误码见技术细节。": {en:"A step reported an error; the error code is in the technical details.", tw:"某一步報錯，錯誤碼見技術細節。"},
+ "有一篇的模型阅读或取原文失败了，或结果未知。": {en:"One paper's model reading or full-text retrieval failed or has an unknown result.", tw:"有一篇的模型閱讀或取原文失敗了，或結果未知。"},
+ "后台在这一步停下，原因代码见技术细节。": {en:"The background run stopped at this step; the reason code is in the technical details.", tw:"後台在這一步停下，原因代碼見技術細節。"},
+ "模型阅读已完成 {done} 篇 · 已登记阅读 {registered} / {total} 篇": {en:"Model readings finished: {done} · readings registered: {registered} / {total}", tw:"模型閱讀已完成 {done} 篇 · 已登記閱讀 {registered} / {total} 篇"},
+ "代理写下的筛选决定 {d} 条、待定观察 {p} 条、证据主张 {c} 条，都标为 {tag}": {en:"Written by the agent: {d} screening decisions, {p} pending notes and {c} evidence claims, all marked {tag}", tw:"代理寫下的篩選決定 {d} 條、待定觀察 {p} 條、證據主張 {c} 條，都標為 {tag}"},
+ "最近一步：{op} · {status}": {en:"Last step: {op} · {status}", tw:"最近一步：{op} · {status}"},
+ "许可动作 {used} / {max} · 许可剩余 {left} 秒": {en:"Permit actions {used} / {max} · {left} seconds left on the permit", tw:"許可動作 {used} / {max} · 許可剩餘 {left} 秒"},
+ "估计还要约 {n} 分钟（假设每篇约 5 分钟，没有用真实数据测过；只提示，不拦）": {en:"About {n} more minutes (assuming about 5 minutes per paper, not measured on real data; a hint, never a block)", tw:"估計還要約 {n} 分鐘（假設每篇約 5 分鐘，沒有用真實資料測過；只提示，不擋）"},
+ "后台在跑": {en:"Running in the background", tw:"後台在跑"},
+ "后台正在按运行许可逐篇处理（第 {n} 次尝试），页面每几秒读一次进度。当前版本在页面上不能停止。本机操作者停掉服务时，服务最多等 10 秒，正在进行的一步（例如一次模型阅读）多半会被打断：这一步的结果可能未知，它的外部额度可能已经用掉，不会自动重发。服务恢复后，页面会显示能不能续跑以及原因。": {en:"The background run is working through the papers under the run permit (attempt {n}); the page reads the progress every few seconds. In this version it cannot be stopped from this page. When the local operator stops the service, it waits at most 10 seconds, so the step in progress (such as a model reading) will usually be cut short: its result may be unknown, its external budget may already be used, and it is not sent again. Once the service is back, the page shows whether it can resume and why.", tw:"後台正在依執行許可逐篇處理（第 {n} 次嘗試），頁面每幾秒讀一次進度。目前版本在頁面上不能停止。本機操作者停掉服務時，服務最多等 10 秒，正在進行的一步（例如一次模型閱讀）多半會被打斷：這一步的結果可能未知，它的外部額度可能已經用掉，不會自動重送。服務恢復後，頁面會顯示能不能續跑以及原因。"},
+ "读不到进度": {en:"Progress unreadable", tw:"讀不到進度"},
+ "这份许可的上限：最长 {seconds} 秒，最多 {actions} 个动作；模型调用、检索和读取来源的额度见上面的上限。": {en:"Limits of this permit: at most {seconds} seconds and at most {actions} actions; the model call, search and source read budgets are in the limits above.", tw:"這份許可的上限：最長 {seconds} 秒，最多 {actions} 個動作；模型呼叫、檢索和讀取來源的額度見上面的上限。"},
+ "读不到进度，后台可能仍在运行。页面保持暂停，稍后自动再读。": {en:"The progress cannot be read; the background run may still be going. The page stays paused and reads again later by itself.", tw:"讀不到進度，後台可能仍在執行。頁面保持暫停，稍後自動再讀。"},
+ "后台批量阅读在跑，停下后自动恢复读取（页面每几秒读一次进度）。": {en:"A batch reading is running in the background; reading resumes by itself when it stops (the page reads the progress every few seconds).", tw:"後台批次閱讀在跑，停下後自動恢復讀取（頁面每幾秒讀一次進度）。"},
+ "派发记录本身是失败或结果未知，后台没有开始。": {en:"The dispatch record itself failed or has an unknown result; the background run did not start.", tw:"派發紀錄本身是失敗或結果未知，後台沒有開始。"},
+ "运行许可要重新核对，现在不能续跑。": {en:"The run permit needs to be checked again; it cannot resume now.", tw:"執行許可要重新核對，現在不能續跑。"},
+ "已停下，可以续跑": {en:"Stopped, can resume", tw:"已停下，可以續跑"},
+ "点「继续」从停下的地方接着跑。": {en:"Press Continue to pick up where it stopped.", tw:"按「繼續」從停下的地方接著跑。"},
+ "已停下": {en:"Stopped", tw:"已停下"},
+ "现在不能续跑，原因代码见技术细节。": {en:"It cannot resume now; the reason code is in the technical details.", tw:"現在不能續跑，原因代碼見技術細節。"},
+ "此列只显示最近一次决定，完整记录见单篇": {en:"This column shows only the latest decision; the full record is on each paper", tw:"此欄只顯示最近一次決定，完整紀錄見單篇"},
+ "人工筛选": {en:"Screened by a person", tw:"人工篩選"},
+ "代理筛选 · 未经人工审阅": {en:"Agent-screened · not reviewed by a person", tw:"代理篩選 · 未經人工審閱"},
+ "代理筛选 · 人工已确认": {en:"Agent-screened · confirmed by a person", tw:"代理篩選 · 人工已確認"},
+ "代理筛选 · 人工已推翻": {en:"Agent-screened · overridden by a person", tw:"代理篩選 · 人工已推翻"},
+ "人工筛选 · 之前的决定未记录执行者": {en:"Screened by a person · earlier decision actor not recorded", tw:"人工篩選 · 先前決定未記錄執行者"},
+ "筛选者未记录": {en:"Screening actor not recorded", tw:"篩選者未記錄"},
+ "审阅者未记录（旧格式）": {en:"Reviewer not recorded (legacy format)", tw:"審閱者未記錄（舊格式）"},
  "Stage 3 · 研究计划与评审": {en:"Stage 3 · Research plan & review", tw:"Stage 3 · 研究計畫與評審"},
  "目前没有已保存的规划。Stage 2 选定方向、并接通本课题的 Stage 3 之后，这里才会有计划；图解、评审和你的决定都会出现在这里。": {en:"There is no saved plan yet. A plan will appear here only after Stage 2 selects a direction and Stage 3 is connected for this project; the diagram, reviews and your decisions will also appear here.", tw:"目前沒有已儲存的規劃。Stage 2 選定方向、並接通本專案的 Stage 3 之後，這裡才會有計畫；圖解、評審和你的決定都會出現在這裡。"},
  "正在读取已保存的规划，不会重新生成。": {en:"Reading the saved plan. It will not be regenerated.", tw:"正在讀取已儲存的規劃，不會重新產生。"},
@@ -1955,7 +2056,9 @@ const v1Text = {
  "已保存修订，校验通过。": {en:"Revision saved; validation passed.", tw:"已儲存修訂，驗證通過。"},
  "范围已保存。": {en:"Scope saved.", tw:"範圍已儲存。"},
  "已读取来源获取条件。": {en:"Source acquisition conditions read.", tw:"已讀取來源取得條件。"},
- "服务较忙，仍在等待。请不要重复点，通常几十秒内会有结果。": {en:"The service is busy and the page is still waiting. Please do not click again; a result usually comes within a few tens of seconds.", tw:"服務較忙，仍在等待。請不要重複按，通常幾十秒內會有結果。"},
+ "服务较忙，仍在等待。请不要重复点。": {en:"The service is busy and the page is still waiting. Please do not click again.", tw:"服務較忙，仍在等待。請不要重複按。"},
+ "这类写入要做完整校验，可能需要一两分钟。请不要重复点。": {en:"This kind of write runs a full validation and can take a minute or two. Please do not click again.", tw:"這類寫入要做完整校驗，可能需要一兩分鐘。請不要重複按。"},
+ "已等待 {n} 秒": {en:"Waited {n} s", tw:"已等待 {n} 秒"},
  "但刷新最新状态时出了问题：{why}": {en:"but reading the latest state afterwards failed: {why}", tw:"但重新讀取最新狀態時出了問題：{why}"},
  "下一步：{next}": {en:"Next: {next}", tw:"下一步：{next}"},
  "页面依据的记录刚变了，页面自动重新读取了一次，仍然对不上。": {en:"The records the page relies on just changed. The page read them again once automatically and they still do not match.", tw:"頁面依據的紀錄剛變了，頁面自動重新讀取了一次，仍然對不上。"},
@@ -2128,6 +2231,7 @@ const v1Text = {
  "已读全：provider 报告的总数证明这条查询读完了": {en:"Read in full: the provider total shows this query was read to the end", tw:"已讀全：provider 回報的總數證明這條查詢讀完了"},
  "只读了前面的结果，还没有确认": {en:"Only the first results were read, not yet confirmed", tw:"只讀了前面的結果，尚未確認"},
  "靠确认通过、不完整": {en:"Passed by acknowledgment, incomplete", tw:"靠確認通過、不完整"},
+ "代理提交的确认，不算有效确认：仍按只读了前面的结果处理，需要你本人确认": {en:"Acceptance submitted by an agent; it does not count: still treated as only the first results read, and needs your own confirmation", tw:"代理提交的確認，不算有效確認：仍按只讀了前面的結果處理，需要你本人確認"},
  "结果上限状态": {en:"Result limit status", tw:"結果上限狀態"},
  "{backend}：实际读取 {retrieved} 条，provider 总数 {total}": {en:"{backend}: rows fetched {retrieved}, provider total {total}", tw:"{backend}：實際讀取 {retrieved} 條，provider 總數 {total}"},
  "{n} 条命中": {en:"{n} hits", tw:"{n} 條命中"},
@@ -2154,6 +2258,8 @@ const v1Text = {
  "已保存：这条查询靠确认通过、不完整（只读了前面的结果）。": {en:"Saved: this query passed by acknowledgment, incomplete (only the first results were read).", tw:"已儲存：這條查詢靠確認通過、不完整（只讀了前面的結果）。"},
  "确认记录的格式不对，服务没有接受。": {en:"The confirmation record has the wrong format, so the service did not accept it.", tw:"確認紀錄的格式不對，服務沒有接受。"},
  "服务认为理由太敷衍（重复字符或词太少），没有保存。": {en:"The service judged the reason too thin (repeated characters or too few words) and did not save it.", tw:"服務認為理由太敷衍（重複字元或詞太少），沒有儲存。"},
+ "只有研究者本人能确认截断；这次确认不是从研究者自己的页面发出的（例如代理的自动记账），服务没有接受，也没有写入。": {en:"Only the researcher can accept a truncation; this acceptance did not come from the researcher's own page (for example an agent's automatic bookkeeping), so the service refused it and wrote nothing.", tw:"只有研究者本人能確認截斷；這次確認不是從研究者自己的頁面發出的（例如代理的自動記帳），服務沒有接受，也沒有寫入。"},
+ "在这个页面上由你本人勾选确认并写明理由。": {en:"Confirm it yourself on this page and write the reason.", tw:"在這個頁面上由你本人勾選確認並寫明理由。"},
  "用几个不同的词或几句话写清为什么前面的结果就够了，再点一次。": {en:"Write several different words or sentences on why the first results are enough, then click again.", tw:"用幾個不同的詞或幾句話寫清為什麼前面的結果就夠了，再點一次。"},
  "靠确认通过的轮数（不完整）": {en:"Rounds passed by acknowledgment (incomplete)", tw:"靠確認通過的輪數（不完整）"},
  "已确认接受的截断": {en:"Accepted result limits", tw:"已確認接受的截斷"},
@@ -2228,6 +2334,60 @@ function v1Lazy(value) {
    return typeof item === 'object' ? v1Lazy(item) : item;
   }
  });
+}
+
+// ---------- Who made a screening decision (#589 markers) ----------
+// One vocabulary for every view that shows a screening decision or a review state (Stage 1 sources, live candidates, the paper's
+// own process, the Stage 2 input table, the run-grant form, the batch-reading status). Values are the backend's:
+//   screening_review keys and reading_status values  stage1_deliverable/review_provenance.py:22-39 (READING_STATUS, LABELS)
+//   legacy label 'human-reviewed' -> 'reviewer-unrecorded-legacy'  review_provenance.py:13-15, display_status :46-48
+//   DecisionEvent.actor_type  'human' only with an authorization, else 'agent'  stage1_ledger/store.py:406; agent adoption writes
+//   'agent' (research_workspace_native/project_agent_analysis.py:307); anything else is 'unrecorded' (review_provenance.py:51-52)
+// An agent decision is never shown as reviewed by a person, and an unrecorded actor is never counted as a person.
+// Read through v1t at the moment of use, so the label follows the current language.
+const V1_REVIEW_NAMES = {
+ 'human': () => v1t('人工筛选'),
+ 'agent-unreviewed': () => v1t('代理筛选 · 未经人工审阅'),
+ 'agent-human-confirmed': () => v1t('代理筛选 · 人工已确认'),
+ 'agent-human-overridden': () => v1t('代理筛选 · 人工已推翻'),
+ 'human-after-unrecorded': () => v1t('人工筛选 · 之前的决定未记录执行者'),
+ 'unrecorded': () => v1t('筛选者未记录'),
+ 'legacy': () => v1t('审阅者未记录（旧格式）')};
+const V1_REVIEW_BY_STATUS = {'human-screened': 'human', 'agent-screened-unreviewed': 'agent-unreviewed',
+ 'agent-screened-human-confirmed': 'agent-human-confirmed', 'agent-screened-human-overridden': 'agent-human-overridden',
+ 'human-screened-prior-actor-unrecorded': 'human-after-unrecorded', 'screening-actor-unrecorded': 'unrecorded',
+ 'human-reviewed': 'legacy', 'reviewer-unrecorded-legacy': 'legacy'};
+function v1ReviewActor(value) { return value === 'agent' || value === 'human' ? value : 'unrecorded'; }
+// review_provenance.py:60-83 screening_review, on a work's ordered DecisionEvent history (only the current decision counts).
+function v1ReviewOfHistory(history) {
+ if (!Array.isArray(history) || !history.length) return null;
+ const last = history[history.length - 1], current = v1ReviewActor(last?.actor_type);
+ if (current !== 'human') return current === 'agent' ? 'agent-unreviewed' : 'unrecorded';
+ const earlier = history.slice(0, -1).filter(row => v1ReviewActor(row?.actor_type) !== 'human');
+ if (!earlier.length) return 'human';
+ const previous = earlier[earlier.length - 1];
+ if (v1ReviewActor(previous?.actor_type) !== 'agent') return 'human-after-unrecorded';
+ return previous.new_decision === last.new_decision ? 'agent-human-confirmed' : 'agent-human-overridden';
+}
+// A delivered paper (index.papers row): its recorded review_provenance first, else its reading_status; a 1.0 paper has neither.
+function v1ReviewOfPaper(paper) {
+ const review = paper?.review_provenance?.screening_review;
+ if (typeof review === 'string' && Object.hasOwn(V1_REVIEW_NAMES, review)) return review;
+ return V1_REVIEW_BY_STATUS[paper?.reading_status] || null;
+}
+// A live screening-library row: the detail row has decision_history; a page row only current_decision
+// (project_stage1_library.py:164-168, project_stage1_library_http.py:91), so a person's decision there is just 'human'.
+function v1ReviewOfRow(row) {
+ if (Array.isArray(row?.decision_history) && row.decision_history.length) return v1ReviewOfHistory(row.decision_history);
+ const current = row?.current_decision;
+ if (!current || typeof current !== 'object') return null;
+ const actor = v1ReviewActor(current.actor_type);
+ return actor === 'agent' ? 'agent-unreviewed' : actor;
+}
+function v1ReviewTag(key) {
+ if (!key || !Object.hasOwn(V1_REVIEW_NAMES, key)) return '';
+ const agent = key.startsWith('agent-'), unknown = key === 'unrecorded' || key === 'legacy' || key === 'human-after-unrecorded';
+ return `<span class="v1-review${agent ? ' v1-review-agent' : unknown ? ' v1-review-unknown' : ''}" data-v1-review="${key}">${V1_REVIEW_NAMES[key]()}</span>`;
 }
 
 // ---------- Cards that write (authorize, confirm, request, decide) ----------
@@ -2350,7 +2510,7 @@ const V1_NOT_A_WRITE = [
  'data-wiki-home-pending-open', 'data-s1-tab', 'data-s1-graph', 'data-s1-group', 'data-s1-mode', 'data-s1-paper',
  'data-s1-claim', 'data-s1-check', 'data-s1-relation', 'data-s1-sort', 'data-s2-tab', 'data-s2-card',
  'data-s2-card-open', 'data-s2-flag', 'data-s2-lit', 'data-s2-save', 'data-s2-compare', 'data-s2-pick',
- 'data-s3-tab', 'data-s3-dec-read', 'data-ws-go', 'data-wsg-confirm-cancel', 'data-ws-load-paper', 'data-ws-draft', 'data-ws-edit-scope',
+ 'data-s3-tab', 'data-s3-dec-read', 'data-ws-go', 'data-wsg-confirm-cancel', 'data-wsg-grant-cancel', 'data-ws-load-paper', 'data-ws-draft', 'data-ws-edit-scope',
  'data-wsg-reason-confirm', 'data-node-key', 'data-spatial-navigation', 'data-live-mode', 'data-live-paper', 'data-live-tab',
  'data-live-phase', 'data-live-file', 'data-wc-open', 'data-wc-close', 'data-wc-new', 'data-wc-refresh',
  'data-wc-recheck', 'data-wc-settings', 'data-wc-chip', 'data-wc-tech', 'data-wc-other', 'data-n9-file',

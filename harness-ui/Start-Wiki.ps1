@@ -91,6 +91,8 @@ param(
     [string]$MaterialsRoot = '',
     [string]$ConfirmReal = '',
     [switch]$EnableRunGrant,
+    [string]$SourceCapSeconds = '300',
+    [string]$ModelCapSeconds = '600',
     [switch]$PrintCommand
 )
 
@@ -657,7 +659,8 @@ function Get-RunArgs {
         $text += ' --stage1-query-runtime "' + $RealQueryRuntime + '" --stage1-query-runtime-sha256 ' + $RealSha +
             ' --stage1-materials-root "' + $RealMaterials + '"' +
             ' --enable-public-sources --enable-content-model --model ' + $Model +
-            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '"'
+            ' --codex "' + $RealCodex + '" --codex-home "' + $RealCodexHome + '"' +
+            ' --source-cap-seconds ' + $SourceCapSeconds + ' --model-cap-seconds ' + $ModelCapSeconds
         if ($EnableRunGrant) { $text += ' --enable-stage1-run' }
     }
     return $text
@@ -667,6 +670,17 @@ function Get-RunArgs {
 # Returns 0 to go on, otherwise the exit code. Starts and creates nothing.
 function Initialize-Real {
     param([bool]$AskConfirmation)
+    # Same upper limits as the launcher (run-project-workspace.py): source 1..300, model 1..600. Checked here so the message is readable.
+    # Taken as text so that "abc" or a huge number gets the same readable message as 0 or 601 (exit 2), not a type-conversion error.
+    foreach ($cap in @(@('SourceCapSeconds', 'source-cap', $SourceCapSeconds, 300), @('ModelCapSeconds', 'model-cap', $ModelCapSeconds, 600))) {
+        $text = [string]$cap[2]
+        if ($text -notmatch '^[0-9]{1,6}$' -or [int]$text -lt 1 -or [int]$text -gt $cap[3]) {
+            Write-Host ('[real-bad-' + $cap[1] + '] -' + $cap[0] + ' 要是 1 到 ' + $cap[3] + ' 之间的整数（启动器的上限就是 ' + $cap[3] + '），现在是 "' + $text + '"。') -ForegroundColor Red
+            return 2
+        }
+    }
+    $script:SourceCapSeconds = [int]$SourceCapSeconds
+    $script:ModelCapSeconds = [int]$ModelCapSeconds
     $missing = @()
     if (-not $DataDirGiven) { $missing += @('DataDir', '数据根 -DataDir') }
     if (-not $QueryRuntime) { $missing += @('QueryRuntime', '配置文件路径 -QueryRuntime（别名 -ConfigFile）') }
@@ -747,6 +761,13 @@ function Initialize-Real {
     Write-Host '  - 联网：检索公开文献、读取公开来源；'
     Write-Host ('  - 调用模型：通过 Codex 呼叫模型 ' + $Model + '，用你自己的 CODEX_HOME 里的登录，会花额度。')
     Write-Host ('额度上限（读自 ' + $RealLimitsFile + '）：模型调用 ' + $numbers.model_calls + ' 次；检索 ' + $numbers.search_calls + ' 次；读取来源 ' + $numbers.source_reads + ' 次；轮数 ' + $numbers.rounds + '；总秒数 ' + $numbers.seconds + '。')
+    # Advisory only, never blocks: one shared reservation has to cover the plan, every source acquisition and every model reading.
+    $modelCap = [long]$ModelCapSeconds; $sourceCap = [long]$SourceCapSeconds
+    $needSeconds = $modelCap + [long]$numbers.source_reads * ($modelCap + $sourceCap)
+    if ([long]$numbers.seconds -lt $needSeconds) {
+        Write-Host ('提示：运行上限里的总秒数是 ' + $numbers.seconds + '，按这次的设置估算整段需要约 ' + $needSeconds + ' 秒 = 规划 ' + $ModelCapSeconds + ' + 读取来源 ' + $numbers.source_reads + ' 次 x (模型阅读 ' + $ModelCapSeconds + ' + 取源 ' + $SourceCapSeconds + ')。不够的话后面的步骤会因总秒数用完而停下。只是提示，不会拦住启动。') -ForegroundColor Yellow
+        Write-Host ('ARA-REAL-SECONDS-HINT: have=' + $numbers.seconds + ' need=' + $needSeconds)
+    }
     Write-Host ('数据根：' + $DataFull)
     Write-Host ('配置文件：' + $RealQueryRuntime + '（sha256 已核对一致）')
     Write-Host ('Codex：' + $RealCodex + '；CODEX_HOME：' + $RealCodexHome)

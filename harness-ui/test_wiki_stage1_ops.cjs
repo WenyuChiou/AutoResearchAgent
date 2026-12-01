@@ -289,7 +289,8 @@ rt.paperDetail.row.work_id = 'other';
 assert.match(ctx.wsPaperProcess('w1'), /读取这篇的处理/);
 rt.paperDetail.row.work_id = 'w1';
 // Reading notes: three groups, saved text stays, reason before the confirm box is ticked.
-rt.readingView = {project_ref:'project-a', source_mode:'saved-source-review', classification:{topic_cluster:'T <x>'}, findings:{question:'Q'}, sources:[], claims:[], reading_review_offer:{offer_ref:'o'}, offers:[]};
+// a saved-source view names its paper by work_ref (project_reading_review.py _source_view); one of another paper is not shown
+rt.readingView = {project_ref:'project-a', source_mode:'saved-source-review', work_ref:'w1', classification:{topic_cluster:'T <x>'}, findings:{question:'Q'}, sources:[], claims:[], reading_review_offer:{offer_ref:'o'}, offers:[]};
 card = ctx.wsPaperProcess('w1');
 for (const group of ['分类', '内容', '和本课题的关系']) assert.match(card, new RegExp('<h5>' + group + '</h5>'));
 assert.match(card, /data-v7-note="classification\.topic_cluster" placeholder="未提供">T &lt;x&gt;/);
@@ -313,7 +314,8 @@ assert.match(fold, /依据全文/);
 assert.match(fold, /这条证据现在没有可保存的审阅入口/);
 assert.doesNotMatch(fold, /data-v7-workflow="claim-save"/, 'no review input exists, so no fake save button');
 assert.doesNotMatch(ctx.wsEvidenceReview({...claim, evidence_level:undefined}, 'w1'), /依据摘要|依据全文/, 'unmarked scope shows no tag');
-rt.readingView = {project_ref:'project-a', offers:[{quote:'other', evidence_index:0}, {quote:'q1', source_id:'s1', evidence_index:1}]};
+// a draft view names its paper by work_id (project_stage1_claims.py _view); its spans are offered only beside that paper's evidence
+rt.readingView = {project_ref:'project-a', work_id:'w1', offers:[{quote:'other', evidence_index:0}, {quote:'q1', source_id:'s1', evidence_index:1}]};
 fold = ctx.wsEvidenceReview(claim, 'w1');
 assert.match(fold, /data-v7-claim-relation="1"/);
 assert.match(fold, /data-v7-index="1"/);

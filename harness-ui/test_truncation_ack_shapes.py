@@ -2,19 +2,23 @@
 
 A fixture that invents a field the backend never sends lets the page tests pass while the real page misbehaves
 (review-v1-refresh-policy-1129, R-P1). This test builds a real synthetic ledger with the backend's own test helpers (no network,
-no model call) and checks that the fixture's keys, status values, reason codes, request body and file:line notes are the ones
-the backend produces:
-  * the four offer cases (truncated, acknowledged, not_truncated, unknown_total) have the key structure of the offers
+no model call) and checks that the fixture's keys, status values, reason codes, request body and the facts its file:line notes
+point at are the ones the backend produces. Backend code is located by name (module, class, function, via ast), never by line
+number: the notes' line numbers are reading aids, so an edit that only moves lines does not fail here.
+  * the offer cases (truncated, acknowledged, agent_acknowledged, not_truncated, unknown_total) have the key structure of the offers
     project_stage1_coverage.offers() builds for the same situations, and the values that are not placeholders equal;
   * the status values equal what CoverageReplay.truncation() can return and what the page's status table lists;
   * the request body is accepted by project_stage1_coverage.prepare() and has the keys the route accepts;
-  * every reason code sits on the file:line the fixture names, and the ones the Host raises carry the status named;
+  * every reason code is raised in the file the fixture names (Core ones by CoverageReplay.check_acknowledgment), and the ones
+    the Host raises carry the status named;
   * the record row has the keys and text of project_harness_record._stage1();
-  * every file:line the fixture quotes exists and the anchor lines say what the note says.
+  * every file the fixture quotes exists, and the code each note points at (offers(), prepare(), FIELDS, BODY_FIELDS,
+    _accepted_limits, MIN_RATIONALE_CHARS, the bind_plan callers, ...) says what the note says.
 """
 import ast
 import inspect
 import json
+import os
 import re
 import tempfile
 import textwrap
@@ -40,7 +44,11 @@ import test_coverage_truncation as core_cases
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = json.loads((HERE / "fixtures/truncation_ack_shapes.json").read_text(encoding="utf-8"))
-CLI = Path(project_stage1_coverage.__file__).resolve().parents[1]
+# The backend sources the static checks read: plugins/auto-research-agent/cli, or another copy of it named by the test-only
+# environment variable TRUNCATION_ACK_BACKEND_DIR (used to check the tests against other branches and mutated copies; the
+# behavioural checks always use the imported modules).
+BACKEND_ENV = "TRUNCATION_ACK_BACKEND_DIR"
+CLI = Path(os.environ[BACKEND_ENV]).resolve() if os.environ.get(BACKEND_ENV) else Path(project_stage1_coverage.__file__).resolve().parents[1]
 OPS = (HERE / "wiki-stage1-ops.js").read_text(encoding="utf-8")
 BINDING, RUN = host_cases.BINDING, host_cases.RUN
 
@@ -80,8 +88,110 @@ def string_args(tree, call_name):
     return out
 
 
-def line_of(path, number):
-    return (CLI / path).read_text(encoding="utf-8").splitlines()[number - 1]
+# ---------------------------------------------------------------- locating backend code by content
+# The fixture's file:line notes are reading aids. No assertion below uses a line number: code is found by module, class and
+# function name (ast), so a backend edit that only moves lines never fails here, and an edit that changes a fact always does.
+COVERAGE = "research_workspace_native/project_stage1_coverage.py"
+STAGE1 = "research_workspace_native/project_stage1.py"
+QUERIES = "research_workspace_native/project_stage1_queries.py"
+RECORD = "research_workspace_native/project_harness_record.py"
+INTAKE = "research_workspace_native/project_intake.py"
+SESSION = "research_workspace_native/session_api.py"
+ROUNDS = "stage1_coverage/rounds.py"
+RUN_PY = "stage1_coverage/run.py"
+TOTALS = "stage1_retrieval/totals.py"
+_TREES = {}
+
+
+def source_tree(path):
+    """The parsed backend file, path relative to plugins/auto-research-agent/cli (or TRUNCATION_ACK_BACKEND_DIR)."""
+    if path not in _TREES:
+        _TREES[path] = ast.parse((CLI / path).read_text(encoding="utf-8"))
+    return _TREES[path]
+
+
+def scoped(tree):
+    """(qualname, node) for every node under tree; qualname is the enclosing class/function chain, '' at module level."""
+    out = []
+
+    def visit(node, names):
+        for child in ast.iter_child_nodes(node):
+            out.append((".".join(names), child))
+            visit(child, names + [child.name] if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else names)
+
+    visit(tree, [])
+    return out
+
+
+def definition(path, qualname):
+    """The one class or function called qualname (e.g. 'CoverageReplay.observe') in the file."""
+    found = [node for scope, node in scoped(source_tree(path)) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+             and ".".join(filter(None, (scope, node.name))) == qualname]
+    assert len(found) == 1, f"{path}: {qualname} defined {len(found)} times"
+    return found[0]
+
+
+def module_constant(path, name):
+    """The literal value of the one module-level `name = ...` in the file."""
+    values = [node.value for node in source_tree(path).body if isinstance(node, ast.Assign)
+              and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+    assert len(values) == 1, f"{path}: {name} assigned {len(values)} times at module level"
+    return ast.literal_eval(values[0])
+
+
+def code_calls(node, callee):
+    """callee(condition, "code", ...) calls under node, as (code, call)."""
+    return [(n.args[1].value, n) for n in ast.walk(node) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == callee
+            and len(n.args) >= 2 and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str)]
+
+
+def raising_sites(path, callee, code):
+    """The qualnames of the functions in the file that raise `code` through callee(condition, code, ...), with the calls."""
+    return [(scope, node) for scope, node in scoped(source_tree(path)) if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == callee and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant) and node.args[1].value == code]
+
+
+def truncation_statuses():
+    """The status strings CoverageReplay.truncation() can return (its constant return values)."""
+    tree = function_node(rounds.CoverageReplay.truncation)
+    return {n.value.value for n in ast.walk(tree) if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)}
+
+
+def dict_keys(node):
+    """The literal keys of a dict(...) call or a {...} display (** spreads are not keys)."""
+    if isinstance(node, ast.Dict):
+        return {ast.literal_eval(k) for k in node.keys if k is not None}
+    assert isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict", ast.dump(node)[:120]
+    return {kw.arg for kw in node.keywords if kw.arg}
+
+
+def branch(fn, name, value):
+    """The body of the one `if name == "value":` (or elif) in fn, as a module node."""
+    found = [n for n in ast.walk(fn) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare) and len(n.test.ops) == 1
+             and isinstance(n.test.ops[0], ast.Eq) and getattr(n.test.left, "id", None) == name
+             and isinstance(n.test.comparators[0], ast.Constant) and n.test.comparators[0].value == value]
+    assert len(found) == 1, f"{fn.name}: `if {name} == {value!r}` found {len(found)} times"
+    return ast.Module(body=found[0].body, type_ignores=[])
+
+
+def bind_plan_calls(path, tree=None):
+    """(qualname, call) of every x.bind_plan(...) call in the file."""
+    return [(scope, node) for scope, node in scoped(tree or source_tree(path))
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "bind_plan"]
+
+
+def keyword(call, name):
+    found = [kw.value for kw in call.keywords if kw.arg == name]
+    assert len(found) == 1, f"keyword {name} passed {len(found)} times"
+    return found[0]
+
+
+def root_name(expr):
+    """self.config["caps"]["max_results"] -> 'self'."""
+    while isinstance(expr, (ast.Attribute, ast.Subscript)):
+        expr = expr.value
+    return getattr(expr, "id", None)
 
 
 class Built(unittest.TestCase):
@@ -130,6 +240,23 @@ class Offers(Built):
         self.assertEqual(sorted(receipt["truncation_acknowledgment"]),
                          ["acknowledged_by", "rationale", "reviewed_state_sha256", "truncated_backends"])
         self.assertEqual(real["document"]["truncation"]["status"], "acknowledged")
+
+    def test_an_old_agent_acceptance_equals_the_real_offer_and_never_counts(self):
+        if "agent-acknowledged" not in truncation_statuses():
+            self.skipTest("the backend does not return agent-acknowledged yet (Core human-only rule, #603); the page already knows it")
+        # A ledger written before the human-only rule: the receipt API refuses this, so the old event is appended through the
+        # raw journal path (as plugins/auto-research-agent/tests/test_coverage_truncation.py does).
+        value = self.core.acknowledgment(self.ledger, acknowledged_by="agent:synthetic")
+        with self.ledger.writing():
+            self.ledger._coverage_append(dict(
+                kind="CoverageReceipt", query_event_id=self.cut, truncated=True, note="synthetic agent note",
+                replaces_event_id=self.ledger.coverage_state().receipts[self.cut]["event_id"], truncation_acknowledgment=value))
+        real = self.check_case("agent_acknowledged", self.cut)
+        self.assertEqual(real["document"]["truncation"]["status"], "agent-acknowledged")
+        self.assertEqual(evaluate(self.ledger.coverage_state())["acknowledged_truncations"], [])
+        # the researcher can still confirm it on the same offer (the page offers the control: wsAckKnown)
+        self.acknowledge()
+        self.assertEqual(self.offer(self.cut)[0]["document"]["truncation"]["status"], "acknowledged")
 
 
 class MultiBackend(unittest.TestCase):
@@ -204,15 +331,19 @@ class MultiBackend(unittest.TestCase):
 
 
 class Statics(unittest.TestCase):
-    def test_the_fixture_statuses_are_what_the_backend_returns_and_the_page_lists(self):
-        tree = function_node(rounds.CoverageReplay.truncation)
-        backend = {n.value.value for n in ast.walk(tree) if isinstance(n, ast.Return) and isinstance(n.value, ast.Constant)}
-        self.assertEqual(backend, set(FIXTURE["receipt_offer"]["status_values"]))
+    def test_the_page_and_fixture_know_every_status_the_backend_returns(self):
+        # Direction of the check: the page must be able to show every status CoverageReplay.truncation() can return, so a
+        # status the backend adds and the page does not know fails here. The page knowing one more status than the backend
+        # sends today is safe (that branch just never runs) and lets the page land before the backend change.
+        backend = truncation_statuses()
+        known = set(FIXTURE["receipt_offer"]["status_values"])
+        self.assertLessEqual(backend, known, "every status the backend can return is a known status of the fixture and page")
         used = {case["document"]["truncation"]["status"] for case in FIXTURE["receipt_offer"]["cases"].values()}
-        self.assertEqual(used, backend, "the fixture shows every status the backend can return")
+        self.assertLessEqual(backend, used, "the fixture shows every status the backend can return")
+        self.assertLessEqual(used, known, "every case shows a known status")
         table = re.search(r"const wsTruncationStatus = v1Lazy\(\{(.*?)\n\}\);", OPS, re.S)
         self.assertTrue(table, "the page has a status table (wiki-stage1-ops.js wsTruncationStatus)")
-        self.assertEqual(set(re.findall(r"^ '([a-z-]+)':", table.group(1), re.M)), backend, "the page words every status, no other")
+        self.assertEqual(set(re.findall(r"^ '([a-z-]+)':", table.group(1), re.M)), known, "the page words exactly the known statuses")
 
     def test_unknown_total_reasons_are_the_backend_ones(self):
         from stage1_retrieval import totals
@@ -254,7 +385,11 @@ class Request(Built):
             elif key == "sha":
                 body["offer_sha256"] = value
         with self.assertRaises((SessionApiError, LedgerError)) as caught:
-            prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
+            if changes.get("agent"):
+                # the agent round route (project_agent_rounds.py) passes actor_type=agent; the server sets it, not the body
+                _prepare(self.ledger, BINDING, RUN, report, body, "agent:synthetic", actor_type="agent")
+            else:
+                prepare(self.ledger, BINDING, RUN, report, body, "synthetic-reviewer")
         return caught.exception
 
     def test_the_body_is_accepted_and_the_refusals_carry_the_named_codes_and_statuses(self):
@@ -280,9 +415,12 @@ class Request(Built):
             "stage1-coverage-review-fields": dict(drop_note=True),
             "stage1-coverage-truncated-invalid": dict(truncated="yes"),
             "stage1-coverage-offer-stale": dict(sha="0" * 64),
+            "truncation-acknowledgment-human-only": dict(agent=True),
         }
         self.assertEqual(set(cases), set(host))
         for code, changes in cases.items():
+            if "since" in host[code] and not raising_sites("research_workspace_native/" + host[code]["at"].split(":")[0], "_check", code):
+                continue  # known to the page ahead of the backend (see errors.about); checked once the backend raises it
             error = self.raised(**changes)
             self.assertIsInstance(error, SessionApiError, code)
             self.assertEqual(error.code, code)
@@ -325,60 +463,147 @@ class Producer(unittest.TestCase):
         self.assertEqual({k.arg for k in built[0].keywords}, set(FIXTURE["answer"]["result"]))
         self.assertIs(FIXTURE["answer"]["result"]["stage1_complete"], False)
 
-    def test_every_code_sits_on_the_named_line(self):
+    def test_every_code_is_raised_in_the_named_file_with_the_named_status(self):
+        # The fixture's "at" keeps a line number as a reading aid; only the file name takes part here.
+        check = definition(SESSION, "_check").args
+        defaults = dict(zip([a.arg for a in check.args][-len(check.defaults):], [ast.literal_eval(d) for d in check.defaults]))
         for code, row in FIXTURE["errors"]["host"].items():
-            path, number = row["at"].split(":")
-            self.assertIn(f'"{code}"', line_of("research_workspace_native/" + path, int(number)), code)
+            path = "research_workspace_native/" + row["at"].split(":")[0]
+            sites = raising_sites(path, "_check", code)
+            if not sites and "since" in row:
+                continue  # the page knows it ahead of the backend; once raised, the status below must match
+            self.assertTrue(sites, f"{code}: _check(..., {code!r}) in {path}")
+            for _, call in sites:  # every place that raises it answers with the status the page expects
+                given = call.args[2:3] or [kw.value for kw in call.keywords if kw.arg == "status"]
+                status = ast.literal_eval(given[0]) if given else defaults["status"]
+                self.assertEqual(status, row["status"], code)
+        # The other direction is strict: every code the receipt branch of prepare() raises is one the page knows.
+        receipt = branch(definition(COVERAGE, "prepare"), "operation", "receipt")
+        raised = {code for code, _ in code_calls(receipt, "_check")}
+        self.assertLessEqual(raised, set(FIXTURE["errors"]["host"]), "the page knows every code the receipt branch raises")
         for code, where in FIXTURE["errors"]["core"].items():
-            path, number = where.split(":")
-            self.assertIn(f'"{code}"', line_of(path, int(number)), code)
+            sites = raising_sites(where.split(":")[0], "require", code)
+            self.assertEqual([scope for scope, _ in sites], ["CoverageReplay.check_acknowledgment"],
+                             f"{code}: raised once, by the replay's acknowledgment check")
 
 
 class Notes(unittest.TestCase):
-    ANCHORS = [
-        ("research_workspace_native/project_stage1_coverage.py", 125, "receipt_offer = dict("),
-        ("research_workspace_native/project_stage1_coverage.py", 134, 'receipt_offer["truncation"] = dict('),
-        ("research_workspace_native/project_stage1_coverage.py", 14, "FIELDS = "),
-        ("research_workspace_native/project_stage1_coverage.py", 19, "def meaningful_reason"),
-        ("research_workspace_native/project_stage1_coverage.py", 285, 'elif operation == "receipt"'),
-        ("research_workspace_native/project_stage1.py", 27, "BODY_FIELDS = "),
-        ("research_workspace_native/project_harness_record.py", 153, "def _recent_status"),
-        ("research_workspace_native/project_harness_record.py", 162, "def _accepted_limits"),
-        ("research_workspace_native/project_harness_record.py", 272, "**_accepted_limits(coverage)"),
-        ("stage1_coverage/rounds.py", 17, "MIN_RATIONALE_CHARS = 20"),
-        ("stage1_coverage/rounds.py", 193, "def provider_facts"),
-        ("stage1_coverage/rounds.py", 217, "def truncated_backends"),
-        ("stage1_coverage/rounds.py", 234, "def truncation"),
-        ("stage1_retrieval/totals.py", 17, "def unknown"),
-    ]
+    """The facts the fixture's file:line notes point at, found by name in the backend source (never by line)."""
 
-    def test_anchor_lines_say_what_the_notes_say(self):
-        for path, number, needle in self.ANCHORS:
-            self.assertIn(needle, line_of(path, number), f"{path}:{number}")
+    def test_the_offer_is_built_by_offers_with_the_fixture_keys(self):
+        # project_stage1_coverage.py offers(): receipt_offer = dict(...), receipt_offer["truncation"] = dict(...), add("receipt", ...)
+        fn = definition(COVERAGE, "offers")
+        assigns = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and len(n.targets) == 1]
+        item = [n.value for n in assigns if getattr(n.targets[0], "id", None) == "receipt_offer"]
+        truncation = [n.value for n in assigns if isinstance(n.targets[0], ast.Subscript)
+                      and getattr(n.targets[0].value, "id", None) == "receipt_offer" and ast.literal_eval(n.targets[0].slice) == "truncation"]
+        self.assertEqual((len(item), len(truncation)), (1, 1), "one receipt_offer and one receipt_offer['truncation'] built in offers()")
+        document = FIXTURE["receipt_offer"]["cases"]["truncated"]["document"]
+        self.assertEqual(dict_keys(item[0]), set(document) - {"truncation"})
+        self.assertEqual(dict_keys(truncation[0]), set(document["truncation"]))
+        added = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "add" and len(n.args) == 2
+                 and isinstance(n.args[0], ast.Constant) and n.args[0].value == "receipt"]
+        self.assertEqual([getattr(n.args[1], "id", None) for n in added], ["receipt_offer"], "offered once, as operation 'receipt'")
 
-    def test_every_file_line_the_fixture_quotes_exists(self):
+    def test_the_request_fields_are_the_backend_field_sets(self):
+        # project_stage1_coverage.py FIELDS; project_stage1.py BODY_FIELDS and the _fields(...) check in ProjectStage1Service._mutate
+        fields = module_constant(COVERAGE, "FIELDS")
+        body_fields = module_constant(STAGE1, "BODY_FIELDS")
+        self.assertEqual(fields, {"operation", "offer_ref", "offer_sha256", "review"})
+        self.assertEqual(body_fields, {"key", "revision", "input_version", "brief_sha256", "confirmed"})
+        self.assertEqual(set(FIXTURE["request"]["body"]) | {"key"}, body_fields | {"ledger_state_sha256"} | fields)
+        mutate = definition(STAGE1, "ProjectStage1Service._mutate")
+        checks = [n for n in ast.walk(mutate) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_fields"]
+        self.assertEqual([ast.unparse(n.args[1]) for n in checks], ["BODY_FIELDS | {'ledger_state_sha256'} | set(fields)"])
+
+    def test_the_receipt_review_is_checked_by_prepare(self):
+        # project_stage1_coverage.py prepare(), branch `elif operation == "receipt"`; meaningful_reason is the reason floor
+        definition(COVERAGE, "meaningful_reason")
+        receipt = branch(definition(COVERAGE, "prepare"), "operation", "receipt")
+        codes = dict(code_calls(receipt, "_check"))
+        for code in ("stage1-coverage-truncated-invalid", "stage1-coverage-acknowledgment-invalid", "stage1-coverage-acknowledgment-reason-invalid"):
+            self.assertIn(code, codes, "checked in the receipt branch")
+        reason = codes["stage1-coverage-acknowledgment-reason-invalid"].args[0]
+        self.assertEqual(getattr(getattr(reason, "func", None), "id", None), "meaningful_reason")
+        sets = [{ast.literal_eval(e) for e in n.elts} for n in ast.walk(receipt) if isinstance(n, ast.Set)]
+        self.assertIn({"truncated_backends", "rationale"}, sets, "the acknowledgment carries exactly these two keys")
+        self.assertIn({"truncated", "note"}, sets, "the review carries truncated and note (plus the acknowledgment)")
+        called = {getattr(n.func, "id", None) for n in ast.walk(receipt) if isinstance(n, ast.Call)}
+        self.assertIn("_review_fields", called, "the review keys are checked by _review_fields")
+        self.assertIn("stage1-coverage-review-fields", dict(code_calls(definition(COVERAGE, "_review_fields"), "_check")))
+
+    def test_the_record_row_is_built_by_stage1_with_the_fixture_keys(self):
+        # project_harness_record.py _stage1(): the coverage-stop row, recent_complete from _recent_status, **_accepted_limits(...)
+        definition(RECORD, "_recent_status")
+        limits = definition(RECORD, "_accepted_limits")
+        returned = [dict_keys(n.value) for n in ast.walk(limits) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict) and n.value.keys]
+        self.assertEqual(returned, [{"rounds_with_accepted_truncation", "accepted_truncations"}])
+        rows = [n for n in ast.walk(definition(RECORD, "_stage1")) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_row"
+                and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "coverage-stop"]
+        self.assertEqual(len(rows), 1)
+        fixture = FIXTURE["record_row"]["row"]
+        self.assertEqual(ast.literal_eval(rows[0].args[1]), fixture["label"])
+        value = rows[0].args[2]
+        self.assertIsInstance(value, ast.Dict)
+        spreads = [getattr(v.func, "id", None) for k, v in zip(value.keys, value.values) if k is None and isinstance(v, ast.Call)]
+        self.assertIn("_accepted_limits", spreads)
+        self.assertEqual(dict_keys(value) | returned[0], set(fixture["value"]), "the row's keys and the two _accepted_limits adds")
+        recent = dict(zip([k and ast.literal_eval(k) for k in value.keys], value.values))["recent_complete"]
+        self.assertEqual(getattr(recent.func, "id", None), "_recent_status")
+
+    def test_the_core_constant_and_methods_are_the_named_ones(self):
+        # rounds.py MIN_RATIONALE_CHARS, CoverageReplay.provider_facts/truncated_backends/truncation; totals.py unknown(reason)
+        self.assertEqual(module_constant(ROUNDS, "MIN_RATIONALE_CHARS"), 20)
+        self.assertEqual({c["document"]["truncation"]["rationale_min_chars"] for c in FIXTURE["receipt_offer"]["cases"].values()}, {20})
+        for name in ("provider_facts", "truncated_backends", "truncation"):
+            definition(ROUNDS, "CoverageReplay." + name)
+        unknown = definition(TOTALS, "unknown")
+        self.assertEqual([a.arg for a in unknown.args.args], ["reason"])
+        built = [n.value for n in ast.walk(unknown) if isinstance(n, ast.Return)]
+        shown = FIXTURE["receipt_offer"]["cases"]["unknown_total"]["document"]["truncation"]["provider_facts"][0]["provider_total"]
+        self.assertEqual([dict_keys(n) for n in built], [set(shown)])
+
+    def test_every_file_the_fixture_quotes_exists(self):
+        # The line numbers in the notes are reading aids and are not checked; the file each note names must exist, once.
         text = json.dumps(FIXTURE, ensure_ascii=False)
-        found = re.findall(r"((?:[a-z_0-9]+/)*[a-z_0-9]+\.py):(\d+)(?:-(\d+))?", text)
+        found = re.findall(r"((?:[a-z_0-9]+/)*[a-z_0-9]+\.py):\d+", text)
         self.assertGreater(len(found), 15)
-        for path, first, last in found:
+        for path in set(found):
             matches = [p for p in CLI.rglob(path.split("/")[-1]) if p.as_posix().endswith("/" + path)]
             self.assertEqual(len(matches), 1, path)
-            length = len(matches[0].read_text(encoding="utf-8").splitlines())
-            self.assertLessEqual(int(last or first), length, f"{path}:{first}-{last}")
-
 
     def test_the_bound_plan_cannot_be_revised_so_the_page_names_no_rerun_or_next_round(self):
         # The page says a cap-filled query has no way through inside this plan. That rests on these facts of the backend:
-        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/run.py", 49))
-        self.assertIn('"plan-already-bound"', line_of("stage1_coverage/rounds.py", 312))
-        self.assertIn('"plan-must-precede-search"', line_of("stage1_coverage/rounds.py", 313))
-        callers = sorted(str(p.relative_to(CLI)).replace("\\", "/") for p in CLI.rglob("*.py") if ".bind_plan(" in p.read_text(encoding="utf-8"))
-        self.assertEqual(callers, ["research_workspace_native/project_stage1.py", "research_workspace_native/project_stage1_queries.py", "stage1_coverage/__main__.py"],
-                         "bind_plan is only called when a ledger is created: a new entry here means the page's wording must be revisited")
-        self.assertIn("def revise", line_of("research_workspace_native/project_intake.py", 682), "the only route that changes a query is a new input version")
-        self.assertIn("self.limit", line_of("research_workspace_native/project_stage1.py", 308), "the cap is the service's, not per query")
+        # binding a plan twice, or after a search started, is refused by the ledger and by the replay
+        bind = dict(code_calls(definition(RUN_PY, "CoverageLedger.bind_plan"), "require"))
+        replay = dict(code_calls(branch(definition(ROUNDS, "CoverageReplay.observe"), "kind", "CoveragePlanBound"), "require"))
+        for code in ("plan-already-bound", "plan-must-precede-search"):
+            self.assertIn(code, bind, "CoverageLedger.bind_plan")
+            self.assertIn(code, replay, "CoverageReplay.observe, CoveragePlanBound")
+        # bind_plan is only called where a ledger is created
+        callers = sorted((str(p.relative_to(CLI)).replace("\\", "/"), scope) for p in CLI.rglob("*.py")
+                         for scope, _ in bind_plan_calls(None, ast.parse(p.read_text(encoding="utf-8"))))
+        self.assertEqual(callers, [("research_workspace_native/project_stage1.py", "ProjectStage1Service.initialize.work"),
+                                   ("research_workspace_native/project_stage1_queries.py", "ProjectStage1QueryService._bootstrap_attempt"),
+                                   ("stage1_coverage/__main__.py", "main")],
+                         "bind_plan is only called when a ledger is created: a new call here means the page's wording must be revisited")
+        # the only route that changes a query is a new input version
+        definition(INTAKE, "ProjectIntakeService.revise")
+        # the cap is the service's, not per query: the Host binds self.limit, set only from the service's constructor
+        [(_, call)] = bind_plan_calls(STAGE1)
+        self.assertEqual(ast.unparse(keyword(call, "limit")), "self.limit")
+        writers = {scope for scope, node in scoped(source_tree(STAGE1)) if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+                   for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                   for leaf in (target.elts if isinstance(target, ast.Tuple) else [target])
+                   if isinstance(leaf, ast.Attribute) and leaf.attr == "limit" and getattr(leaf.value, "id", None) == "self"}
+        self.assertEqual(writers, {"ProjectStage1Service.__init__"})
+        self.assertIn("limit", [a.arg for a in definition(STAGE1, "ProjectStage1Service.__init__").args.kwonlyargs])
+        [(_, seed)] = bind_plan_calls(QUERIES)
+        self.assertEqual(root_name(keyword(seed, "limit")), "self", "the query service binds its own configured cap")
+        self.assertTrue(ast.unparse(keyword(seed, "limit")).startswith("self.config["))
         cap = FIXTURE["receipt_offer"]["cases"]["known_and_capped"]["document"]["truncation"]
         self.assertGreaterEqual(cap["unknown_total_result_count"], cap["limit"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ from .project_stage1_saved_import import (
 )
 from .saved_source_parser_factory import ContainedSavedSourceParserFactory
 from .session_api import SessionApiError, _check
+from .source_guard_wait import guard_waited
 
 
 class SourceJobDeadline:
@@ -181,7 +182,9 @@ class SourceSavedPipeline:
                 parser_runner=parser,
                 check_current=lambda: check(worker_gate=True),
             )
-            check()
+            # No full check here: the next durable write is the _save below,
+            # whose commit check is the first full verification after the
+            # parser; nothing between them acts or writes (only the readback).
             followup.update(
                 status="parser-observation-saved",
                 bundle_path=acquired["bundle_path"],
@@ -217,7 +220,8 @@ class SourceSavedPipeline:
                         and actor == principal,
                         "source-pipeline-core-owner-differs",
                     )
-                    check()
+                    # prepare_saved_sdk_import verifies in full right before it
+                    # returns; start_source is the next write.
                     proposed = prepare_saved_sdk_import(
                         materials_root=service.materials_root,
                         result_path=result_path,
@@ -237,7 +241,8 @@ class SourceSavedPipeline:
                     check.start_arguments = args
                     source_id = owned.start_source(**args)
                     check.source_id = source_id
-                    check()
+                    # complete_saved_sdk_import verifies in full first thing,
+                    # before its writer lock; only a read comes before it.
                     return complete_saved_sdk_import(
                         owned,
                         materials_root=service.materials_root,
@@ -262,7 +267,8 @@ class SourceSavedPipeline:
                 _check(
                     core["status"] == "saved", "source-pipeline-core-outcome-unknown"
                 )
-                check()
+                # register_source verifies in full inside its transaction before
+                # its first commit; only reads come before that.
                 _check(
                     check.source_id is not None and check.finished,
                     "source-pipeline-core-finish-required",
@@ -276,7 +282,7 @@ class SourceSavedPipeline:
                     expected_ledger_state_sha256=ledger.state_hash(),
                     check_current=check,
                 )
-                check()
+                # check.frontier() below verifies in full before it reads.
                 followup.update(
                     status="source-core-registered",
                     parser_connected=True,
@@ -320,10 +326,12 @@ class SourceSavedPipeline:
 
     @staticmethod
     def _save(service, principal, ref, key, followup, check):
-        check()
-
+        # The full checks are _change_job's check_commit: inside the
+        # transaction right before the commit and right after it. Before the
+        # commit nothing here acts or writes durably (the row update is
+        # uncommitted and rolls back if the commit check fails), so a check
+        # before the transaction or inside write() repeated that one.
         def write(actual, _state):
-            check()
             actual["followup"] = deepcopy(followup)
 
         service._change_job(
@@ -516,7 +524,8 @@ class _OwnedPipelineGuard:
         )
         self.deadline.check()
         service, intake = self.service, self.service.intake
-        with intake._lock:
+        # Queueing for the shared project lock is not the guard's 2 s of work.
+        with guard_waited(intake._lock):
             self.pipeline.verify(service)
             state = intake._load(self.principal, self.ref)
             row = service._validate(state, self.principal)

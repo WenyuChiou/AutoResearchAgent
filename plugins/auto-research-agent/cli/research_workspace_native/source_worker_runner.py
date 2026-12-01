@@ -18,6 +18,7 @@ import threading
 import time
 
 from stage1_deliverable.common import canonical, private_output, sha
+from stage1_retrieval import verification_clock
 from .acquired_source_parser import _acquisition
 from .atlas_local_source import (
     LauncherError,
@@ -29,8 +30,13 @@ from .atlas_local_source import (
     unlinked,
 )
 from .bounded_public_source import request_binding
-from .project_stage1_source_service import ProjectStage1SourceService, SourceJobRunner
+from .project_stage1_source_service import (
+    ProjectStage1SourceService,
+    SourceJobRunner,
+    public_verification_code,
+)
 from .session_api import SessionApiError
+from .source_guard_wait import GuardWait, bind
 from .project_source_permit import configuration as source_configuration
 from .source_worker_process import WindowsJobProcess, WindowsJobWatchdog
 
@@ -271,11 +277,17 @@ class _Streams:
 
 
 class ContainedSourceJobRunner(SourceJobRunner):
-    """One server-registered runner; a hung guard permanently poisons reuse.
+    """One server-registered runner; a poisoned runner refuses further jobs.
 
     check_current is read-only, may acquire the intake lock, and returns None on
     successful saved checks. A watchdog never waits on that lock. Its daemon
     cannot be forcibly cancelled; at most one can remain per poisoned runner.
+
+    Poison has two kinds. ``hard`` (a changed or tampered file or configuration,
+    invalid cleanup, an observation that could not be persisted) is never
+    cleared. ``uncertain`` (a guard that timed out or whose completion was not
+    observed) is cleared only after the stuck check has really finished and a
+    full re-verification of every pinned file passes; nothing is resent.
     """
 
     def __init__(self, config):
@@ -283,6 +295,9 @@ class ContainedSourceJobRunner(SourceJobRunner):
         self.config_sha256 = sha(canonical(self.config))
         self._lock, self._poisoned, self._observations = threading.Lock(), False, []
         self._guard_thread = None
+        self._poison_kind = self._poison_reason = None
+        self._poison_mutex, self._poison_seq = threading.Lock(), 0
+        self._child_launched = False
 
     @property
     def binding_sha256(self):
@@ -309,9 +324,76 @@ class ContainedSourceJobRunner(SourceJobRunner):
             < configured["caps"]["timeout_seconds"],
             "source-worker-cleanup-reserve-invalid",
         )
-        require(not self._poisoned and os.name == "nt", "source-worker-unavailable")
+        require(os.name == "nt", "source-worker-unavailable")
+        self._recover_if_possible()
+        self._require_not_poisoned()
         self._pins()
         return True
+
+    def _poison(self, kind, reason):
+        """Refuse further jobs; a hard poison is never downgraded or replaced.
+
+        Every call bumps a sequence number, so a recovery that was verifying
+        while this call happened can tell and leaves the poison in place.
+        """
+        with self._poison_mutex:
+            self._poison_seq += 1
+            if self._poisoned and (self._poison_kind == "hard" or kind == "uncertain"):
+                return
+            self._poisoned, self._poison_kind, self._poison_reason = True, kind, reason
+
+    def _guard_poison_kind(self):
+        """A guard that timed out is uncertain only while no child can exist.
+
+        Once the worker child may have been started, a stuck guard may have left
+        a process or output behind; that is never treated as recoverable.
+        """
+        return "hard" if self._child_launched else "uncertain"
+
+    def _poison_for(self, error):
+        """How an error that ended a run poisons the runner."""
+        text = str(error)
+        if isinstance(error, TimeoutError) and text.startswith("source-worker-guard-"):
+            return self._guard_poison_kind(), text
+        return "hard", (text if text.startswith("source-") else type(error).__name__)
+
+    def _recover_if_possible(self):
+        """Clear an uncertain poison after a finished check and a clean re-verification.
+
+        The poison is cleared only if nothing poisoned the runner again while the
+        re-verification ran (same sequence number), so a hard poison set by a
+        job's cleanup can never be wiped by a concurrent recovery.
+        """
+        with self._poison_mutex:
+            if not self._poisoned or self._poison_kind != "uncertain":
+                return not self._poisoned
+            seq = self._poison_seq
+        thread = self._guard_thread
+        if thread is not None and thread.is_alive():
+            return False  # the stuck check is still running; at most one daemon
+        try:
+            self._pins()
+        except BaseException:
+            return False
+        with self._poison_mutex:
+            if (
+                self._poison_seq == seq
+                and self._poisoned
+                and self._poison_kind == "uncertain"
+            ):
+                self._poisoned = False
+                self._poison_kind = self._poison_reason = None
+            return not self._poisoned
+
+    def _require_not_poisoned(self):
+        if not self._poisoned:
+            return
+        require(
+            False,
+            "source-worker-poisoned-restart-required"
+            if self._poison_kind == "hard"
+            else "source-worker-retry-after-verification",
+        )
 
     def create_service(self, intake, stage1, *, config, pipeline=None, run_grants=None):
         """Register only this sealed root/runner into the unchanged broker."""
@@ -329,9 +411,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 )
                 return self.verify_configuration(service_config)
             except (LauncherError, OSError, KeyError, TypeError) as error:
-                raise SessionApiError(
-                    "source-worker-configuration-unverified"
-                ) from error
+                raise SessionApiError(public_verification_code(error)) from error
 
         service = ProjectStage1SourceService(
             intake,
@@ -345,7 +425,58 @@ class ContainedSourceJobRunner(SourceJobRunner):
         )
         return service
 
-    def _guard(self, callback, cutoff):
+    def _guard(self, callback, cutoff, *, full=True):
+        """Run the owner check once, in the guard thread, under a deadline.
+
+        Two kinds of pass (security argument for the split):
+
+        * ``full=True``: the whole ``check_current`` (owner, state, deadlines,
+          grant, reservation, full ledger replay, runtime-tree hash; about
+          4.4 s on an 8 MiB ledger). Never cached: every call verifies for
+          real. It runs at every gate that precedes an external action or a
+          durable write: before the control directory is created, before the
+          child is launched, at each worker gate (before-transport, before-dns,
+          after-dns: DNS, connect and send each come after one of them), after
+          the child exits before its receipt is read and accepted, and after
+          cleanup right before the outcome is saved.
+        * ``full=False``: ``callback.cheap`` when it has one (owner, state,
+          epoch, deadlines, grant, reservation, runner and a byte check of the
+          ledger frontier: ms to tens of ms), else the full callback. It runs
+          on every loop turn, so losing ownership or a changed ledger frontier
+          still stops the child within one turn and one cheap pass.
+
+        Threat -> catching check -> worst delay to detection:
+        owner lost / job state changed / deadline or grant expired -> cheap,
+        every turn (before the split: every turn too, but one pass took
+        ~4.4 s) -> about 0.05 s + one cheap pass. Ledger written between gates
+        -> cheap (manifest and event-log bytes) -> same. Runtime tree or grant
+        scope changed -> only a full pass: next gate, at the latest the pass
+        before saving; before the split it was caught by the next loop turn
+        (<= 2 x 4.4 s). That wider window never ends in an external request or
+        a durable write that skips a full pass, because each of those is
+        preceded by one; a result downloaded in that window is refused: it is
+        not registered or adopted (the bytes stay in the private output
+        directory). The worker gives the child no other external step, so no
+        network action has a smaller gate than before-dns / after-dns.
+
+        Count of full verifications in the acquisition stage: 14 + 2H, H being
+        the HTTP requests (18 for H=2). Server ``_job_current(verify=True)`` 2,
+        claim 1, ``current()`` before ``runner.run`` 1, runner 7 + 2H (run
+        entry, before launch, before resume, one per gate G = 1 + 2H, after the
+        child exits, after the receipt is validated, before the outcome is
+        written), ``finish`` 1, ``saved_current`` 2. The count does not grow
+        with polling.
+
+        Known limits: at about 9 s per full verification (about 4.5 s once a
+        query-owned run replays its ledger only once), H >= 10 would exceed the
+        300 s cap without that single replay (H >= 20 with it). The later saved
+        pipeline stage adds at least 25 more checks (not measured) and shares
+        the same deadline. The parse stage guard callback has no cheap form but
+        is already light (about 0.1 s, no ledger replay), so it is documented,
+        not changed.
+        """
+        if not full:
+            callback = getattr(callback, "cheap", callback)
         require(
             not self._poisoned and time.monotonic() < cutoff,
             "source-worker-unusable-or-expired",
@@ -359,26 +490,90 @@ class ContainedSourceJobRunner(SourceJobRunner):
             "source-worker-guard-still-running",
         )
         done = queue.Queue(maxsize=1)
+        wait = GuardWait()
+        # Measures (never enforces) the check's own local integrity passes: the
+        # ledger replay and the runtime-tree hash mark themselves as local
+        # verification whenever a meter is active. A fresh meter per guard call
+        # also means nothing is cached between calls: every call replays for real.
+        meter = verification_clock.Meter(enforce=False)
+        # Diagnostics only (never part of a decision): where this guard was
+        # called and when its thread actually started and finished the check.
+        caller = sys._getframe(1)
+        site = "%s:%d" % (caller.f_code.co_name, caller.f_lineno)
+        del caller
+        times = {}
 
         def verify():
+            # Only this guard thread meters its waits for the shared project
+            # lock; see source_guard_wait. The thread starts with an empty
+            # context, so nothing else inherits the meter.
+            times["check_started"] = time.monotonic()
+            bind(wait)
             try:
-                value = callback()
+                with verification_clock.metering(meter):
+                    value = callback()
+                times["check_finished"] = time.monotonic()
                 done.put((value, None))
             except BaseException as error:
                 done.put((None, error))
 
         self._guard_thread = threading.Thread(target=verify, daemon=True)
-        guard_end = min(cutoff, time.monotonic() + self.config["guard_timeout_seconds"])
+        started = time.monotonic()
+
+        def guard_end():
+            # The check's own 2 s of non-verification work, plus (each capped)
+            # the time it spent queueing for the project lock and the time its
+            # local integrity passes took (verification_clock allowance, 600 s
+            # hard cap); never past the job's own cutoff, so the authorization's
+            # real expiry is not extended.
+            return min(
+                cutoff,
+                started
+                + self.config["guard_timeout_seconds"]
+                + wait.seconds()
+                + meter.excluded(),
+            )
+
+        def timed_out(reason):
+            # Recorded on the error for the worker outcome and the job's
+            # failure record; the decision above is unchanged by it.
+            now = time.monotonic()
+            error = TimeoutError(reason)
+            first = times.get("check_started")
+            error.guard = dict(
+                kind="full" if full else "cheap",
+                site=site,
+                limit_seconds=self.config["guard_timeout_seconds"],
+                elapsed_seconds=round(now - started, 3),
+                thread_start_delay_seconds=(
+                    None if first is None else round(first - started, 3)
+                ),
+                check_finished=times.get("check_finished") is not None,
+                lock_wait_seconds=round(wait.seconds(), 3),
+                marked_seconds=round(meter.snapshot()["seconds"], 3),
+                credited_seconds=round(meter.excluded(), 3),
+                cutoff_left_seconds=round(cutoff - now, 3),
+            )
+            return error
+
         self._guard_thread.start()
-        try:
-            value, error = done.get(timeout=max(0, guard_end - time.monotonic()))
-        except queue.Empty as error:
-            self._poisoned = True
-            raise TimeoutError("source-worker-guard-deadline") from error
-        self._guard_thread.join(max(0, guard_end - time.monotonic()))
-        if self._guard_thread.is_alive() or time.monotonic() >= guard_end:
-            self._poisoned = True
-            raise TimeoutError("source-worker-guard-completion-unobserved")
+        while True:
+            remaining = guard_end() - time.monotonic()
+            try:
+                value, error = done.get(timeout=max(0.0, min(remaining, 0.05)))
+                break
+            except queue.Empty as empty:
+                if guard_end() - time.monotonic() <= 0:
+                    self._poison(
+                        self._guard_poison_kind(), "source-worker-guard-deadline"
+                    )
+                    raise timed_out("source-worker-guard-deadline") from empty
+        self._guard_thread.join(max(0, guard_end() - time.monotonic()))
+        if self._guard_thread.is_alive() or time.monotonic() >= guard_end():
+            self._poison(
+                self._guard_poison_kind(), "source-worker-guard-completion-unobserved"
+            )
+            raise timed_out("source-worker-guard-completion-unobserved")
         require(time.monotonic() < cutoff, "source-worker-guard-late")
         require(
             sha(canonical(worker_configuration(self.config))) == self.config_sha256,
@@ -505,7 +700,9 @@ class ContainedSourceJobRunner(SourceJobRunner):
             "source-worker-lock-deadline",
         )
         try:
-            require(not self._poisoned, "source-worker-poisoned")
+            self._recover_if_possible()
+            self._require_not_poisoned()
+            self._child_launched = False  # this job's own launch not yet made
             require(os.name == "nt", "source-worker-platform-unavailable")
             self._pins()
             require(
@@ -751,6 +948,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 Path(config["repo"])
                 / "plugins/auto-research-agent/cli/research_workspace_native/source_worker_bootstrap.py"
             )
+            # From here a child may exist: a stuck guard is no longer recoverable.
+            self._child_launched = True
             process = WindowsJobProcess.launch(
                 config["interpreter"],
                 [
@@ -786,7 +985,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
             while True:
                 require(time.monotonic() < cutoff, "source-worker-execution-cutoff")
                 require(streams.failure is None, "source-worker-stream-failed")
-                self._guard(callback, cutoff)
+                self._guard(callback, cutoff, full=False)
                 try:
                     frame = streams.incoming.get(
                         timeout=min(0.05, max(0, cutoff - time.monotonic()))
@@ -853,7 +1052,10 @@ class ContainedSourceJobRunner(SourceJobRunner):
                             time.monotonic() < cutoff, "source-worker-admission-late"
                         )
                         event("gate-admitted", sequence=sequence, phase=frame["phase"])
-                        self._guard(callback, cutoff)
+                        # The full pass just above (before the event and the
+                        # admit) is this gate's verification; this one only
+                        # re-confirms ownership right before `admit`.
+                        self._guard(callback, cutoff, full=False)
                         pins()
                     require(
                         time.monotonic() < cutoff,
@@ -891,7 +1093,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                     time.monotonic() < cutoff and streams.failure is None,
                     "source-worker-terminal-exit-deadline",
                 )
-                self._guard(callback, cutoff)
+                self._guard(callback, cutoff, full=False)
                 time.sleep(min(0.01, max(0, cutoff - time.monotonic())))
             require(process.poll() == 0, "source-worker-terminal-exit-failed")
             self._guard(callback, cutoff)
@@ -921,7 +1123,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
             )
         except BaseException as error:
             primary = error
-            self._poisoned = True
+            self._poison(*self._poison_for(error))
             row.update(
                 status="failed-or-unknown",
                 failure_type=type(error).__name__,
@@ -929,6 +1131,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 source_acquisition_observed=False,
                 sdk_parse_observed=False,
             )
+            if type(getattr(error, "guard", None)) is dict:
+                row["guard_timeout"] = deepcopy(error.guard)  # diagnostics only
             if process is None and hasattr(error, "cleanup"):
                 row["cleanup"] = error.cleanup
                 row.update(
@@ -965,7 +1169,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                         )
             except BaseException as error:
                 primary = primary or error
-                self._poisoned = True
+                self._poison(*self._poison_for(error))
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,
@@ -986,7 +1190,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 and not row.get("watchdog", {}).get("errors")
             )
             if not valid_cleanup or time.monotonic() >= end:
-                self._poisoned = True
+                self._poison("hard", "source-worker-cleanup-or-deadline-unobserved")
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,
@@ -1011,7 +1215,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                         self._guard(callback, end)
                 except BaseException as error:
                     primary = error
-                    self._poisoned = True
+                    self._poison(*self._poison_for(error))
                     row.update(
                         status="failed-or-unknown",
                         source_acquisition_observed=False,
@@ -1028,7 +1232,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 saved["observation_persisted"] = True
                 _save(control / "outcome.json", saved)
                 if time.monotonic() >= end and primary is None:
-                    self._poisoned = True
+                    self._poison("hard", "source-worker-outcome-late")
                     row.update(
                         status="failed-or-unknown",
                         source_acquisition_observed=False,
@@ -1041,7 +1245,7 @@ class ContainedSourceJobRunner(SourceJobRunner):
                     primary = TimeoutError("source-worker-outcome-late")
                 row["observation_persisted"] = True
             except BaseException:
-                self._poisoned = True
+                self._poison("hard", "source-worker-observation-not-persisted")
                 row.update(
                     status="failed-or-unknown",
                     source_acquisition_observed=False,

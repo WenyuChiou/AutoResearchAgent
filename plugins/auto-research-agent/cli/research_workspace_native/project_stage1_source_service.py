@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import time
@@ -37,6 +38,7 @@ from .project_source_permit import configuration, proposal, _selected
 from .project_stage1 import ProjectStage1Service, _basis
 from . import project_source_run as run_adapter
 from .session_api import SessionApiError, _check, _hash
+from .source_guard_wait import guard_waited
 
 STORE = "stage1_source_operations"
 PROOF = "stage1-source-service-proof"
@@ -47,6 +49,98 @@ MAX_ITEMS = 128
 MAX_JSON = 1024 * 1024
 TERMINAL = {"source-observation-saved", "failed-observed", "refused-known-unsent"}
 UNSETTLED = {"intent-recorded", "queued", "dispatching", "execution-unknown"}
+
+# A pre-dispatch refusal with one of these codes sent nothing: the job is known unsent.
+KNOWN_UNSENT_CODES = {
+    "source-job-deadline-expired",
+    "source-grant-expired",
+    "source-grant-scope-stale",
+    "source-job-ledger-frontier-changed",
+    "source-core-not-ready",
+    "source-runner-unconnected",
+    "source-runner-instance-changed",
+    "source-runner-binding-differs",
+    "source-job-resolver-changed",
+    "source-execution-configuration-unverified",
+    "source-execution-verifier-changed",
+    "source-server-configuration-changed",
+    "source-admission-state-changed",
+    # The runner refused before any dispatch: nothing was sent.
+    "source-worker-retry-after-verification",
+    "source-worker-poisoned-restart-required",
+}
+
+# Codes the registered runner may raise from its pre-reservation check that the
+# page can act on; every other verification error stays one generic code.
+PUBLIC_VERIFICATION_CODES = {
+    "source-worker-poisoned-restart-required",
+    "source-worker-retry-after-verification",
+}
+_REASON = re.compile(r"[a-z][a-z0-9-]{2,79}")
+
+
+def public_verification_code(error):
+    """The code a failed runner verification shows; never free text from the error."""
+    text = str(error)
+    if isinstance(error, ValueError) and text in PUBLIC_VERIFICATION_CODES:
+        return text
+    return "source-worker-configuration-unverified"
+
+
+def failure_record(error):
+    """Saved evidence of a failed job: the error type plus its code, when it is one.
+
+    Only a short machine code (``source-worker-guard-deadline``) is copied; free
+    text, paths and exception chains are never stored.
+    """
+    record = dict(
+        code="source-job-failed-or-unobserved", error_type=type(error).__name__
+    )
+    reason = str(error)
+    if _REASON.fullmatch(reason):
+        record["reason"] = reason
+    guard = _guard_diagnostics(getattr(error, "guard", None))
+    if guard:
+        record["guard"] = guard
+    return record
+
+
+_GUARD_NUMBERS = {
+    "limit_seconds",
+    "elapsed_seconds",
+    "thread_start_delay_seconds",
+    "lock_wait_seconds",
+    "marked_seconds",
+    "credited_seconds",
+    "cutoff_left_seconds",
+}
+_GUARD_SITE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}:[0-9]{1,6}")
+
+
+def _guard_diagnostics(guard):
+    """A runner guard timeout's timing breakdown: numbers and fixed tokens only.
+
+    Diagnostic evidence for the saved failure; nothing reads it back and it
+    never changes how the job ends.
+    """
+    if type(guard) is not dict:
+        return {}
+    kept = {}
+    for name, value in guard.items():
+        if name in _GUARD_NUMBERS and (
+            value is None
+            or type(value) in (int, float)
+            and value == value
+            and abs(value) < 10**7
+        ):
+            kept[name] = value
+        elif name == "kind" and value in ("full", "cheap"):
+            kept[name] = value
+        elif name == "check_finished" and type(value) is bool:
+            kept[name] = value
+        elif name == "site" and type(value) is str and _GUARD_SITE.fullmatch(value):
+            kept[name] = value
+    return kept
 
 
 class SourceJobRunner(ABC):
@@ -385,12 +479,17 @@ class ProjectStage1SourceService:
             self._tokens.pop(ref, None)
             self._identities.pop(ref, None)
 
-    def _current_scope(self, principal, ref, grant):
+    def _current_scope(self, principal, ref, grant, *, run_grant_checked=False):
         with _core_boundary():
-            return self._scope_snapshot(principal, ref, grant)
+            return self._scope_snapshot(
+                principal, ref, grant, run_grant_checked=run_grant_checked
+            )
 
-    def _scope_snapshot(self, principal, ref, grant):
-        run_adapter.check_grant(self, principal, ref, grant)
+    def _scope_snapshot(self, principal, ref, grant, *, run_grant_checked=False):
+        # run_grant_checked=True only from _saved_job_current, right after its
+        # run_adapter.check_job ran check_grant on this same grant object.
+        if not run_grant_checked:
+            run_adapter.check_grant(self, principal, ref, grant)
         state = self.intake._load(principal, ref)
         binding = self.intake.binding(ref)
         run, ledger, _ = self.stage1._ledger(state, binding)
@@ -802,7 +901,20 @@ class ProjectStage1SourceService:
             _check(sha(canonical(state)) == before, "source-admission-state-changed")
         return state, job
 
-    def _saved_job_current(self, principal, ref, key):
+    def _saved_job_current(self, principal, ref, key, *, cheap=False):
+        """Check that the saved job is still the one this owner may run.
+
+        ``cheap=False`` is the full verification: it also replays the whole
+        saved ledger and re-hashes the runtime tree (``_current_scope``,
+        about 4.4 s on an 8 MiB ledger). ``cheap=True`` runs every other
+        statement (owner, state, epoch, deadlines, grant, reservation, runner)
+        and replaces only that replay by two byte checks of the ledger frontier
+        the job is bound to: the run manifest and the event log are re-hashed
+        and compared with the saved pins (a few ms to tens of ms). It does not
+        re-verify the runtime tree or the grant scope; the runner runs the full
+        form at every gate that precedes an external request or a durable
+        write (see ContainedSourceJobRunner._guard).
+        """
         state = self.intake._load(principal, ref)
         row = self._validate(state, principal)
         self._check_owner(state)
@@ -830,13 +942,29 @@ class ProjectStage1SourceService:
         grant = row["grants"][job["grant_ref"]]
         run_adapter.check_job(self, principal, ref, job, grant)
         _check(self.clock() < grant["expires_at"], "source-grant-expired", 408)
-        _, ledger = self._current_scope(principal, ref, grant)
-        _check(
-            ledger.state_hash() == job["binding"]["ledger_state_sha256"]
-            and sha((ledger.root / "stage_events.jsonl").read_bytes())
-            == job["binding"]["journal_sha256"],
-            "source-job-ledger-frontier-changed",
-        )
+        if cheap:
+            run = state["stage1_runs"][state["stage1_active"]]
+            root = self.intake._path(ref, run["path"])
+            _check(
+                sha((root / "run_manifest.json").read_bytes()) == run["manifest_sha256"]
+                and sha((root / "stage_events.jsonl").read_bytes())
+                == job["binding"]["journal_sha256"],
+                "source-job-ledger-frontier-changed",
+            )
+        else:
+            # check_job above already ran check_grant on this same grant, in
+            # this call, under the caller's project lock (every caller holds
+            # intake._lock; a run-grant revoke takes it too); only the clock
+            # comparison lies between. The execute proof stays in check_job.
+            _, ledger = self._current_scope(
+                principal, ref, grant, run_grant_checked=True
+            )
+            _check(
+                ledger.state_hash() == job["binding"]["ledger_state_sha256"]
+                and sha((ledger.root / "stage_events.jsonl").read_bytes())
+                == job["binding"]["journal_sha256"],
+                "source-job-ledger-frontier-changed",
+            )
         resources = resource_view(self.intake, state, principal)
         reservation = state["project_resource_reservations"]["reservations"].get(
             job["request_sha256"]
@@ -914,21 +1042,9 @@ class ProjectStage1SourceService:
                 code = getattr(error, "code", "source-pre-dispatch-refused")
                 # A stale/expired scope under the same live owner is known unsent.
                 # An uncertain owner or action publication is always unknown.
-                known = isinstance(error, SessionApiError) and code in {
-                    "source-job-deadline-expired",
-                    "source-grant-expired",
-                    "source-grant-scope-stale",
-                    "source-job-ledger-frontier-changed",
-                    "source-core-not-ready",
-                    "source-runner-unconnected",
-                    "source-runner-instance-changed",
-                    "source-runner-binding-differs",
-                    "source-job-resolver-changed",
-                    "source-execution-configuration-unverified",
-                    "source-execution-verifier-changed",
-                    "source-server-configuration-changed",
-                    "source-admission-state-changed",
-                }
+                known = (
+                    isinstance(error, SessionApiError) and code in KNOWN_UNSENT_CODES
+                )
                 if known:
                     try:
                         latest = self.intake._load(principal, ref)
@@ -976,14 +1092,24 @@ class ProjectStage1SourceService:
             output = Path(job["binding"]["output_dir"])
             output.parent.mkdir(parents=True, exist_ok=True)
 
-            def current():
+            def verify(cheap):
                 if pipeline_deadline is not None:
                     pipeline_deadline.check()
-                with self.intake._lock:
-                    _, actual = self._job_current(principal, ref, key)
+                # The runner's guard gives this check 2 s of its own work; the
+                # wait for the shared project lock is queueing, not that work.
+                with guard_waited(self.intake._lock):
+                    _, actual = self._saved_job_current(
+                        principal, ref, key, cheap=cheap
+                    )
                     _check(
                         actual["status"] == "dispatching", "source-job-dispatch-lost"
                     )
+
+            def current():
+                verify(False)
+
+            # The runner calls this every loop turn; see its _guard.
+            current.cheap = lambda: verify(True)
 
             current()
             runner = self._runner_guard(verify=False)
@@ -991,9 +1117,12 @@ class ProjectStage1SourceService:
             observed = runner.run(
                 deepcopy(job["transport_request"]), output, check_current=current
             )
-            current()
+            # runner.run ended with a full verification (its last guard); this
+            # one only confirms ownership. The durable write below (finish)
+            # verifies in full again.
+            current.cheap()
             result = self._physical_result(job, observed)
-            current()
+            current.cheap()
 
             observation_status = (
                 "source-observation-saved"
@@ -1033,17 +1162,14 @@ class ProjectStage1SourceService:
             if self.pipeline is not None and result["body_complete"]:
                 self.pipeline.run_saved(self, credential, ref, key, pipeline_deadline)
         except BaseException as error:
-            error_type = type(error).__name__
+            failure = failure_record(error)
 
             def unknown(actual, _state):
                 actual.update(
                     status="execution-unknown",
                     runner_invoked=entered,
                     invocation_observation="raised" if entered else "unobserved",
-                    failure=dict(
-                        code="source-job-failed-or-unobserved",
-                        error_type=error_type,
-                    ),
+                    failure=dict(failure),
                 )
 
             # Losing ownership forbids success, but failure evidence never adopts a new epoch.

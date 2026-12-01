@@ -176,6 +176,13 @@ def main(argv=None):
     ):
         human.add_argument("--" + name, required=True)
     human.add_argument("--message-index", type=int, required=True)
+    # ProjectHost UI submissions are recorded only by the server library.
+    human.add_argument(
+        "--input-origin",
+        choices=("native-codex", "operator-user-message"),
+        default="native-codex",
+    )
+    human.add_argument("--expected-message-sha256")
     evaluated = commands.add_parser(
         "evaluated-deliver-v3",
         help="build a v3 delivery from a bound workflow and evaluation bundle",
@@ -322,6 +329,20 @@ def main(argv=None):
         elif args.command == "inspect-delivery":
             result = inspect_delivery(args.delivery, args.manifest_sha256)["manifest"]
         elif args.command == "human-record":
+            options = {}
+            if args.input_origin == "operator-user-message":
+                if not args.expected_message_sha256:
+                    raise Stage2Error(
+                        "operator-message-receipt-required: pass --expected-message-sha256"
+                    )
+                options = {
+                    "input_origin": args.input_origin,
+                    "expected_message_sha256": args.expected_message_sha256,
+                }
+            elif args.expected_message_sha256 is not None:
+                raise Stage2Error(
+                    "expected-message-sha256-requires-operator-user-message"
+                )
             result = record_interaction(
                 args.run,
                 args.delivery,
@@ -332,6 +353,7 @@ def main(argv=None):
                 args.action_id,
                 args.output,
                 args.expected_head,
+                **options,
             )
         elif args.command == "prepare-stage3-advice":
             from .advisory_handoff import prepare_advisory_handoff
