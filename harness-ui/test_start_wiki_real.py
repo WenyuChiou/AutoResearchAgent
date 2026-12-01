@@ -207,7 +207,7 @@ class StartWikiRealTests(unittest.TestCase):
         self.assertTrue(line.endswith(zero_part + ' --stage1-query-runtime "' + str(self.query) + '" --stage1-query-runtime-sha256 ' + self.sha +
                                       ' --stage1-materials-root "' + os.path.join(d, "materials") + '" --enable-public-sources --enable-content-model'
                                       ' --model gpt-x --codex "' + str(self.codex) + '" --codex-home "' + str(self.home) + '"'
-                                      ' --source-cap-seconds 300'), line)
+                                      ' --source-cap-seconds 300 --model-cap-seconds 600'), line)
         self.assertNotIn('--enable-stage1-run', line, 'the run grant registration is off unless asked for')
         self.assertIn('ARA-REAL-RUN-GRANT: no', out)
         self.assertNotIn("zero-limits", line)
@@ -226,10 +226,45 @@ class StartWikiRealTests(unittest.TestCase):
             self.assertNotEqual(code, 0, out)
             self.assertNotIn("ARA-COMMAND: ", out)
 
+    def test_model_cap_defaults_to_600_and_can_be_lowered_within_range(self):
+        base = ["-ConfirmReal", "START-REAL", "-PrintCommand"]
+        code, out = self.run_script(self.real_args(extra=base))
+        self.assertEqual(code, 0, out)
+        self.assertIn(" --model-cap-seconds 600", self.command_of(out))
+        code, out = self.run_script(self.real_args(extra=base + ["-ModelCapSeconds", "300"]))
+        self.assertEqual(code, 0, out)
+        self.assertIn(" --model-cap-seconds 300", self.command_of(out))
+
+    def test_out_of_range_caps_give_a_readable_message_and_start_nothing(self):
+        base = ["-ConfirmReal", "START-REAL", "-PrintCommand"]
+        cases = (("-SourceCapSeconds", "0", "real-bad-source-cap"), ("-SourceCapSeconds", "301", "real-bad-source-cap"),
+                 ("-ModelCapSeconds", "0", "real-bad-model-cap"), ("-ModelCapSeconds", "601", "real-bad-model-cap"),
+                 ("-SourceCapSeconds", "abc", "real-bad-source-cap"), ("-SourceCapSeconds", "99999999999999", "real-bad-source-cap"),
+                 ("-ModelCapSeconds", "abc", "real-bad-model-cap"), ("-ModelCapSeconds", "-5", "real-bad-model-cap"),
+                 ("-ModelCapSeconds", "99999999999999", "real-bad-model-cap"))
+        for name, bad, tag in cases:
+            code, out = self.run_script(self.real_args(extra=base + [name, bad]))
+            self.assertEqual(code, 2, out)
+            self.assertIn(tag, out)
+            self.assertIn("300" if "source" in tag else "600", out, "the message names the upper limit")
+            self.assertNotIn("ARA-COMMAND: ", out)
+        self.assert_nothing_created()
+
+    def test_seconds_hint_shows_the_formula_when_run_limits_are_too_small_and_never_blocks(self):
+        # 3 model calls, 5 source reads, 600 s total: need 600 + 5 * (600 + 300) = 5100 s.
+        code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
+        self.assertEqual(code, 0, out)
+        self.assertIn("ARA-REAL-SECONDS-HINT: have=600 need=5100", out)
+        self.assertIn("ARA-COMMAND: ", out)
+        self.limits.write_text('{"model_calls":3,"search_calls":4,"source_reads":5,"rounds":2,"seconds":5100}')
+        code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ARA-REAL-SECONDS-HINT", out)
+
     def test_enable_run_grant_is_an_explicit_switch_with_its_own_confirmation_line(self):
         code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand", "-EnableRunGrant"]))
         self.assertEqual(code, 0, out)
-        self.assertTrue(self.command_of(out).endswith(' --source-cap-seconds 300 --enable-stage1-run'), out)
+        self.assertTrue(self.command_of(out).endswith(' --source-cap-seconds 300 --model-cap-seconds 600 --enable-stage1-run'), out)
         self.assertIn("ARA-REAL-RUN-GRANT: yes", out)
         self.assertIn("-EnableRunGrant", out, "the confirmation names the switch on its own line")
         code, out = self.run_script(self.real_args(extra=["-ConfirmReal", "START-REAL", "-PrintCommand"]))
