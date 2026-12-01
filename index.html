@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoResearchAgent · Combined briefing</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; color: #1f2933; background: #f7f8fa; }
+  #bar { position: fixed; inset: 0 0 auto 0; height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 12px; background: #1f2933; color: #fff; z-index: 2; font-size: 14px; }
+  #bar .tab { background: transparent; color: #cbd2d9; border: 1px solid transparent; border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+  #bar .tab[aria-current="page"] { color: #fff; border-color: #7b8794; background: #323f4b; }
+  #bar .spacer { flex: 1; }
+  #bar .step { background: #3e4c59; color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; font: inherit; }
+  #bar .step:disabled { opacity: .35; cursor: default; }
+  #bar .hint { color: #9aa5b1; font-size: 12px; margin-right: 6px; }
+  main { position: absolute; inset: 44px 0 0 0; }
+  iframe { width: 100%; height: 100%; border: 0; display: none; background: #fff; }
+  .card { display: none; height: 100%; align-items: center; justify-content: center; }
+  .card > div { max-width: 760px; padding: 32px; }
+  .card h1 { font-size: 30px; margin: 0 0 22px; }
+  .card h2 { font-size: 26px; margin: 0 0 10px; }
+  .card p.kicker { text-transform: uppercase; letter-spacing: .08em; color: #616e7c; font-size: 13px; margin: 0 0 8px; }
+  .card ol { padding-left: 22px; line-height: 1.7; font-size: 18px; }
+  .card a { color: #2563eb; cursor: pointer; }
+  .card button.go { margin-top: 18px; background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-size: 16px; cursor: pointer; }
+  .show { display: flex !important; }
+  iframe.show { display: block !important; }
+</style>
+</head>
+<body>
+<nav id="bar" aria-label="Combined briefing">
+  <button class="tab" data-view="contents">Contents</button>
+  <button class="tab" data-view="part1">Part 1 · Harness Stages 1–3</button>
+  <button class="tab" data-view="part2">Part 2 · Case study</button>
+  <span class="spacer"></span>
+  <span class="hint">Arrow keys step inside each part</span>
+  <button class="step" id="prev">← Previous part</button>
+  <button class="step" id="next">Next part →</button>
+</nav>
+<main>
+  <section class="card" id="v-contents"><div>
+    <h1>AutoResearchAgent · Combined briefing</h1>
+    <ol>
+      <li><a data-view="part1-intro">Part 1 · AutoResearchAgent Harness: Stages 1–3 this semester</a></li>
+      <li><a data-view="part2-intro">Part 2 · Case Study · A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback</a></li>
+    </ol>
+  </div></section>
+  <section class="card" id="v-part1-intro"><div>
+    <p class="kicker">Part 1</p>
+    <h2>AutoResearchAgent Harness: Stages 1–3 this semester</h2>
+    <button class="go" data-view="part1">Start Part 1 →</button>
+  </div></section>
+  <section class="card" id="v-part2-intro"><div>
+    <p class="kicker">Part 2</p>
+    <h2>Case Study · A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback</h2>
+    <button class="go" data-view="part2">Start Part 2 →</button>
+  </div></section>
+  <iframe id="v-part1" title="Part 1 · Harness Stages 1–3" data-src="harness-stage1-3/index.html?trace=harness_briefing&amp;animate=1"></iframe>
+  <iframe id="v-part2" title="Part 2 · Case study" data-src="stage-3/household-spending/index.html?trace=household_spending_case_study&amp;animate=1"></iframe>
+</main>
+<script>
+  const order = ["contents", "part1-intro", "part1", "part2-intro", "part2"];
+  const tabOf = { "contents": "contents", "part1-intro": "part1", "part1": "part1", "part2-intro": "part2", "part2": "part2" };
+  function show(view) {
+    if (!order.includes(view)) view = "contents";
+    for (const v of order) document.getElementById("v-" + v).classList.toggle("show", v === view);
+    const frame = document.getElementById("v-" + view);
+    if (frame.tagName === "IFRAME") {
+      if (!frame.src) {   // load each part once, keep its place afterwards
+        frame.addEventListener("load", () => frame.contentWindow.focus());
+        frame.src = frame.dataset.src;
+      }
+      frame.focus();
+      if (frame.contentWindow) frame.contentWindow.focus();
+    }
+    for (const t of document.querySelectorAll("#bar .tab")) {
+      if (t.dataset.view === tabOf[view]) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
+    }
+    const i = order.indexOf(view);
+    document.getElementById("prev").disabled = i === 0;
+    document.getElementById("next").disabled = i === order.length - 1;
+    if (location.hash.slice(1) !== view) history.replaceState(null, "", "#" + view);
+  }
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-view]");
+    if (el) { e.preventDefault(); show(el.dataset.view); }
+  });
+  const current = () => order.indexOf(location.hash.slice(1)) < 0 ? 0 : order.indexOf(location.hash.slice(1));
+  document.getElementById("prev").onclick = () => show(order[Math.max(0, current() - 1)]);
+  document.getElementById("next").onclick = () => show(order[Math.min(order.length - 1, current() + 1)]);
+  // Arrow keys on the cards (outside the players) move between parts.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") document.getElementById("next").click();
+    if (e.key === "ArrowLeft") document.getElementById("prev").click();
+  });
+  window.addEventListener("hashchange", () => show(location.hash.slice(1)));
+  show(location.hash.slice(1) || "contents");
+</script>
+</body>
+</html>

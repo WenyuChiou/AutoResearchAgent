@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Briefing · AutoResearchAgent Harness: Stages 1–3 this semester</title>
+<script>
+    const pageURL = new URL(location.href);
+    if (pageURL.pathname.endsWith("/index.html")) {
+        pageURL.pathname = pageURL.pathname.slice(0, -"index.html".length);
+    }
+    if (!pageURL.pathname.endsWith("/")) pageURL.pathname += "/";
+    pageURL.searchParams.set("trace", "harness_briefing");
+    if (!pageURL.searchParams.has("animate")) pageURL.searchParams.set("animate", "1");
+    if (pageURL.href !== location.href) history.replaceState(history.state, "", pageURL);
+
+    // Keep report assets in this directory when the viewer updates the URL.
+    const reportBase = document.createElement("base");
+    reportBase.href = new URL("./", pageURL).href;
+    document.head.append(reportBase);
+</script>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="runtime/player.css">
+<link rel="stylesheet" href="presentation.css">
+<script type="module" src="runtime/viewer-pages.js"></script>
+</head>
+<body>
+<header class="report-header">
+    <div class="study-heading">
+        <p class="report-kind">Semester briefing</p>
+        <h1>AutoResearchAgent Harness: Stages 1–3 this semester</h1>
+        <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time. Click a step in a workflow figure to jump to it. <kbd>N</kbd> shows the speaker notes.</p>
+    </div>
+    <nav class="chapters" aria-label="Chapters"><a href="?trace=harness_briefing&amp;animate=1&amp;step=1">Introduction</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=11">Stage 1 · Literature and evidence</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=31">Stage 2 · Compare directions and choose</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=50">Stage 3 · A plan others can check</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=69">Wiki V1</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=73">Status and next</a>
+<a href="?trace=harness_briefing&amp;animate=1&amp;step=80">References</a></nav>
+</header>
+<main id="root" aria-label="Report playback"></main>
+<script>
+    const titleElement = document.querySelector("title");
+    const studyTitle = titleElement.textContent;
+    new MutationObserver(() => {
+        if (titleElement.textContent !== studyTitle) titleElement.textContent = studyTitle;
+    }).observe(titleElement, {childList: true, characterData: true, subtree: true});
+
+    const root = document.getElementById("root");
+
+    // Workflow figures: the current cue line chooses the highlighted step and the text below the figure.
+    const currentCue = () => root.querySelector(".line.current-line .flow-step");
+    const syncFlows = () => {
+        const cue = currentCue();
+        for (const figure of root.querySelectorAll(".flow-figure")) {
+            const mine = cue && cue.dataset.flow === figure.dataset.flow ? cue : null;
+            const block = mine?.dataset.block ?? "";
+            if (figure.dataset.block === block) continue;
+            figure.dataset.block = block;
+            for (const node of figure.querySelectorAll(".flow-node")) {
+                node.classList.toggle("is-active", node.dataset.block === block);
+            }
+            const box = figure.querySelector(".flow-cue");
+            if (mine) box.replaceChildren(...Array.from(mine.childNodes, node => node.cloneNode(true)));
+            else box.textContent = box.dataset.default;
+            if (mine) {
+                requestAnimationFrame(() => {
+                    if (currentCue()?.dataset.block === block && figure.isConnected) {
+                        figure.scrollIntoView({block: "start", behavior: "instant"});
+                    }
+                });
+            }
+        }
+    };
+    new MutationObserver(syncFlows).observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+
+    // Clicking a step walks the player to that step's cue with the player's own step buttons,
+    // so clicks, arrow keys and the toolbar always share one position.
+    const stepButton = direction => root.querySelector(`.icon-buttons button[title^="Step ${direction} (into"]`);
+    let walking = false;
+    const walkTo = async block => {
+        if (walking) return;
+        walking = true;
+        try {
+            for (let guard = 0; guard < 500; guard++) {
+                const target = root.querySelector(`.flow-step[data-block="${CSS.escape(block)}"]`)?.closest(".line");
+                const current = root.querySelector(".line.current-line");
+                if (!target || !current || target === current) break;
+                const all = [...root.querySelectorAll(".line")];
+                const forward = all.indexOf(current) < all.indexOf(target);
+                const button = stepButton(forward ? "forward" : "backward");
+                if (!button) break;
+                button.click();
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+        } finally {
+            walking = false;
+        }
+    };
+    root.addEventListener("click", event => {
+        const node = event.target.closest?.(".flow-node");
+        if (!node) return;
+        event.preventDefault();
+        walkTo(node.dataset.block);
+    });
+    root.addEventListener("keydown", event => {
+        const node = event.target.closest?.(".flow-node");
+        if (!node || (event.key !== "Enter" && event.key !== " ")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        walkTo(node.dataset.block);
+    });
+
+    const requestedStep = new URLSearchParams(location.search).get("step");
+    const opensChapter = [...document.querySelectorAll(".chapters a")].some(
+        link => new URL(link.href).searchParams.get("step") === requestedStep
+    );
+    if (opensChapter) {
+        const locateChapter = new MutationObserver(() => {
+            const chapter = root.querySelector(".line.current-line:has(h2)");
+            if (!chapter) return;
+            locateChapter.disconnect();
+            const images = [...root.querySelectorAll(".renderings img")];
+            Promise.allSettled(images.map(image => image.decode())).then(() => {
+                requestAnimationFrame(() => {
+                    if (chapter.matches(".current-line")) chapter.scrollIntoView({block: "start", behavior: "instant"});
+                });
+            });
+        });
+        locateChapter.observe(root, {childList: true, subtree: true});
+    }
+</script>
+</body>
+</html>
