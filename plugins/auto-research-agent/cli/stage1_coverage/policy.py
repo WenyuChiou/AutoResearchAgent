@@ -51,7 +51,7 @@ def query_complete(state, query):
         query["outcome"] in SUCCESS
         and set(query["attempted_backends"])
         == set(state.backends_for(query["arguments"]))
-        and state.truncation(query) != "truncated"
+        and state.truncation(query) in {"not-truncated", "acknowledged"}
     )
 
 
@@ -64,16 +64,22 @@ def truncation_statement(backends):
     )
 
 
-def acknowledged_truncations(state):
+def acknowledged_truncations(state, status="acknowledged"):
     """Carry each accepted truncation, its provider facts and reason verbatim."""
     rows = []
     for event_id, query in state.completed.items():
-        if state.truncation(query) != "acknowledged":
+        if state.truncation(query) != status:
             continue
         receipt = state.receipts[event_id]
         value = receipt["truncation_acknowledgment"]
         binding = query["arguments"].get("coverage", {})
         planned = state.queries.get(binding.get("planned_query_id"), {})
+        statement = truncation_statement(value["truncated_backends"])
+        if status == "agent-acknowledged":
+            statement = statement.replace(
+                "the researcher accepted this limit",
+                "an automated actor recorded an acceptance, which does not count",
+            )
         rows.append(
             dict(
                 query_event_id=event_id,
@@ -85,7 +91,7 @@ def acknowledged_truncations(state):
                 operation=query["arguments"].get("operation", "search"),
                 limit=state.binding["limit"],
                 truncated_backends=value["truncated_backends"],
-                statement=truncation_statement(value["truncated_backends"]),
+                statement=statement,
                 rationale=value["rationale"],
                 acknowledged_by=value["acknowledged_by"],
                 acknowledged_at=receipt.get("created_at"),
@@ -213,4 +219,8 @@ def evaluate(state):
     if state.rule() == PROVIDER_TOTAL_RULE:
         result["truncation_rule"] = PROVIDER_TOTAL_RULE
         result["acknowledged_truncations"] = acknowledged_truncations(state)
+        ignored = acknowledged_truncations(state, "agent-acknowledged")
+        if ignored:
+            # Shown so readers see it, never counted as an accepted limit.
+            result["agent_acknowledgments_not_counted"] = ignored
     return result

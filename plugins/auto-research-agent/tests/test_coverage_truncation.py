@@ -299,6 +299,111 @@ class TruncationRuleTests(unittest.TestCase):
         self.assertNotIn("acknowledged_truncations", report)
         self.assertNotIn("truncation_rule", report)
 
+    def test_agent_cannot_record_a_truncation_acknowledgment(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        before = ledger.state_hash()
+        for agent in ("agent:runner", "ai:model"):
+            with self.subTest(agent=agent):
+                with self.assertRaisesRegex(
+                    LedgerError, "truncation-acknowledgment-human-only"
+                ):
+                    self.acknowledge(ledger, cut, acknowledged_by=agent)
+        self.assertEqual(ledger.state_hash(), before)
+        # A named researcher still can.
+        self.acknowledge(ledger, cut)
+        state = ledger.coverage_state()
+        self.assertEqual(state.truncation(state.completed[cut]), "acknowledged")
+
+    def test_saved_agent_acknowledgment_replays_but_never_counts(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        for planned in ids[1:]:
+            self.observe(ledger, planned, "total-complete")
+        # A ledger written before the human-only rule: the receipt API now
+        # refuses this, so append the old event through the raw journal path.
+        value = self.acknowledgment(ledger, acknowledged_by="agent:runner")
+        with ledger.writing():
+            ledger._coverage_append(
+                dict(
+                    kind="CoverageReceipt",
+                    query_event_id=cut,
+                    truncated=True,
+                    note="Agent receipt",
+                    replaces_event_id=ledger.coverage_state().receipts[cut]["event_id"],
+                    truncation_acknowledgment=value,
+                )
+            )
+        state = ledger.coverage_state()
+        self.assertEqual(state.truncation(state.completed[cut]), "agent-acknowledged")
+        self.assertFalse(query_complete(state, state.completed[cut]))
+        report = evaluate(state)
+        self.assertEqual(report["acknowledged_truncations"], [])
+        [shown] = report["agent_acknowledgments_not_counted"]
+        self.assertEqual(shown["query_event_id"], cut)
+        self.assertEqual(shown["acknowledged_by"], "agent:runner")
+        self.assertIn("does not count", shown["statement"])
+        run = validate_run(ledger.root)
+        self.assertTrue(run["valid"], run)
+        self.assertEqual(run["coverage"], report)
+        summary = ledger.close_round()["summary"]
+        self.assertEqual(summary["truncated_query_ids"], [cut])
+        self.assertEqual(summary["acknowledged_truncated_query_ids"], [])
+        self.assertFalse(summary["complete"])
+        ledger.checkpoint()
+        view = (ledger.root / "coverage_and_stop.md").read_text(encoding="utf-8")
+        self.assertIn("## Agent-recorded acceptances (not counted)", view)
+        self.assertIn("agent:runner", view)
+        self.assertNotIn("## Accepted truncations", view)
+
+    def test_round_closed_on_an_old_agent_acknowledgment_fails_closed(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        for planned in ids[1:]:
+            self.observe(ledger, planned, "total-complete")
+        # Old code: agent acceptances were written and counted, and the round
+        # was closed as complete on one.
+        never = lambda value: False  # noqa: E731
+        with (
+            patch("stage1_coverage.run.agent_assessor", never),
+            patch("stage1_coverage.evidence.agent_assessor", never),
+        ):
+            self.acknowledge(ledger, cut, acknowledged_by="agent:runner")
+            summary = ledger.close_round()["summary"]
+        self.assertTrue(summary["complete"])
+        self.assertEqual(summary["acknowledged_truncated_query_ids"], [cut])
+        # Now: replay refuses with a dedicated code naming the cause.
+        with self.assertRaises(LedgerError) as caught:
+            ledger.coverage_state()
+        message = str(caught.exception)
+        self.assertTrue(
+            message.startswith("coverage-legacy-agent-truncation-ack: round 1 "),
+            message,
+        )
+        self.assertIn(cut, message)
+        self.assertIn("re-accept or re-plan", message)
+        run = validate_run(ledger.root)
+        self.assertFalse(run["valid"])
+        self.assertTrue(
+            any(
+                str(e).startswith("coverage-legacy-agent-truncation-ack")
+                for e in run["errors"]
+            ),
+            run["errors"],
+        )
+
+    def test_reports_without_agent_acknowledgments_keep_their_shape(self):
+        ledger = self.make()
+        ids = list(ledger.coverage_state().queries)
+        cut = self.observe(ledger, ids[0], "total-truncated", truncated=True)
+        self.acknowledge(ledger, cut)
+        self.assertNotIn(
+            "agent_acknowledgments_not_counted", evaluate(ledger.coverage_state())
+        )
+
 
 class LegacyLedgerTests(test_coverage_rounds.CoverageRoundTests):
     """Existing round tests rerun on a binding without truncation_rule."""

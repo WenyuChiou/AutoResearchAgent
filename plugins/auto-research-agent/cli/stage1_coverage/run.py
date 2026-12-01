@@ -146,6 +146,18 @@ class CoverageLedger(Ledger):
             replaces_event_id=previous["event_id"] if previous else None,
         )
         if truncation_acknowledgment is not None:
+            # Accepting a truncation is the researcher's own decision. Core only
+            # refuses a name that declares an automated actor ("agent:"/"ai:");
+            # whether the caller is really a person is decided by the Host,
+            # which sets the actor per route. Old saved agent acceptances
+            # never count (see CoverageReplay.truncation).
+            require(
+                not (
+                    type(truncation_acknowledgment) is dict
+                    and agent_assessor(truncation_acknowledgment.get("acknowledged_by"))
+                ),
+                "truncation-acknowledgment-human-only",
+            )
             payload["truncation_acknowledgment"] = truncation_acknowledgment
         return self._coverage_append(payload)
 
