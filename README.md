@@ -1,6 +1,6 @@
 # AutoResearchAgent: a research harness on top of Codex CLI
 
-This repository is a fork of [openai/codex](https://github.com/openai/codex). It adds a research harness for the first three stages of a study: **Stage 1** finds and records literature evidence, **Stage 2** compares candidate directions and prepares a human choice, and **Stage 3** drafts a research plan. A local web page, the **Research Wiki (V1)**, lets a researcher start, authorize and review these steps. Later stages (running the study, analysis, writing) are not built.
+This repository is a fork of [openai/codex](https://github.com/openai/codex). It adds a research harness for the first three stages of a study: **Stage 1** finds and records literature evidence, **Stage 2** compares candidate directions and prepares a human choice, and **Stage 3** drafts a research plan. A local web page, the **Research Wiki (V1)**, lets a researcher start, authorize and review these steps. Stages 4–6 (experiment execution, analysis and figures, writing and submission) are defined in the [shared stage contracts](plugins/auto-research-agent/references/stage-contracts.md) but have no workflow here; the Wiki only shows previews for them ([`harness-ui/README.md`](harness-ui/README.md)).
 
 | Looking for | Where |
 | --- | --- |
@@ -9,7 +9,7 @@ This repository is a fork of [openai/codex](https://github.com/openai/codex). It
 | What was actually evaluated, the numbers and their limits | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
 | Research Wiki (local page) | [`harness-ui/`](harness-ui/README.md), [quick start](harness-ui/QUICKSTART.md) |
 | Stage 3 report and its A/B score data | [`stage-3/`](stage-3/speaker-notes.md), [score CSV](stage-3/data/stage3-criteria-plus-one.csv), [published report](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/) |
-| Current status and known limits | [`docs/STATUS.md`](docs/STATUS.md), [plugin README](plugins/auto-research-agent/README.md) |
+| Status notes and known limits | [`docs/STATUS.md`](docs/STATUS.md) (last updated 2026-10-30; it describes one Stage 2 change from that time, not the current state), [plugin README](plugins/auto-research-agent/README.md), the table below |
 | Contribution, PR and review rules | [plugin `AGENTS.md`](plugins/auto-research-agent/AGENTS.md), [`CONTRIBUTING.md`](plugins/auto-research-agent/CONTRIBUTING.md), [PR template](.github/pull_request_template.md) |
 
 **What is and is not demonstrated**
@@ -17,12 +17,15 @@ This repository is a fork of [openai/codex](https://github.com/openai/codex). It
 | Item | Status |
 | --- | --- |
 | Stage 3 A/B (native Codex vs. Codex + Harness) | 6 pairs on one task, scored by one Codex model reviewer that could see which setup made each plan ([`stage-3/build.py`](stage-3/build.py)). Soundness was higher for the Harness in 6 of 6 pairs; summed over all five criteria the Harness plans scored 206 against 212. Recomputable from the [score CSV](stage-3/data/stage3-criteria-plus-one.csv). |
-| Stage 1 and Stage 2 A/B | Run outside this repository; per-pair scores are not committed, so they cannot be recomputed here. See [`docs/EVALUATION.md`](docs/EVALUATION.md). |
-| One real run (2026-11-30, a separate test topic) | Stage 1 reached three fetched sources (arXiv abstract pages only), one model reading and one saved claim; a second reading timed out. A test operator (an AI coding agent), not a researcher, performed the page steps, so the saved claim is process evidence only. The run record holds private run data and is not committed. |
+| Stage 1 A/B | 3 pairs; overall result inconclusive. Published in a [PR #62 comment](https://github.com/WenyuChiou/AutoResearchAgent/pull/62#issuecomment-5919124269) and the [results release](https://github.com/WenyuChiou/AutoResearchAgent/releases/tag/stage1-exploratory-results-2026-09-30); per-pair scores are not committed to this repository. See [`docs/EVALUATION.md`](docs/EVALUATION.md). |
+| Stage 2 A/B | One pilot comparison shown in October review slides; the raw scores were not obtained and cannot be recomputed. See [`docs/EVALUATION.md`](docs/EVALUATION.md). |
+| One real run (2026-11-30, a separate test topic) | Stage 1 reached three fetched sources (arXiv abstract pages only), one model reading and one saved claim. A second reading ended when its job time limit ran out before the model received the request. A test operator (an AI coding agent), not a researcher, performed the page steps, so the saved claim is process evidence only. The run record holds private run data and is not committed. |
 | Stages 1 → 2 → 3 end to end on real data | Not done. Coverage review, delivery, Stage 2 and Stage 3 have not been run on real data in the current product. |
 | Research-quality improvement | `not yet demonstrated` (same wording as [`docs/STATUS.md`](docs/STATUS.md)). Tests and CI establish implementation behavior only. |
 
-**How to run.** On Windows with Python 3.11+ and Git, the zero-quota Research Wiki needs no model, no Codex login and no search ([quick start](harness-ui/QUICKSTART.md)):
+**Without installing anything.** Read the [published Stage 3 report](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/), the [household-spending case study page](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/household-spending/), the Stage 1 [results release](https://github.com/WenyuChiou/AutoResearchAgent/releases/tag/stage1-exploratory-results-2026-09-30) (slides and report tables), or the October 2026 [Wiki acceptance screenshots](review-evidence/wiki-A-acceptance-20261011/screenshots/navigation-v6/) of an earlier Wiki version.
+
+**How to run.** On Windows with Python 3.11+ and Git, the zero-quota Research Wiki needs no model, no Codex login and no search. Run these from the repository root after cloning; the [quick start](harness-ui/QUICKSTART.md) also has the long-path setting and a read-only self-check (`harness-ui\doctor.ps1`):
 
 ```powershell
 python -m venv .venv
