@@ -6,6 +6,7 @@ action bound is exercised across attempts.
 """
 
 # ruff: noqa: E402 -- the plugin and Wiki use repository-local imports.
+import http.client
 import json
 import threading
 import time
@@ -38,13 +39,25 @@ class Slices:
         # act while "a step is in flight" wait for it instead of racing the
         # background thread's start (it could otherwise see the stop flag first).
         self.entered = threading.Event()
+        # Hold the intake lock while blocked on the gate, as a real step does
+        # (its snapshot and dispatch run inside intake transactions).
+        # The test sets ``grab`` once its POST has been answered (the POST's own
+        # readback needs the lock); the slice then takes it.
+        self.hold_intake = False
+        self.grab = threading.Event()
+        self.holding = threading.Event()
 
     def __call__(self, credential, ref, **kwargs):
         with self.lock:
             self.calls.append(kwargs)
             step = self.script.pop(0) if self.script else "partial"
         self.entered.set()
-        if self.gate is not None:
+        if self.gate is not None and self.hold_intake:
+            self.grab.wait(30)
+            with self.test.intake._lock:
+                self.holding.set()
+                self.gate.wait(30)
+        elif self.gate is not None:
             self.gate.wait(30)
         if step == "derive":
             # A real derived action token under the real grant.
@@ -75,6 +88,9 @@ class Slices:
             return dict(ADMIN, action_count=1, actions=[dict(key=key, kind="source")])
         if step == "partial":
             return dict(status="partial", reason="no-next-action", action_count=0)
+        if step == "idle":
+            # A slice boundary that spends nothing (no grant use).
+            return dict(ADMIN, action_count=0, actions=[])
         status, reason = step
         return dict(status=status, reason=reason, action_count=0, actions=[])
 
@@ -185,7 +201,12 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
                 "current_step",
                 "budget",
                 "time_estimate",
+                "stop_request",
+                "step_elapsed_seconds",
             },
+        )
+        self.assertEqual(
+            (run["stop_request"], run["step_elapsed_seconds"]), (None, None)
         )
         self.assertEqual(
             set(run["attempt"]),
@@ -195,6 +216,7 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
                 "started_at",
                 "ended_at",
                 "elapsed_seconds",
+                "stop_requested_at",
                 "status",
                 "reason",
                 "work_ref",
@@ -680,8 +702,372 @@ class BackgroundProgressionTests(Fixture, unittest.TestCase):
             (2, 2, 2),
         )
 
+    # ---------- the researcher's stop (POST .../progression/stop) ----------
+
+    def stop(self, run_id, headers=None, **changes):
+        body = dict(self.advance_body, run_id=run_id, **changes)
+        return self.raw("POST", self.url(tail="progression/stop"), body, headers)
+
+    def raw(self, method, path, body=None, headers=None):
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.host.server_address[1], timeout=40
+        )
+        sent = {"Authorization": "Bearer " + TOKEN, "Origin": self.host.expected_origin}
+        raw = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            sent["Content-Type"] = "application/json"
+        sent.update(headers or {})
+        try:
+            connection.request(method, path, raw, sent)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def running(self, script, *, hold_intake=False, prepared=False):
+        """Start an attempt whose first step is in flight (blocked on a gate)."""
+        if not prepared:
+            self.start(script)
+            self.create(max_actions=8)
+        self.slices.gate = threading.Event()
+        self.slices.hold_intake = hold_intake
+        self.addCleanup(self.slices.gate.set)
+        status, body = self.post()
+        self.assertEqual((status, body["started"]), (200, True), body)
+        self.assertTrue(self.slices.entered.wait(10), "slice did not start")
+        if hold_intake:
+            self.addCleanup(self.slices.grab.set)
+            self.slices.grab.set()
+            self.assertTrue(self.slices.holding.wait(10), "slice holds no lock")
+        return body["key"]
+
+    def ended(self, key):
+        return [row["ended"] for row in attempts_store.load(self.intake, self.ref, key)]
+
+    def events(self):
+        return self.intake.db.execute(
+            "SELECT COUNT(*) FROM intake_events WHERE project=?", (self.ref,)
+        ).fetchone()[0]
+
+    def test_stop_answers_at_once_while_a_step_holds_the_intake_lock(self):
+        # The step in flight holds the intake lock, and another project's
+        # start() would hold the attempts lock while waiting for it: the stop
+        # request takes neither, so it answers before the step is released.
+        key = self.running(["derive", "derive", "derive"], hold_intake=True)
+        held, release_start = threading.Event(), threading.Event()
+
+        def other_start():
+            with self.service._runs._lock:
+                held.set()
+                release_start.wait(30)
+
+        blocker = threading.Thread(target=other_start)
+        blocker.start()
+        self.addCleanup(release_start.set)
+        self.assertTrue(held.wait(10))
+        # Safety valve: release everything after 20 s, so a stop request that
+        # does wait for a lock fails the assertion below instead of hanging.
+        valve = threading.Timer(
+            20, lambda: (self.slices.gate.set(), release_start.set())
+        )
+        valve.start()
+        self.addCleanup(valve.cancel)
+        status, body = self.stop(key + "-a1")
+        answered_while_held = (
+            not self.slices.gate.is_set() and not release_start.is_set()
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(answered_while_held, "the stop request waited for a lock")
+        self.assertEqual(
+            (body["stop_status"], body["already_requested"], body["attempt"]),
+            ("pending", False, 1),
+        )
+        self.assertEqual(body["message"], "stop-requested-at-next-step-boundary")
+        release_start.set()
+        blocker.join(10)
+        self.slices.gate.set()  # the step in flight finishes; no new step starts
+        self.settle()
+        out = self.get()
+        self.assertEqual(out["status"], "stopped")
+        self.assertEqual(out["run"]["stop"]["reason"], "user-stopped")
+        self.assertEqual(out["run"]["attempt"]["reason"], "user-stopped")
+        # The step that was running completed (one derive), and only that one.
+        self.assertEqual(out["run"]["attempt"]["action_count"], 1)
+        self.assertEqual(len(self.slices.calls), 1)
+        self.assertEqual(len(self.rows("stage1-run-derive", "saved")), 1)
+        self.assertEqual(
+            out["run"]["attempt"]["stop_requested_at"], body["requested_at"]
+        )
+        self.assertTrue(out["run"]["resumable"], out["run"])
+        (end,) = self.ended(key)
+        self.assertEqual(
+            (end["stop_requested_by"], end["stop_request_repeats"]), ("local-viewer", 1)
+        )
+        self.assertNotIn(
+            "stop_requested_by", json.dumps(out)
+        )  # who asked stays server-side
+
+    def test_repeated_stop_is_idempotent_and_answers_after_the_end(self):
+        key = self.running(["derive", "derive", "derive"])
+        status, first = self.stop(key + "-a1")
+        status2, second = self.stop(key + "-a1")
+        self.assertEqual((status, status2), (200, 200))
+        self.assertEqual(
+            (first["already_requested"], second["already_requested"]), (False, True)
+        )
+        self.assertEqual(second["requested_at"], first["requested_at"])
+        self.assertEqual(second["stop_status"], "pending")
+        self.slices.gate.set()
+        self.settle()
+        (end,) = self.ended(key)
+        self.assertEqual(
+            (end["reason"], end["stop_request_repeats"]), ("user-stopped", 2)
+        )
+        self.assertEqual(end["stop_requested_at"], first["requested_at"])
+        before = self.state()
+        status, late = self.stop(key + "-a1")
+        self.assertEqual(
+            (status, late["stop_status"], late["reason"]),
+            (200, "honored", "user-stopped"),
+        )
+        self.assertEqual(self.state(), before)
+
+    def test_stop_refusals_write_nothing_and_leave_no_request(self):
+        self.start(["derive", "derive"])
+        self.create(max_actions=8)
+        key = self.get()["key"]
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(
+            (status, body["error"]), (409, "stage-progression-no-attempt-running")
+        )
+        self.running(None, prepared=True)
+        before = self.events()
+        good = self.advance_body
+        for changes, expected in (
+            (dict(run_id=key + "-a2"), (409, "stage-progression-attempt-differs")),
+            # Agent-shaped or extra fields: the stop is a human page route.
+            (
+                dict(run_authority={"grant_ref": "g"}),
+                (400, "stage-progression-explicit-intent-required"),
+            ),
+            (
+                dict(actor_type="agent"),
+                (400, "stage-progression-explicit-intent-required"),
+            ),
+            (
+                dict(confirmed=False),
+                (400, "stage-progression-explicit-intent-required"),
+            ),
+            (
+                dict(run_id="not-a-run"),
+                (400, "stage-progression-explicit-intent-required"),
+            ),
+        ):
+            run_id = changes.pop("run_id", key + "-a1")
+            status, body = self.stop(run_id, **changes)
+            self.assertEqual((status, body.get("error")), expected, changes)
+        status, body = self.stop(key + "-a1", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual((status, body["error"]), (403, "cross-site-rejected"))
+        status, body = self.raw("GET", self.url(tail="progression/stop"))
+        self.assertEqual((status, body["error"]), (405, "method-rejected"))
+        status, body = self.raw(
+            "POST",
+            self.url(tail="progression/stop"),
+            None,
+            {"Content-Type": "application/json", "Content-Length": "0"},
+        )
+        self.assertEqual(status, 413, body)
+        # Another principal (the HTTP layer has one token per principal; there
+        # is no separate agent identity) cannot see or stop this attempt.
+        with patch.object(
+            self.intake, "authenticate", lambda _credential: "someone-else"
+        ):
+            with self.assertRaises(SessionApiError) as caught:
+                self.service.stop(
+                    TOKEN,
+                    self.ref,
+                    expected=(good["input_version"], good["brief_sha256"]),
+                    run_id=key + "-a1",
+                )
+        self.assertEqual(
+            (caught.exception.code, caught.exception.status),
+            ("project-unavailable", 404),
+        )
+        self.assertIsNone(self.service._runs.pending(self.ref))
+        self.assertEqual(self.events(), before)
+        self.slices.gate.set()
+        self.settle()
+        self.assertEqual(self.get()["run"]["stop"]["reason"], "no-next-action")
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(
+            (status, body["error"], body["reason"]),
+            (409, "stage-progression-attempt-ended", "no-next-action"),
+        )
+
+    def test_a_scope_edit_during_the_batch_does_not_make_it_unstoppable(self):
+        # The body's version fields are format-checked only: the run_id names
+        # the attempt. A page that read a newer input version or brief after
+        # the researcher edited the scope can still stop the running attempt.
+        key = self.running(["idle", "idle"])
+        status, body = self.stop(
+            key + "-a1",
+            input_version=self.advance_body["input_version"] + 1,
+            brief_sha256="0" * 64,
+        )
+        self.assertEqual((status, body["stop_status"]), (200, "pending"), body)
+        self.slices.gate.set()
+        self.settle()
+        self.assertEqual(self.ended(key)[0]["reason"], "user-stopped")
+
+    def test_stop_still_works_after_consent_and_grant_expire(self):
+        key = self.running(["idle", "idle"])
+        self.consent.clear()
+        self.now[0] += 101  # the grant (100 s) has expired
+        status, body = self.stop(key + "-a1")
+        self.assertEqual((status, body["stop_status"]), (200, "pending"), body)
+        self.slices.gate.set()
+        self.settle()
+        self.assertEqual(self.ended(key)[0]["reason"], "user-stopped")
+
+    def test_a_step_that_stops_by_itself_supersedes_the_request(self):
+        key = self.running([("held", "stale-frontier")])
+        self.stop(key + "-a1")
+        self.slices.gate.set()
+        self.settle()
+        (end,) = self.ended(key)
+        self.assertEqual(end["reason"], "stale-frontier")  # the true reason stays
+        self.assertIsNotNone(end["stop_requested_at"])
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(
+            (status, body["stop_status"], body["reason"]),
+            (200, "superseded", "stale-frontier"),
+        )
+
+    def test_shutdown_after_a_stop_request_records_it_once(self):
+        key = self.running(["derive", "derive"])
+        self.stop(key + "-a1")
+        self.assertEqual(
+            self.service.close(0.2),
+            dict(threads_joined=False, active_attempt_threads=1),
+        )
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(
+            (status, body["error"]), (409, "stage-progression-host-stopping")
+        )
+        self.slices.gate.set()
+        self.settle()
+        (end,) = self.ended(key)
+        self.assertEqual(end["reason"], "host-stopped-before-step-boundary")
+        self.assertEqual(end["stop_request_repeats"], 1)
+        ends = self.intake.db.execute(
+            "SELECT COUNT(*) FROM intake_events WHERE project=? AND kind=?",
+            (self.ref, attempts_store.ENDED),
+        ).fetchone()[0]
+        self.assertEqual(ends, 1)
+
+    def test_stop_then_shutdown_at_the_boundary_records_the_first_and_keeps_both(self):
+        # The researcher asked first (a request is refused once shutdown has
+        # begun), then the Host closes and waits long enough for the boundary.
+        key = self.running(["derive", "derive"])
+        status, body = self.stop(key + "-a1")
+        self.assertEqual(status, 200, body)
+        result = {}
+        closer = threading.Thread(target=lambda: result.update(self.service.close(10)))
+        closer.start()
+        self.assertTrue(self.service._runs._stop.wait(10), "close did not start")
+        self.slices.gate.set()
+        closer.join(15)
+        self.assertEqual(result, dict(threads_joined=True, active_attempt_threads=0))
+        (end,) = self.ended(key)
+        self.assertEqual(end["reason"], "user-stopped")  # the one that came first
+        self.assertEqual(end["stop_requested_at"], body["requested_at"])
+        self.assertIsInstance(end["host_stop_requested_at"], str)  # kept beside it
+        self.assertEqual(end["action_count"], 1)
+        self.assertEqual(len(self.slices.calls), 1)
+
+    def test_resume_after_a_user_stop_is_a_new_attempt_that_counts_toward_the_cap(self):
+        with patch.object(attempts_store, "MAX_ATTEMPTS", 2):
+            key = self.running(["derive"] * 4)
+            self.stop(key + "-a1")
+            self.slices.gate.set()
+            self.settle()
+            self.slices.gate = threading.Event()
+            self.addCleanup(self.slices.gate.set)
+            self.slices.entered.clear()
+            status, resumed = self.post()
+            self.assertEqual((status, resumed["attempt_number"]), (200, 2), resumed)
+            self.assertTrue(self.slices.entered.wait(10))
+            status, old = self.stop(key + "-a1")  # the earlier attempt's id
+            self.assertEqual(
+                (status, old["error"], old["running_run_id"]),
+                (409, "stage-progression-attempt-differs", key + "-a2"),
+            )
+            status, body = self.stop(key + "-a2")
+            self.assertEqual((status, body["attempt"]), (200, 2))
+            self.slices.gate.set()
+            self.settle()
+            out = self.get()
+            self.assertEqual(
+                [end["reason"] for end in self.ended(key)],
+                ["user-stopped", "user-stopped"],
+            )
+            self.assertEqual(out["run"]["attempts_used"], 2)
+            self.assertEqual(
+                out["run"]["resume_blocked"]["code"],
+                "stage1-run-resume-attempts-exhausted",
+            )
+            status, refused = self.post()
+        self.assertEqual(
+            (status, refused["error"]), (409, "stage1-run-resume-attempts-exhausted")
+        )
+
+    def test_progress_shows_the_pending_request_and_the_step_elapsed_time(self):
+        clock = [5000.0]  # the step timer's clock, moved by hand (no sleeping)
+        self.enterContext(patch.object(attempts_store, "_clock", lambda: clock[0]))
+        key = self.running(["derive", "derive"])
+        first = self.get()
+        self.assertEqual(first["status"], "running")
+        self.assertIsNone(first["run"]["stop_request"])
+        self.assertEqual(first["run"]["step_elapsed_seconds"], 0.0)
+        clock[0] += 7.5
+        self.assertEqual(self.get()["run"]["step_elapsed_seconds"], 7.5)
+        status, body = self.stop(key + "-a1")
+        pending = self.get()
+        self.assertEqual(
+            pending["run"]["stop_request"],
+            dict(
+                status="pending", requested_at=body["requested_at"], run_id=key + "-a1"
+            ),
+        )
+        self.assertNotEqual(pending["status_version"], first["status_version"])
+        self.slices.gate.set()
+        self.settle()
+        done = self.get()["run"]
+        self.assertEqual(
+            (done["stop_request"], done["step_elapsed_seconds"]), (None, None)
+        )
+        self.assertEqual(done["attempt"]["stop_requested_at"], body["requested_at"])
+
 
 class DerivedHistoryAndHelpersTests(Fixture, unittest.TestCase):
+    def test_a_user_stop_never_counts_toward_the_same_stop_block(self):
+        rows = [
+            dict(
+                attempt=number,
+                ended=dict(
+                    status="stopped",
+                    reason="user-stopped",
+                    work_ref=None,
+                    action_count=0,
+                    state_sha256="a" * 64,
+                ),
+            )
+            for number in (1, 2, 3, 4)
+        ]
+        self.assertIn("user-stopped", attempts_store.NEUTRAL_STOPS)
+        self.assertIsNone(attempts_store.same_stop(rows, lambda _work: "a" * 64))
+
     def test_history_capacity_is_derived_at_grant_creation(self):
         self.assertEqual(derived_history_actions(3, 4), 256)
         self.assertEqual(derived_history_actions(10, 512), 1066)

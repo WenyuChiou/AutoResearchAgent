@@ -35,10 +35,12 @@ from .transcript import project_transcript
 
 
 class SessionApiError(JournalError):
-    def __init__(self, code, status=409):
+    def __init__(self, code, status=409, *, detail=None):
         super().__init__(code)
         self.code, self.status = code, status
         self.receipt = None
+        # Optional plain refusal context for the page; never part of the code.
+        self.detail = detail
 
 
 def _check(condition, code, status=409):
