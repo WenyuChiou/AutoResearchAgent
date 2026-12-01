@@ -106,6 +106,22 @@ def render(manifest, events, read_ref):
                     for row in accepted
                 ],
             )
+        ignored = coverage.get("agent_acknowledgments_not_counted", [])
+        if ignored:
+            text += "\n## Agent-recorded acceptances (not counted)\n\n"
+            text += "An automated actor recorded these acceptances. Only the researcher can accept a truncation, so these searches still count as truncated.\n\n"
+            text += table(
+                ["Query", "Cluster", "Read", "Recorded by"],
+                [
+                    [
+                        row["query"],
+                        row["cluster_id"],
+                        row["statement"],
+                        f"{row['acknowledged_by']} at {row['acknowledged_at']}",
+                    ]
+                    for row in ignored
+                ],
+            )
     text += "\n## Strongest candidates from recorded selections\n\n"
     text += "Current cluster reviews supply this list; verified closest-work selections appear first. No new ranking or scientific judgment is computed.\n\n"
     qualified = {

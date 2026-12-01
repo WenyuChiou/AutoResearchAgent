@@ -232,7 +232,8 @@ class CoverageReplay:
         return sorted(known, key=lambda row: row["backend"]), unknown_count
 
     def truncation(self, result):
-        """Classify one query as not-truncated, truncated or acknowledged."""
+        """Classify one query as not-truncated, truncated, acknowledged or
+        agent-acknowledged (an automated acceptance that never counts)."""
         receipt = self.receipts.get(result["event_id"])
         if self.rule() == LEGACY_RULE:
             # At the cap, absence of an explicit provider continuation record
@@ -256,6 +257,13 @@ class CoverageReplay:
                 and receipt["truncated"] is True
                 and "truncation_acknowledgment" in receipt
             ):
+                from .evidence import agent_assessor
+
+                value = receipt["truncation_acknowledgment"]
+                if agent_assessor(value["acknowledged_by"]):
+                    # Saved before the human-only rule: replayed and shown,
+                    # never counted as the researcher's acceptance.
+                    return "agent-acknowledged"
                 return "acknowledged"
             return "truncated"
         if all(self.trusted(f["provider_total"]) for f in self.provider_facts(result)):
@@ -366,7 +374,29 @@ class CoverageReplay:
             from .policy import record_round
 
             require(payload["round_number"] == self.active, "round-sequence")
-            require(payload["summary"] == self.summary(), "coverage-round-replay")
+            summary = self.summary()
+            if payload["summary"] != summary:
+                legacy = [
+                    event_id
+                    for event_id in payload["summary"].get(
+                        "acknowledged_truncated_query_ids", []
+                    )
+                    if event_id in self.completed
+                    and self.truncation(self.completed[event_id])
+                    == "agent-acknowledged"
+                ]
+                if legacy:
+                    # Fail closed: this round was closed counting an automated
+                    # acceptance, which no longer counts. Never pass silently.
+                    raise LedgerError(
+                        "coverage-legacy-agent-truncation-ack: round "
+                        f"{payload['round_number']} was closed counting a "
+                        "truncation acceptance recorded by an automated actor "
+                        f"({', '.join(legacy)}); only the researcher can accept a "
+                        "truncation. Have the researcher re-accept or re-plan "
+                        "these searches in a new run."
+                    )
+            require(payload["summary"] == summary, "coverage-round-replay")
             self.closed.append(payload)
             record_round(self, payload)
             self.active = None
