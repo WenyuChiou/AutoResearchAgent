@@ -20,10 +20,21 @@ def saved_reading_snapshot(
     *,
     check_deadline=None,
     excerpt_bytes=MAX_EXCERPT_BYTES,
+    levels_out=None,
 ):
-    """Recheck source identity; zero excerpts provide bounded manual-claim context."""
+    """Recheck source identity; zero excerpts provide bounded manual-claim context.
+
+    ``levels_out`` (a dict) receives each included source's receipt evidence
+    level; the snapshot itself stays byte-identical either way.
+    """
+    from .project_source_levels import source_level
     from .project_stage1_records import ProjectStage1RecordsService
     from .project_stage1_sources import source_record
+
+    _check(
+        levels_out is None or type(levels_out) is dict,
+        "reading-levels-out-invalid",
+    )
 
     _check(
         isinstance(records, ProjectStage1RecordsService), "reading-records-unconnected"
@@ -111,6 +122,8 @@ def saved_reading_snapshot(
                 raw.decode("utf8", errors="strict")
                 excerpt = raw[:excerpt_bytes].decode("utf8", errors="ignore")
                 excerpt_raw = excerpt.encode("utf8")
+                if levels_out is not None:
+                    levels_out[payload["source_id"]] = source_level(sdk)
                 sources.append(
                     dict(
                         source_id=payload["source_id"],

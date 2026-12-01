@@ -14,6 +14,7 @@ third_party/voice/sources.json text eol=lf
 .github/**/*.yaml text eol=lf
 .github/**/*.yml text eol=lf
 AGENTS.md text eol=lf
+.claude-plugin/*.json text eol=lf
 plugins/auto-research-agent/**/.gitignore text eol=lf
 plugins/auto-research-agent/**/*.in text eol=lf
 plugins/auto-research-agent/**/*.json text eol=lf

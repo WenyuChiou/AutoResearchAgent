@@ -99,7 +99,48 @@ def failure_record(error):
     reason = str(error)
     if _REASON.fullmatch(reason):
         record["reason"] = reason
+    guard = _guard_diagnostics(getattr(error, "guard", None))
+    if guard:
+        record["guard"] = guard
     return record
+
+
+_GUARD_NUMBERS = {
+    "limit_seconds",
+    "elapsed_seconds",
+    "thread_start_delay_seconds",
+    "lock_wait_seconds",
+    "marked_seconds",
+    "credited_seconds",
+    "cutoff_left_seconds",
+}
+_GUARD_SITE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}:[0-9]{1,6}")
+
+
+def _guard_diagnostics(guard):
+    """A runner guard timeout's timing breakdown: numbers and fixed tokens only.
+
+    Diagnostic evidence for the saved failure; nothing reads it back and it
+    never changes how the job ends.
+    """
+    if type(guard) is not dict:
+        return {}
+    kept = {}
+    for name, value in guard.items():
+        if name in _GUARD_NUMBERS and (
+            value is None
+            or type(value) in (int, float)
+            and value == value
+            and abs(value) < 10**7
+        ):
+            kept[name] = value
+        elif name == "kind" and value in ("full", "cheap"):
+            kept[name] = value
+        elif name == "check_finished" and type(value) is bool:
+            kept[name] = value
+        elif name == "site" and type(value) is str and _GUARD_SITE.fullmatch(value):
+            kept[name] = value
+    return kept
 
 
 class SourceJobRunner(ABC):
@@ -438,12 +479,17 @@ class ProjectStage1SourceService:
             self._tokens.pop(ref, None)
             self._identities.pop(ref, None)
 
-    def _current_scope(self, principal, ref, grant):
+    def _current_scope(self, principal, ref, grant, *, run_grant_checked=False):
         with _core_boundary():
-            return self._scope_snapshot(principal, ref, grant)
+            return self._scope_snapshot(
+                principal, ref, grant, run_grant_checked=run_grant_checked
+            )
 
-    def _scope_snapshot(self, principal, ref, grant):
-        run_adapter.check_grant(self, principal, ref, grant)
+    def _scope_snapshot(self, principal, ref, grant, *, run_grant_checked=False):
+        # run_grant_checked=True only from _saved_job_current, right after its
+        # run_adapter.check_job ran check_grant on this same grant object.
+        if not run_grant_checked:
+            run_adapter.check_grant(self, principal, ref, grant)
         state = self.intake._load(principal, ref)
         binding = self.intake.binding(ref)
         run, ledger, _ = self.stage1._ledger(state, binding)
@@ -906,7 +952,13 @@ class ProjectStage1SourceService:
                 "source-job-ledger-frontier-changed",
             )
         else:
-            _, ledger = self._current_scope(principal, ref, grant)
+            # check_job above already ran check_grant on this same grant, in
+            # this call, under the caller's project lock (every caller holds
+            # intake._lock; a run-grant revoke takes it too); only the clock
+            # comparison lies between. The execute proof stays in check_job.
+            _, ledger = self._current_scope(
+                principal, ref, grant, run_grant_checked=True
+            )
             _check(
                 ledger.state_hash() == job["binding"]["ledger_state_sha256"]
                 and sha((ledger.root / "stage_events.jsonl").read_bytes())

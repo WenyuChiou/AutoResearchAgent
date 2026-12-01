@@ -86,12 +86,20 @@ def main(argv=None):
             for name in (
                 "review",
                 "expected-review-sha256",
-                "native-message",
                 "user-text",
                 "output",
             ):
                 sub.add_argument("--" + name, required=True)
+            sub.add_argument(
+                "--native-message", "--message", dest="native_message", required=True
+            )
             sub.add_argument("--message-index", type=int, required=True)
+            sub.add_argument(
+                "--message-origin",
+                choices=("native-codex", "operator-user-message"),
+                default="native-codex",
+            )
+            sub.add_argument("--expected-message-sha256")
             sub.add_argument(
                 "--decision", choices=("confirm", "revise", "defer"), required=True
             )
@@ -165,6 +173,20 @@ def main(argv=None):
             )
             result = result["manifest"]
         elif args.command == "record-plan-decision":
+            options = {}
+            if args.message_origin == "operator-user-message":
+                if not args.expected_message_sha256:
+                    raise Stage3Error(
+                        "operator-message-receipt-required: pass --expected-message-sha256"
+                    )
+                options = {
+                    "message_origin": args.message_origin,
+                    "expected_message_sha256": args.expected_message_sha256,
+                }
+            elif args.expected_message_sha256 is not None:
+                raise Stage3Error(
+                    "expected-message-sha256-requires-operator-user-message"
+                )
             result = record_plan_decision(
                 args.package,
                 expected_manifest_sha256=args.expected_manifest_sha256,
@@ -178,6 +200,7 @@ def main(argv=None):
                 planning_package=args.planning_package,
                 delivery_dir=args.delivery,
                 expected_source_manifest_sha256=args.expected_source_manifest_sha256,
+                **options,
             )
         elif args.command == "render":
             print(
