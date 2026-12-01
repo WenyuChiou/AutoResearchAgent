@@ -96,8 +96,17 @@ class Stage1OutputSchedulerTests(unittest.TestCase):
                     "cache": str(cache),
                     "temp": str(temp),
                     "cwd": str(home),
-                    "evaluate": [sys.executable, str(self.worker), "evaluate", *tail],
-                    "replay": [sys.executable, str(self.worker), "replay", *tail],
+                    # -B: the scheduler strips PYTHON* from the child, so
+                    # without it this worker writes standard-library bytecode
+                    # that a concurrent runtime-identity check then reports.
+                    "evaluate": [
+                        sys.executable,
+                        "-B",
+                        str(self.worker),
+                        "evaluate",
+                        *tail,
+                    ],
+                    "replay": [sys.executable, "-B", str(self.worker), "replay", *tail],
                     "env": {
                         "CODEX_HOME": str(profile),
                         "RESEARCH_HUB_ROOT": str(cache),
@@ -201,8 +210,8 @@ class Stage1OutputSchedulerTests(unittest.TestCase):
         write_json(legacy / "logs/previous-evaluate-start.json", {"synthetic": True})
         job = plan["jobs"][0]
         job["output"] = str(legacy / "evaluations/job-0")
-        job["evaluate"][3] = job["output"]
-        job["replay"][3] = job["output"]
+        job["evaluate"][4] = job["output"]
+        job["replay"][4] = job["output"]
         job["evaluate"].append("--resume-verified")
         return plan
 
@@ -467,6 +476,7 @@ class Stage1OutputSchedulerTests(unittest.TestCase):
         output = Path(plan["jobs"][0]["output"])
         plan["jobs"][0]["replay"] = [
             sys.executable,
+            "-B",
             "-c",
             "from pathlib import Path; import sys; "
             "Path(sys.argv[1], 'result.json').write_text('{}')",

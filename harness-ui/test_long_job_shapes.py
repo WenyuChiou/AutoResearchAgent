@@ -502,7 +502,10 @@ class Reading(unittest.TestCase):
         self.assertEqual(public["scope"], offer["scope"])
 
     def test_page_status_and_operation_lists_are_the_backends(self):
-        written = status_literals(function(Model.execute)) | status_literals(function(Model._run))
+        # the job body (and its status = "running") lives in _run_job; _run only sets up local-verification metering and calls it
+        self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "_run_job"
+                            and getattr(n.func.value, "id", None) == "self" for n in ast.walk(function(Model._run))))
+        written = status_literals(function(Model.execute)) | status_literals(function(Model._run)) | status_literals(function(Model._run_job))
         self.assertTrue({"intent-recorded", "queued", "running"} <= written)
         self.assertEqual(set(page_list("REAL_MODEL_ACTIVE")), {"intent-recorded", "queued", "running"})
         self.assertFalse(set(page_list("REAL_MODEL_ACTIVE")) & project_model.TERMINAL)
