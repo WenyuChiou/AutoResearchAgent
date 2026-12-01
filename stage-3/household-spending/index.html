@@ -21,7 +21,7 @@
 </script>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="runtime/player.css">
-<link rel="stylesheet" href="presentation.css?v=92091eed2fe2">
+<link rel="stylesheet" href="presentation.css?v=dc3ee3ffc29c">
 <script type="module" src="runtime/viewer-pages.js"></script>
 </head>
 <body>
@@ -31,10 +31,10 @@
         <h1>Simulating U.S. Household Spending Under Population Aging Using Large Language Models</h1>
         <p class="controls-help">Use <kbd>←</kbd> and <kbd>→</kbd> or the toolbar to move one step at a time. Select an image to enlarge it.</p>
     </div>
-    <nav class="chapters" aria-label="Chapters"><a href="?trace=household_spending_case_study&amp;animate=1&amp;v=e01905c2b7e3&amp;step=1">Introduction</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=e01905c2b7e3&amp;step=24">Data and Methods</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=e01905c2b7e3&amp;step=51">Results</a>
-<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=e01905c2b7e3&amp;step=67">Conclusion</a></nav>
+    <nav class="chapters" aria-label="Chapters"><a href="?trace=household_spending_case_study&amp;animate=1&amp;v=1cc5460d23ae&amp;step=1">Introduction</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=1cc5460d23ae&amp;step=24">Data and Methods</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=1cc5460d23ae&amp;step=51">Results</a>
+<a href="?trace=household_spending_case_study&amp;animate=1&amp;v=1cc5460d23ae&amp;step=67">Conclusion</a></nav>
 </header>
 <main id="root" aria-label="Report playback"></main>
 <script>
@@ -82,8 +82,25 @@
             });
         });
     };
-    const workflowObserver = new MutationObserver(syncWorkflow);
-    workflowObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+    let activePrompt;
+    const reportObserver = new MutationObserver(() => {
+        syncWorkflow();
+        const prompt = root.querySelector(".line.current-line:has(.prompt-example)");
+        if (prompt === activePrompt) return;
+        activePrompt = prompt;
+        if (!prompt) return;
+        requestAnimationFrame(() => {
+            if (prompt === activePrompt && prompt.isConnected) {
+                prompt.scrollIntoView({block: "start", behavior: "instant"});
+            }
+        });
+    });
+    reportObserver.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+    root.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        const history = event.target.closest(".prompt-history");
+        if (history && history.scrollWidth > history.clientWidth) event.stopPropagation();
+    });
 
     const requestedStep = new URLSearchParams(location.search).get("step");
     const opensChapter = [...document.querySelectorAll(".chapters a")].some(

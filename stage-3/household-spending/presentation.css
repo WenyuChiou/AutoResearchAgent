@@ -456,8 +456,29 @@ kbd {
     color: var(--accent);
 }
 
-#root .prompt-example th[scope="row"] {
+#root .prompt-example {
+    max-width: 70rem;
+    margin-inline: auto;
+}
+
+#root .markdown .prompt-blocks > caption {
+    text-align: center;
+}
+
+#root .prompt-blocks > tbody > tr > th[scope="row"] {
     width: 22%;
+}
+
+#root .markdown .prompt-blocks td > p {
+    margin-block: 0 .4em;
+}
+
+#root .markdown .prompt-history :is(th, td):not(:first-child) {
+    text-align: right;
+}
+
+#root .markdown .prompt-history td {
+    white-space: nowrap;
 }
 
 #root .markdown .prompt-note {
@@ -548,21 +569,40 @@ kbd {
         padding: .42rem .25rem;
     }
 
-    #root .prompt-example table {
+    #root .prompt-blocks {
         table-layout: fixed;
     }
 
-    #root .prompt-example th:first-child {
+    #root .prompt-blocks > :is(thead, tbody) > tr > th:first-child {
         width: 30%;
     }
 
-    #root .markdown .prompt-example :is(th, td) {
+    #root .markdown .prompt-blocks > :is(thead, tbody) > tr > :is(th, td) {
         overflow-wrap: anywhere;
+    }
+
+    #root .markdown .prompt-history table {
+        font-size: .85em;
+    }
+
+    #root .markdown .prompt-history :is(th, td) {
+        padding: .32rem .28rem;
+    }
+
+    #root .markdown .prompt-history th:first-child {
+        position: sticky;
+        inset-inline-start: 0;
+        z-index: 1;
+        background: var(--paper);
+    }
+
+    #root .markdown .prompt-history thead th:first-child {
+        background: var(--page);
     }
 }
 
 @media (max-width: 350px) {
-    #root .prompt-example th:first-child {
+    #root .prompt-blocks > :is(thead, tbody) > tr > th:first-child {
         width: 6rem;
     }
 }
