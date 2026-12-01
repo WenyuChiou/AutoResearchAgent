@@ -328,7 +328,14 @@ class WikiProjectProgression:
             ).fetchone()[0]
         return "-".join(
             str(part)
-            for part in (revision, event or 0, action or 0, int(self._runs.alive(ref)))
+            for part in (
+                revision,
+                event or 0,
+                action or 0,
+                int(self._runs.alive(ref)),
+                # A pending researcher stop request (memory only) also counts.
+                int(self._runs.pending(ref) is not None),
+            )
         )
 
     def _view(self, credential, output, binding, stage, step, *, live):
@@ -392,6 +399,11 @@ class WikiProjectProgression:
             stop=stop,
             resumable=blocker is None,
             resume_blocked=blocker,
+            # Memory only, no lock wait: a researcher stop request not yet
+            # honored, and how long the step in flight has run (for the page;
+            # it decides nothing).
+            stop_request=self._runs.pending(ref, key),
+            step_elapsed_seconds=self._runs.step_elapsed(ref, key) if live else None,
             **inspected["run"],
         )
         return dict(
@@ -479,7 +491,13 @@ class WikiProjectProgression:
             return outcome
 
         number = self._runs.start(
-            ref, key, rows, run, stage=stage, current_state=inspected["stop_state"]
+            ref,
+            key,
+            rows,
+            run,
+            stage=stage,
+            current_state=inspected["stop_state"],
+            principal=self.intake._principal(credential),
         )
         view = self._view(credential, output, binding, stage, step, live=True)
         return dict(
@@ -489,6 +507,26 @@ class WikiProjectProgression:
             attempt_number=number,
             message="started-running-in-background",
         )
+
+    def stop(self, credential, ref, *, expected, run_id):
+        """The researcher asks the running attempt to stop at its next step
+        boundary. Reads and writes memory only: it never takes the intake lock
+        (a running step holds it), never writes SQLite, and checks no consent
+        or grant (stopping only reduces what runs, so it works after they
+        expire). The request is recorded in the attempt's end record.
+
+        Human page route only: it is in no agent or native action set. The
+        HTTP layer has no separate agent identity, so a process holding the
+        Host's local token could call it too; the worst case is that a batch
+        reading stops early (it can be resumed).
+        """
+        principal = self.intake._principal(credential)
+        # ``expected`` (input_version, brief_sha256) is the same explicit
+        # intent shape as an advance and is format-checked by the route, but
+        # not compared: the run_id names the attempt (see request_stop), and
+        # a scope edit during the batch must not make it unstoppable.
+        del expected
+        return self._runs.request_stop(ref, run_id, principal)
 
     def close(self, timeout=attempts_store.JOIN_SECONDS):
         """Host shutdown: attempts stop at their next step boundary."""
