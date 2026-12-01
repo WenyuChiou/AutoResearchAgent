@@ -135,41 +135,41 @@ def fuel_example(title: str, arithmetic: str, detail: str) -> str:
 
 WORKFLOW_NOTES = (
     ("Household initialization", (
-        ("survey", "The <strong>BLS survey</strong> supplies this household’s profile. "
-                   "The spending history in its prompt comes from the four quarters we simulated in 2025."),
+        ("survey", "We start with a <strong>survey-based profile, a spending basket, and a budget</strong>. "
+                   "This household enters 2026 with spending from its four simulated quarters of 2025."),
     )),
     ("Quarterly household spending", (
-        ("household-inputs", "The <strong>household inputs</strong> are the same fields we just saw in the prompt: profile, prices, income, and recent spending. "
-                             "It also sees a starting dollar amount for each category and how much it can spend in total."),
-        ("model-decision", "The <strong>large language model</strong> suggests a percentage change from the starting amount for each of eight categories. "
+        ("household-inputs", "Each quarter, the <strong>prompt</strong> gives the model the household’s profile, prices, income, and recent spending. "
+                             "It also gives a reference amount for each category and a budget for the quarter."),
+        ("model-decision", "The <strong>large language model</strong> proposes how much to raise or lower each of the eight reference amounts, as a percentage. "
                            "We ran <a href=\"https://gemma.ai/models/gemma-4/model-card/\">Gemma 4 12B</a> locally with "
                            "<a href=\"https://docs.ollama.com/api/chat\">Ollama</a>."),
         ("spending-categories", "The eight categories are <strong>housing, food at home, food away from home, transportation, health care, personal insurance and pensions, entertainment, and other spending</strong>."),
-        ("convert-spending", "The program <strong>converts each change to dollars</strong>. "
-                             "If the total is over the limit, it reduces all eight amounts by the same proportion."),
-        ("save-spending", "The final amounts become <strong>spending history for the next quarter</strong>."),
+        ("convert-spending", "The program <strong>converts those percentages to dollars</strong>. "
+                             "If the total exceeds the budget, it reduces all eight amounts by the same proportion."),
+        ("save-spending", "The program saves the final amounts so the household sees them in <strong>next quarter’s spending history</strong>."),
     )),
     ("Gasoline price feedback", (
         # Central simulation, +10 percentage points by 2030.
         ("fuel-purchases", fuel_example(
             "2026 Q1 · Simulated household purchases",
             "24.549 billion gal",
-            "One household buys 132.4 gal. We weight 500 decisions to get the U.S. total.",
+            "One household buys 132.4 gal. We combine purchases from all 500 households using survey-based weights to estimate the U.S. total.",
         )),
         ("gasoline-stocks", fuel_example(
             "2026 Q1 · Gasoline left in storage",
             "34.296 − 24.549 = 9.747",
-            "Available gas (opening stock + net supply − other uses) − household purchases. Billion gal.",
+            "Add net supply to opening stock, then subtract other uses and household purchases. All amounts are in billion gallons.",
         )),
         ("price-rule", fuel_example(
             "Price multiplier from Q1 stocks",
             "(9.521 ÷ 9.747)<sup>0.1853</sup> ≈ 0.9957",
-            "Reference stock ÷ simulated stock. The exponent comes from historical data.",
+            "Stock ends above the 9.521 reference, so the multiplier is below 1. The exponent comes from historical data.",
         )),
         ("return-price", fuel_example(
             "2026 Q3 · Pump price two quarters later",
             "$3.066 × 0.9957 ≈ $3.053",
-            "Projected price × multiplier, in dollars per gallon.",
+            "Apply the multiplier to the projected Q3 price. Households see the new price in dollars per gallon.",
         )),
     )),
 )
@@ -196,8 +196,8 @@ def workflow_figure() -> str:
         '<span class="workflow-focus" aria-hidden="true"></span></a>'
         + figure_caption(
             "Figure 1. Quarterly spending and gasoline prices.",
-            "The solid arrow saves spending for next quarter. The dashed arrow returns the updated pump price "
-            "to Fuel price two quarters later.",
+            "The solid return arrow carries forward spending history. The dashed return arrow feeds the updated pump price "
+            "back to the household two quarters later.",
         )
         + "</figure></div>"
     )
@@ -237,22 +237,22 @@ def main() -> None:
 
     text("## 02 · Data and Methods")
     text("### 2.1 Data Sources")
-    text("- The **BLS Consumer Expenditure Interview Survey** supplies both the household profiles we simulate and the spending we compare them with. [BLS survey microdata](https://www.bls.gov/cex/pumd.htm)")
-    text(with_note('These are the <strong>BLS survey values</strong> we use to check the simulation.', study_figure(OBSERVED, "Observed quarterly spending by region and age group", "Figure 2.", "Typical spending per household in four U.S. regions, based on BLS survey medians for 2023 Q1–2025 Q2. Panel (a) shows ages 45–54. Panel (b) shows ages 65+.")))  # @stepover
+    text("- We use the **Consumer Expenditure Interview Survey** from the Bureau of Labor Statistics (BLS) to build household profiles and check the simulation against what households reported spending. [BLS survey microdata](https://www.bls.gov/cex/pumd.htm)")
+    text(with_note('The <strong>survey medians</strong> show the spending levels we aim to reproduce for <strong>ages 45–54 (left)</strong> and <strong>65+ (right)</strong>.', study_figure(f"{OBSERVED}?v=age-labels", "Observed quarterly spending by region for ages 45–54 (a) and 65+ (b)", "Figure 2.", "Typical spending per household in four U.S. regions, based on BLS survey medians for 2023 Q1–2025 Q2. Panel (a) shows ages 45–54. Panel (b) shows ages 65+.")))  # @stepover
 
-    text("- The **Consumer Price Index (CPI)** tracks changes in prices. It tells us how much the same purchases would cost in each historical quarter. [BLS Consumer Price Index](https://www.bls.gov/cpi/)")
-    text("- The **Congressional Budget Office (CBO)** outlook provides inflation and wage projections. We use them to build the same **price and income path** for each age mix. [CBO outlook](https://www.cbo.gov/publication/61882)")
-    text("- The **U.S. Energy Information Administration (EIA)** projects the price drivers pay at the pump. Its records of prices and gasoline in storage help us estimate how changes in storage affect prices. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [Storage records](https://www.eia.gov/petroleum/supply/weekly/archive/)")
+    text("- We use the **Consumer Price Index (CPI)** to work out what the same basket of purchases would cost in each historical quarter. [BLS Consumer Price Index](https://www.bls.gov/cpi/)")
+    text("- We use **Congressional Budget Office (CBO)** inflation and wage projections to update prices and incomes through 2030. We compare different age mixes under the same price and income assumptions. [CBO outlook](https://www.cbo.gov/publication/61882)")
+    text("- We use **U.S. Energy Information Administration (EIA)** projections as the starting path for pump prices. Its records of past prices and gasoline stocks help us estimate how storage affects later prices. [Gasoline price projections](https://www.eia.gov/outlooks/aeo/) · [Storage records](https://www.eia.gov/petroleum/supply/weekly/archive/)")
 
     text("### 2.2 Study Setup")
-    text("- We group households by the age of the person identified in the survey. We compare **ages 45–54 and 65+** in the historical check because their spending differs. [BLS age table](https://www.bls.gov/opub/reports/consumer-expenditures/2023/)")
+    text("- We group households by the **age of the survey’s reference person**. For the historical check, we focus on **45–54 and 65+**, two groups with different spending patterns. [BLS age table](https://www.bls.gov/opub/reports/consumer-expenditures/2023/)")
 
-    text("- The historical check uses **200 households** across four U.S. regions. Each region has 25 households in the 45–54 age group and 25 in the 65+ group.")
-    text("- Each historical group starts with its **late-2019 spending**. Four simulated quarters in **2020** give the households a recent spending history.")
-    text("- The future scenarios use **500 households across six age groups**, 125 per region. They start 2026 with their saved 2025 spending history and year-end budgets.")
+    text("- We simulate **200 household profiles** for the historical comparison, with 25 households in each age group in each of the four regions.")
+    text("- Each historical group starts at its **late-2019 spending level**. We simulate four quarters in 2020 to build a spending history. We compare with BLS for **2023 Q1–2025 Q2**.")
+    text("- For the **2026–2030 aging scenarios**, we use 500 households across six age groups, with 125 per region. Each starts from its saved 2025 spending history and year-end budget.")
 
     text("### 2.3 Quarterly Simulation Workflow")
-    text(with_note('This is what one household sees in <strong>2026 Q1</strong>. The prompt asks for one percentage change per spending category.', spending_prompt_table()))  # @stepover
+    text(with_note('Follow one household in <strong>2026 Q1</strong>. The prompt pairs its background and recent spending with prices, income, and a budget. The model returns one percentage change per category.', spending_prompt_table()))  # @stepover
     text(workflow_figure())  # @stepover
     text(workflow_cue("household-inputs"))  # @stepover
     text(workflow_cue("model-decision"))  # @stepover
@@ -265,8 +265,8 @@ def main() -> None:
     text(workflow_cue("return-price"))  # @stepover
     text(workflow_cue("overview"))  # @stepover
 
-    text("- Both simulations carry forward **spending history**. The **two-way simulation** also feeds back gasoline prices. We simulate aging by giving older households more weight.")
-    text("- The **CPI basket** updates spending for prices. **Seasonal ridge** uses earlier BLS spending to adjust that estimate by region, age, and season. Ridge regression shrinks the fitted coefficients to limit overfitting. [BLS Consumer Price Index](https://www.bls.gov/cpi/) · [Hoerl and Kennard, 1970](https://doi.org/10.1080/00401706.1970.10488634)")
+    text("- We model aging by giving **households aged 65+** more weight. With **preset prices**, households follow the projected pump price. With **price feedback**, their purchases can change the price they see later.")
+    text("- For the **historical check**, we compare the LLM and two other methods against the same BLS spending data. The **CPI basket** adjusts a starting basket for price changes. **Seasonal ridge** also adjusts for region, age, and season using earlier BLS spending. [BLS Consumer Price Index](https://www.bls.gov/cpi/) · [Hoerl and Kennard, 1970](https://doi.org/10.1080/00401706.1970.10488634)")
 
     text("## 03 · Results")
     text("### SQ1 · Historical Spending")
