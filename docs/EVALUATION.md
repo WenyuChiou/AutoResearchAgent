@@ -137,16 +137,29 @@ single change.
 | Agent screening must not pass as human review | Never deliver or import agent screening as human-reviewed (#589) | not measured (engineering tests only) |
 | Learn before authorizing that a scope cannot pass the coverage gate | Warning before authorization (#574) | not measured (engineering tests only) |
 
-## Real-data run
+## How the harness is used, and the automated chained run
 
-On 2026-11-30 one real Stage 1 run on a separate test topic fetched, parsed and
-registered three sources, all arXiv abstract pages, then completed one model
-reading and one saved claim. A second reading ended when its job time limit
-ran out before the model received the request. A test operator (an AI coding
-agent) performed the page steps, so the saved claim is process evidence, not a
-researcher's review. Coverage review, delivery, Stage 2 and Stage 3 were not
-run. The record contains private run data and is not committed. The output
-quality of that run has not been assessed.
+How it is used today: stage by stage. Each stage's package is saved and can be
+handed to the next, and each of the three stages has been run on a real
+research task. The comparisons above are separate runs of each stage; they do
+not come from one package passed from Stage 1 to Stage 3 (in the Stage 2
+comparison neither side had a Stage 1 package).
+
+On 2026-11-30 an automated chained run in the Research Wiki, made to connect
+the steps automatically in the page, was tried on a separate test topic. It
+reached Stage 1: it fetched, parsed and registered three sources, all arXiv
+abstract pages, then completed one model reading and one saved claim. A second
+reading ended when its job time limit ran out before the model received the
+request. A test operator (an AI coding agent) performed the page steps, so the
+saved claim is process evidence, not a researcher's review. Coverage review,
+delivery, Stage 2 and Stage 3 were not reached in this chained run. The record
+contains private run data and is not committed. The output quality of that run
+has not been assessed.
+
+The household-spending case study page says: "The research harness helped us
+turn one question into a study."
+([page](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/household-spending/)).
+Its stage packages are not committed to this repository.
 
 ## Known limitations
 
@@ -161,7 +174,8 @@ quality of that run has not been assessed.
 - **Stage 1 and Stage 2 scores are not in the repository.** Stage 1 is public in
   the PR comment and releases; Stage 2 raw scores were not obtained.
 - **Separate runs, not one pipeline.** Each stage was evaluated on its own
-  task; no comparison followed one study through Stages 1 → 2 → 3.
+  task; no comparison followed one study through Stages 1 → 2 → 3, and the
+  automated chained run reached only Stage 1.
 - **Below the project's own bar.** `improvement-demonstrated` requires three
   frozen paired runs, blinded judges, adjudication and audit
   ([plugin `AGENTS.md`](../plugins/auto-research-agent/AGENTS.md)). No stage has
