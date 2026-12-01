@@ -28,7 +28,7 @@ from edtrace import text
 from edtrace.execute_util import pop_renderings
 
 ENTRY = Path(__file__).stem
-STUDY_TITLE = 'A Large Language Model Simulation of U.S. Household Spending under Population Aging and Gasoline Price Feedback'
+STUDY_TITLE = 'Simulating U.S. Household Spending Under Population Aging Using Large Language Models'
 PROMPT_PDF = "sources/recorded-spending-prompt.pdf"
 SUPPLEMENT_PDF = "sources/supplementary-material.pdf"
 TRACE_PATH = HERE / "var" / "traces" / f"{ENTRY}.json"
