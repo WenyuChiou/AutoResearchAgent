@@ -7,8 +7,8 @@
     --accent: #12605b;
     --rule: #d8e4e9;
     --active: #e7f3ef;
-    --report-width: 86rem;
-    --page-gutter: clamp(.65rem, 3vw, 2rem);
+    --report-width: 94rem;
+    --page-gutter: clamp(.45rem, 1.65vw, 1.7rem);
     --text-future: .21;
     --figure-future: .14;
     background: var(--page);
@@ -66,16 +66,16 @@ a:hover {
 }
 
 .study-heading h1 {
-    max-width: 25ch;
+    max-width: 39ch;
     margin: 0;
-    font: 600 clamp(1.8rem, 3.8vw, 3.1rem)/1.07 Georgia, "Times New Roman", serif;
+    font: 600 clamp(2rem, 3.7vw, 3.5rem)/1.1 Georgia, "Times New Roman", serif;
     letter-spacing: -.018em;
     text-wrap: balance;
 }
 
 .controls-help {
     color: var(--muted);
-    font-size: .9rem;
+    font-size: 1rem;
     margin: .8rem 0 0;
 }
 
@@ -103,7 +103,7 @@ kbd {
     padding-inline: .6rem;
     border-radius: .22rem;
     color: var(--ink);
-    font-size: .88rem;
+    font-size: 1rem;
     font-weight: 600;
     text-decoration: none;
 }
@@ -146,7 +146,7 @@ kbd {
 
 #root .header-title > span:first-child {
     color: var(--muted);
-    font-size: .84rem;
+    font-size: .98rem;
     font-weight: 600;
     overflow-wrap: anywhere;
 }
@@ -208,8 +208,8 @@ kbd {
     grid-template-columns: minmax(0, 1fr);
     padding: .22rem clamp(.65rem, 2.25vw, 1.3rem);
     border-inline-start: 3px solid transparent;
-    font-size: clamp(1rem, 1.25vw, 1.13rem);
-    line-height: 1.55;
+    font-size: clamp(1.125rem, 1.6vw, 1.5rem);
+    line-height: 1.5;
     opacity: 1;
     transition: opacity .16s ease-out, background-color .16s ease-out;
     scroll-margin-block: .85rem;
@@ -258,21 +258,26 @@ kbd {
 
 #root .markdown h2 {
     display: block;
-    font-size: clamp(1.35rem, 2.4vw, 1.85rem);
+    font-size: clamp(1.8rem, 2.85vw, 2.55rem);
     font-weight: 680;
     line-height: 1.18;
 }
 
+#root .line:has(.markdown h3) {
+    margin-top: .8rem;
+    padding-block: .6rem .35rem;
+}
+
 #root .markdown h3 {
-    margin: .85rem 0 .2rem;
+    margin: 0;
     color: var(--accent);
-    font-size: 1.12rem;
-    line-height: 1.35;
+    font-size: clamp(1.4rem, 2.15vw, 1.9rem);
+    line-height: 1.23;
 }
 
 #root .markdown p,
 #root .markdown ul {
-    max-width: 85ch;
+    max-width: 90ch;
     margin-block: .1rem;
 }
 
@@ -317,8 +322,14 @@ kbd {
 
 #root .study-figure img {
     width: auto;
-    max-height: 64svh;
+    max-height: 79svh;
     margin-inline: auto;
+}
+
+@media (min-width: 700px) and (max-height: 800px) {
+    #root .study-figure img {
+        max-height: 72svh;
+    }
 }
 
 #root .figure-caption,
@@ -330,7 +341,7 @@ kbd {
 #root .figure-caption {
     margin-top: .45rem;
     color: var(--ink);
-    font-size: .94em;
+    font-size: .95em;
 }
 
 /* Keep one Figure 1 in place while the bullets and highlight advance. */
@@ -486,21 +497,21 @@ kbd {
 .table-wrap {
     overflow-x: auto;
     max-width: 100%;
-    margin-block: .38rem;
+    margin-block: .55rem .7rem;
 }
 
 #root .markdown table {
     width: 100%;
     border-collapse: collapse;
     background: var(--paper);
-    font-size: .93em;
+    font-size: .98em;
     font-variant-numeric: tabular-nums;
 }
 
 #root .markdown caption {
     padding: .45rem 0 .55rem;
-    color: var(--muted);
-    font-weight: 650;
+    color: var(--ink);
+    font-weight: 600;
     text-align: left;
 }
 
@@ -515,9 +526,33 @@ kbd {
     overflow-wrap: normal;
     word-break: normal;
 }
+#root .table-wrap-compact {
+    max-width: 66rem;
+}
+
+#root .markdown .table-wrap-compact :is(th, td):not(:first-child) {
+    text-align: right;
+}
+
+#root .markdown .table-wrap-compact td {
+    white-space: nowrap;
+}
+
 @media (max-width: 520px) {
     #root .markdown .table-wrap-compact :is(th, td) {
-        padding: .35rem .25rem;
+        padding: .42rem .25rem;
+    }
+
+    #root .prompt-example table {
+        table-layout: fixed;
+    }
+
+    #root .prompt-example th:first-child {
+        width: 30%;
+    }
+
+    #root .markdown .prompt-example :is(th, td) {
+        overflow-wrap: anywhere;
     }
 }
 
@@ -540,8 +575,8 @@ kbd {
     }
 
     .chapters a {
-        padding-inline: .45rem;
-        font-size: .81rem;
+        padding-inline: .48rem;
+        font-size: .94rem;
     }
 
     #root .header {
