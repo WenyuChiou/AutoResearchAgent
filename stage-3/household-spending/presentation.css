@@ -332,9 +332,13 @@ kbd {
     }
 }
 
+#root .table-image {
+    max-width: 36rem;
+    margin-inline: auto;
+}
+
 #root .table-image img {
-    width: min(100%, 36rem);
-    margin-inline: 0;
+    width: 100%;
 }
 
 #root .figure-caption,
@@ -554,6 +558,12 @@ kbd {
 }
 #root .table-wrap-compact {
     max-width: 66rem;
+    margin-inline: auto;
+}
+
+#root .table-image .figure-caption,
+#root .markdown .table-wrap-compact > table > caption {
+    text-align: center;
 }
 
 #root .markdown .table-wrap-compact :is(th, td):not(:first-child) {
