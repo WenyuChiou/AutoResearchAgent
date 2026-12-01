@@ -517,8 +517,12 @@ class ProjectStage1RecordsService:
             "saved-source-extra-check-required",
         )
         extra_check = check_current
-        if extra_check is not None:
-            extra_check()
+        # The caller's extra check runs once per check_current, after the
+        # read-only original check, so it is the last check before whatever
+        # follows (_perform commits). Everything before the first such call
+        # (context, owner guard entry, payload, history) only reads, so the
+        # extra check that used to run on entry and before each original check
+        # repeated the next one.
         with self.intake._lock:
             context = self._context(project_ref, expected_ledger_state_sha256)
             with self.guard(*context[3:6]) as guard_check:
@@ -527,14 +531,12 @@ class ProjectStage1RecordsService:
                 )
 
                 def check_current():
-                    if extra_check is not None:
-                        extra_check()
                     fresh = original_check()
                     if extra_check is not None:
                         extra_check()
                     return fresh
 
-                context = check_current()
+                context = original_check()
                 payload = describe_source(
                     context[4],
                     self.root,

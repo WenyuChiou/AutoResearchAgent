@@ -325,7 +325,11 @@ class PlannedQueryService:
         """Saved ledger frontier; report_out, if a dict, receives the replay report."""
         self._check_storage()
         self._saved_owner(p, saved)
-        item, _, _, _ = inspect_registration(
+        # inspect_registration hashes the runtime tree of the ledger manifest's
+        # research_hub_pin and returns that same pin object. The replay below
+        # reads the same run_manifest.json; it skips a second hash of the tree
+        # in this one call only if its manifest pin is byte-identical.
+        item, _, _, verified_pin = inspect_registration(
             ref, p["item"], require_ready=False, allow_closed=True
         )
         require(
@@ -343,7 +347,7 @@ class PlannedQueryService:
             ),
             "query-pending-write",
         )
-        report = validate_run_scoped(ledger.root)
+        report = validate_run_scoped(ledger.root, runtime_verified_pin=verified_pin)
         require(report["valid"], "query-saved-ledger-invalid")
         if report_out is not None:
             report_out.update(deepcopy(report))
@@ -363,8 +367,14 @@ class PlannedQueryService:
         )
 
     @staticmethod
-    def _saved_observation(ledger, before):
-        report = validate_run(ledger.root)
+    def _saved_observation(ledger, before, verified_pin=None):
+        # verified_pin: see _saved_frontier; only a pin the caller's own
+        # inspect_registration just verified in this same call.
+        report = (
+            validate_run(ledger.root)
+            if verified_pin is None
+            else validate_run(ledger.root, runtime_verified_pin=verified_pin)
+        )
         after = ledger.events()
         require(after[: len(before)] == before, "query-saved-history-differs")
         return dict(
@@ -474,7 +484,7 @@ class PlannedQueryService:
                     == identity,
                     "query-saved-control-differs",
                 )
-                inspect_registration(
+                _, _, _, verified_pin = inspect_registration(
                     ref, p["item"], require_ready=False, allow_closed=True
                 )
                 require(
@@ -485,7 +495,7 @@ class PlannedQueryService:
                     ),
                     "query-pending-write",
                 )
-                observation = self._saved_observation(ledger, before)
+                observation = self._saved_observation(ledger, before, verified_pin)
                 row["core_observation"] = observation
                 require(observation["valid"], "query-saved-ledger-invalid")
                 new_tree = observation["tree_sha256"]

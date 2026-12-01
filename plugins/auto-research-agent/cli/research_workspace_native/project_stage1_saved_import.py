@@ -226,7 +226,8 @@ def prepare_saved_sdk_import(
 ):
     """Trusted owner selects a saved receipt; this proposal grants no authority."""
     _check(callable(check_current), "saved-import-owner-check-required")
-    check_current()
+    # _inspect only reads; one full check after it, right before the owner's
+    # next write (start_source), covers both sides.
     _, _, receipt, _, _, _ = _inspect(
         materials_root, result_path, expected_result_sha256
     )
@@ -289,8 +290,11 @@ def complete_saved_sdk_import(
 
     _text(reason)
     _check(callable(check_current), "saved-import-owner-check-required")
+    # One full check right before the writer lock file is created. Inside the
+    # lock only reads come before the check that precedes save_bytes, so the
+    # check that used to sit at the top of the lock repeated this one.
+    check_current()
     with ledger.writing(repair=False):
-        check_current()
         start = ledger.event(source_id, "SourceReadStarted")
         state = replay(ledger)
         _check(
