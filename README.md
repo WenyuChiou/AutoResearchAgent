@@ -1,3 +1,44 @@
+# AutoResearchAgent: a research harness on top of Codex CLI
+
+This repository is a fork of [openai/codex](https://github.com/openai/codex). It adds a research harness for the first three stages of a study: **Stage 1** finds and records literature evidence, **Stage 2** compares candidate directions and prepares a human choice, and **Stage 3** drafts a research plan. A local web page, the **Research Wiki (V1)**, lets a researcher start, authorize and review these steps. Later stages (running the study, analysis, writing) are not built.
+
+| Looking for | Where |
+| --- | --- |
+| Harness plugin: skills, CLI tools, validators, gates, schemas, tests | [`plugins/auto-research-agent/`](plugins/auto-research-agent/) ([skills](plugins/auto-research-agent/skills/), [stage references](plugins/auto-research-agent/references/), [tests](plugins/auto-research-agent/tests/)) |
+| Evaluation contract, rubrics and committed evidence | [`plugins/auto-research-agent/evals/`](plugins/auto-research-agent/evals/README.md) |
+| What was actually evaluated, the numbers and their limits | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+| Research Wiki (local page) | [`harness-ui/`](harness-ui/README.md), [quick start](harness-ui/QUICKSTART.md) |
+| Stage 3 report and its A/B score data | [`stage-3/`](stage-3/speaker-notes.md), [score CSV](stage-3/data/stage3-criteria-plus-one.csv), [published report](https://wenyuchiou.github.io/AutoResearchAgent/stage-3/) |
+| Current status and known limits | [`docs/STATUS.md`](docs/STATUS.md), [plugin README](plugins/auto-research-agent/README.md) |
+| Contribution, PR and review rules | [plugin `AGENTS.md`](plugins/auto-research-agent/AGENTS.md), [`CONTRIBUTING.md`](plugins/auto-research-agent/CONTRIBUTING.md), [PR template](.github/pull_request_template.md) |
+
+**What is and is not demonstrated**
+
+| Item | Status |
+| --- | --- |
+| Stage 3 A/B (native Codex vs. Codex + Harness) | 6 pairs on one task, scored by one Codex model reviewer that could see which setup made each plan ([`stage-3/build.py`](stage-3/build.py)). Soundness was higher for the Harness in 6 of 6 pairs; summed over all five criteria the Harness plans scored 206 against 212. Recomputable from the [score CSV](stage-3/data/stage3-criteria-plus-one.csv). |
+| Stage 1 and Stage 2 A/B | Run outside this repository; per-pair scores are not committed, so they cannot be recomputed here. See [`docs/EVALUATION.md`](docs/EVALUATION.md). |
+| One real run (2026-11-30, a separate test topic) | Stage 1 reached three fetched sources (arXiv abstract pages only), one model reading and one saved claim; a second reading timed out. A test operator (an AI coding agent), not a researcher, performed the page steps, so the saved claim is process evidence only. The run record holds private run data and is not committed. |
+| Stages 1 → 2 → 3 end to end on real data | Not done. Coverage review, delivery, Stage 2 and Stage 3 have not been run on real data in the current product. |
+| Research-quality improvement | `not yet demonstrated` (same wording as [`docs/STATUS.md`](docs/STATUS.md)). Tests and CI establish implementation behavior only. |
+
+**How to run.** On Windows with Python 3.11+ and Git, the zero-quota Research Wiki needs no model, no Codex login and no search ([quick start](harness-ui/QUICKSTART.md)):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r harness-ui\requirements.txt
+.\.venv\Scripts\python.exe harness-ui\setup_vendor.py
+powershell -NoProfile -ExecutionPolicy Bypass -File harness-ui\Start-Wiki.ps1 -Open
+```
+
+In this mode you can create a topic and write its scope, but you cannot get literature, and Stage 2 and Stage 3 stay off. On any OS, the plugin regression tests run with the command in the [plugin README](plugins/auto-research-agent/README.md#regression-checks); CI runs them on Ubuntu, Windows and macOS. A real run (`Start-Wiki.ps1 -Real`) goes online and spends model quota. It needs a Codex CLI with a dedicated `CODEX_HOME` that already holds its configuration and sign-in, a query runtime file and its SHA-256, a run-limits file and a model name; every step is then authorized in the page. The quick start lists these inputs but does not yet explain how to prepare the query runtime file, and the only documented launcher is the Windows PowerShell script.
+
+**Development history.** As of 2026-12-01 (UTC; `gh pr list --state merged`), 430 pull requests were merged between 2026-09-17 and 2026-12-01. Pull requests are a better record than commit counts, because this fork also carries the upstream Codex history. The `pr-contract` check ([workflow](.github/workflows/research-pr-metadata.yml)) requires every PR body to follow the [PR template](.github/pull_request_template.md): observed problem, options considered, evaluation readiness and actual test results. Representative PRs: Stage 1 evidence ledger and stop gate (#14, #18), Stage 1 A/B workflow (#22, #46), Stage 2 contracts and rubric calibration (#33, #92), Stage 3 workflow (#353), and later safeguards such as warning before authorization that a scope cannot pass the coverage gate (#574), never treating agent screening as human review (#589) and refusing a claim stronger than its saved source (#617).
+
+---
+
+*Everything below this line is the original README of upstream Codex CLI.*
+
 <p align="center"><strong>Codex CLI</strong> is a coding agent from OpenAI that runs locally on your computer.
 <p align="center">
   <img src="https://github.com/openai/codex/blob/main/.github/codex-cli-splash.png" alt="Codex CLI splash" width="80%" />
