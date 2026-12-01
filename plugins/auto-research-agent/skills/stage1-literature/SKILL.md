@@ -275,3 +275,17 @@ Load only the current stage's bounded records and unresolved items. Keep raw
 material in artifacts. Freeze rules and software identity before execution;
 retain amendments and human decisions as new events. Evaluation answer keys
 must remain outside production prompts, queries, fixtures and stopping rules.
+
+## Hosts other than Codex
+
+The sections above name Codex native search, reading and researcher questions.
+When this skill runs in another host (for example Claude Code), use that host's
+own search, reading and user-question tools in their place, and register what
+you did through the offline commands. Skip the steps marked as needing the
+Codex runtime (native captures, `codex exec` receipts, model-calling evaluator
+and A/B commands), or hand those steps to the page. Do not hand-write
+Codex-shaped records to get past a check. Environment setup, the command list
+and the human-only decisions are in
+[the operator guide](../../references/operator-guide.md). Evidence from a
+non-Codex host is offline registration-level evidence only, not eligible for
+formal A/B, and its effect on research quality is Unknown.
