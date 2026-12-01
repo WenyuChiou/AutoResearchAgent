@@ -479,7 +479,8 @@ class SchedulerAdmissionTests(unittest.TestCase):
 
         class SyntheticProcess:
             def __init__(self, argv, **kwargs):
-                self.phase, self.output, self.job_id = argv[2:5]
+                at = next(i for i, a in enumerate(argv) if a in ("evaluate", "replay"))
+                self.phase, self.output, self.job_id = argv[at : at + 3]
                 self.pid = 81000 + len(launched)
                 launched.append((self.job_id, self.phase))
 
