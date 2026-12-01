@@ -17,12 +17,63 @@ from research_workspace_native.project_model_reading import saved_reading_snapsh
 from research_workspace_native.project_stage1_claims import ProjectStage1ClaimService
 from research_workspace_native.session_api import SessionApiError
 from stage1_coverage.run import CoverageLedger
-from stage1_deliverable.common import canonical, sha
+from stage1_deliverable.common import canonical, read_json, sha
 from stage1_ledger.journal import decode
+import test_stage1_deliverable as source_fixture
+
+ABSTRACT_HTML = (
+    f"<html><head><title>{source_fixture.TITLE}</title></head><body>"
+    '<div class="abstract">A synthetic abstract describes household consumption '
+    "without full article content.</div></body></html>"
+).encode()
+
+
+def add_saved_source(case, fixture, raw, folder):
+    """Save and register one more real SDK source for the first fixture work."""
+    ledger = fixture["ledger"]
+    paper = fixture["records"]["papers"][0]
+    source = ledger.start_source(
+        work_id=paper["work_id"],
+        version_id=paper["version_id"],
+        source_uri="https://example.org/study",
+        tool="research_hub.source_fetch",
+        request={"public_only": True},
+        actor="fixture",
+        reason="Authored HTTP fixture; no acquisition.",
+    )
+    case.inputs = case.fixture_root / folder
+    case.inputs.mkdir()
+    source_fixture.ResearchDeliverableTests.make_records(case, raw=raw)
+    path = case.inputs / "source/source-fetch-result.json"
+    receipt = read_json(path)
+    raw_ref = ledger.save_bytes(Path(receipt["raw_path"]).read_bytes(), producer=source)
+    text = ledger.save_bytes(
+        Path(receipt["extracted_text_path"]).read_bytes(), producer=source
+    )
+    ledger.finish_source(
+        attempt_id=source,
+        outcome="available",
+        observed_at=receipt["retrieved_at"].replace("+00:00", "Z"),
+        http_status=200,
+        resolved_uri=receipt["final_url"],
+        raw_ref=raw_ref,
+        text_ref=text,
+        extraction={"method": "research_hub", "version": "fixture"},
+        reason="Actual SDK parser on authored bytes.",
+    )
+    case.producer.register_source(
+        fixture["ref"],
+        source_id=source,
+        result_path=path,
+        expected_result_sha256=sha(path.read_bytes()),
+        access_note="Synthetic response authored for offline testing; no real paper downloaded.",
+        expected_ledger_state_sha256=ledger.state_hash(),
+    )
+    return source
 
 
 @contextmanager
-def reading_case(*, pending=False):
+def reading_case(*, pending=False, extra_source=None):
     original = delivery_fixture.submit_body
 
     def funded(view):
@@ -37,6 +88,11 @@ def reading_case(*, pending=False):
         ref = fixture["ref"]
         ledger = fixture["ledger"]
         work = fixture["records"]["papers"][0]["work_id"]
+        extra = (
+            add_saved_source(case, fixture, extra_source, "extra-source")
+            if extra_source is not None
+            else None
+        )
         if pending:
             ledger.decide(
                 work,
@@ -68,6 +124,22 @@ def reading_case(*, pending=False):
                     value = draft(context["saved_reading"])
                     value["evidence"][0]["claim_id"] = None
                     value["evidence"].append(deepcopy(value["evidence"][0]))
+                    if extra is not None:
+                        # The second span cites the added source instead.
+                        other = next(
+                            s
+                            for s in context["saved_reading"]["sources"]
+                            if s["source_id"] == extra
+                        )
+                        quote = other["excerpt"][:20]
+                        value["evidence"][1] = dict(
+                            source_id=extra,
+                            text_sha256=other["text_sha256"],
+                            start_byte=0,
+                            end_byte=len(quote.encode("utf8")),
+                            quote=quote,
+                            claim_id=None,
+                        )
                     return dict(
                         status="completed",
                         prompt_sha256=event["prompt_sha256"],
@@ -147,6 +219,7 @@ def reading_case(*, pending=False):
                 models=models,
                 claims=ProjectStage1ClaimService(case.stage1, models, case.producer),
                 output_ref=_output_ref(job),
+                extra_source_id=extra,
                 called=called,
                 new_models=new_models,
             )
@@ -257,6 +330,104 @@ class ProjectStage1ClaimTests(unittest.TestCase):
                 ):
                     c["claims"].claim("alice-token", c["ref"], body(c, key="new-key"))
             self.assertEqual(c["ledger"].events(), saved)
+
+    def test_claim_level_above_source_receipt_refused_before_intent(self):
+        from research_workspace_native import project_stage1_sources as sources
+        from test_project_saved_claims import _relabel
+
+        with reading_case() as c:
+            original = sources.source_record
+            for level in ("abstract", "metadata", "scored", None):
+                good = body(c, key="high-" + str(level))
+                before, history = c["ledger"].events(), self.history(c)
+                with (
+                    self.subTest(level=level),
+                    patch.object(sources, "source_record", _relabel(original, level)),
+                    self.assertRaises(SessionApiError) as refused,
+                ):
+                    c["claims"].claim("alice-token", c["ref"], good)
+                self.assertEqual(
+                    refused.exception.code,
+                    "stage1-claim-evidence-level-exceeds-source",
+                )
+                self.assertEqual(refused.exception.status, 409)
+                self.assertEqual(
+                    refused.exception.detail["max_claim_evidence_level"],
+                    level if level in ("abstract", "metadata") else "metadata",
+                )
+                self.assertEqual(c["ledger"].events(), before)
+                self.assertEqual(self.history(c), history)
+            # Equal and lower claim levels pass against an abstract receipt.
+            # Core admits metadata claims only with a non-supporting relation.
+            for index, (level, relation) in enumerate(
+                (("abstract", "supports"), ("metadata", "unclear"))
+            ):
+                request = body(c, index, "ok-" + level, relation=relation)
+                request["review"]["evidence_level"] = level
+                with patch.object(
+                    sources, "source_record", _relabel(original, "abstract")
+                ):
+                    result = c["claims"].claim("alice-token", c["ref"], request)
+                self.assertEqual(result["status"], "saved")
+                self.assertEqual(
+                    c["ledger"].event(result["claim_event_id"])["evidence_level"],
+                    level,
+                )
+
+    def test_each_draft_span_is_judged_by_its_own_source_level(self):
+        with reading_case(extra_source=ABSTRACT_HTML) as c:
+            view = c["claims"].view("alice-token", c["ref"], c["output_ref"])
+            extra = c["extra_source_id"]
+            self.assertNotEqual(view["offers"][0]["source_id"], extra)
+            self.assertEqual(view["offers"][1]["source_id"], extra)
+            before, history = c["ledger"].events(), self.history(c)
+            with self.assertRaises(SessionApiError) as refused:
+                c["claims"].claim("alice-token", c["ref"], body(c, 1, "abstract-high"))
+            self.assertEqual(
+                refused.exception.code, "stage1-claim-evidence-level-exceeds-source"
+            )
+            self.assertEqual(
+                refused.exception.detail,
+                dict(
+                    source_id=extra,
+                    claim_evidence_level="full-text",
+                    source_evidence_level="abstract",
+                    max_claim_evidence_level="abstract",
+                ),
+            )
+            self.assertEqual(c["ledger"].events(), before)
+            self.assertEqual(self.history(c), history)
+            # The full-text source admits a full-text claim on its own span.
+            self.assertEqual(
+                c["claims"].claim("alice-token", c["ref"], body(c, 0, "full-ok"))[
+                    "status"
+                ],
+                "saved",
+            )
+            within = body(c, 1, "abstract-ok")
+            within["review"]["evidence_level"] = "abstract"
+            result = c["claims"].claim("alice-token", c["ref"], within)
+            self.assertEqual(result["status"], "saved")
+            self.assertEqual(
+                c["ledger"].event(result["claim_event_id"])["evidence_level"],
+                "abstract",
+            )
+
+    def test_reused_snapshot_without_levels_fails_loudly(self):
+        with reading_case() as c:
+            request = body(c)
+            actor = c["case"].intake._principal("alice-token")
+            state = c["case"].intake._load(actor, c["ref"])
+            snapshot = c["claims"]._prepare(
+                actor, c["ref"], state, c["ledger"], request, None
+            )[2]
+            with self.assertRaises(SessionApiError) as refused:
+                c["claims"]._prepare(
+                    actor, c["ref"], state, c["ledger"], request, None, snapshot
+                )
+            self.assertEqual(
+                refused.exception.code, "stage1-claim-source-levels-missing"
+            )
 
     def test_invalid_envelopes_offers_and_review_refuse_before_intent(self):
         with reading_case() as c:
