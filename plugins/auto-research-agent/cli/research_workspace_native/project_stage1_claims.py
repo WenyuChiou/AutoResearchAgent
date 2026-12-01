@@ -13,6 +13,7 @@ from stage1_ledger.sources import replay
 from .project_model import ProjectModelService, _output_ref
 from .project_model_reading import saved_reading_snapshot, validate_reading_draft
 from .project_intake_contract import _text
+from .project_source_levels import UNKNOWN_SOURCE_LEVEL, require_within_source
 from .session_api import _check, _hash
 
 FIELDS = {
@@ -65,7 +66,9 @@ class ProjectStage1ClaimService:
         )
         return raw
 
-    def _draft(self, actor, ref, state, output_ref, check_deadline, snapshot=None):
+    def _draft(
+        self, actor, ref, state, output_ref, check_deadline, snapshot=None, levels=None
+    ):
         _check(_hash(output_ref), "stage1-claim-output-ref-invalid", 400)
         jobs = state.get("model_operations", {}).get("jobs", {}).values()
         job = next((j for j in jobs if _output_ref(j) == output_ref), None)
@@ -109,7 +112,11 @@ class ProjectStage1ClaimService:
             snapshot
             if snapshot is not None
             else saved_reading_snapshot(
-                self.records, ref, checked["work_id"], check_deadline=check_deadline
+                self.records,
+                ref,
+                checked["work_id"],
+                check_deadline=check_deadline,
+                levels_out=levels,
             )
         )
         _check(
@@ -121,9 +128,18 @@ class ProjectStage1ClaimService:
         )
         return artifact, checked, current
 
-    def _view(self, actor, ref, state, output_ref, check_deadline=None, snapshot=None):
+    def _view(
+        self,
+        actor,
+        ref,
+        state,
+        output_ref,
+        check_deadline=None,
+        snapshot=None,
+        levels=None,
+    ):
         artifact, checked, snapshot = self._draft(
-            actor, ref, state, output_ref, check_deadline, snapshot
+            actor, ref, state, output_ref, check_deadline, snapshot, levels
         )
         result = dict(
             project_ref=ref,
@@ -184,9 +200,26 @@ class ProjectStage1ClaimService:
             "stage1-claim-model-cleanup-unobserved",
         )
 
-    def _prepare(self, actor, ref, state, ledger, body, check_deadline, snapshot=None):
+    def _prepare(
+        self,
+        actor,
+        ref,
+        state,
+        ledger,
+        body,
+        check_deadline,
+        snapshot=None,
+        levels=None,
+    ):
+        # Receipt levels are read with the snapshot in preflight and reused
+        # by the producer together with that snapshot.
+        if snapshot is None:
+            levels = {}
+        # A reused snapshot without its levels is a caller bug; refusing every
+        # claim as "exceeds source" would hide it.
+        _check(type(levels) is dict, "stage1-claim-source-levels-missing")
         view, snapshot = self._view(
-            actor, ref, state, body["output_ref"], check_deadline, snapshot
+            actor, ref, state, body["output_ref"], check_deadline, snapshot, levels
         )
         index = body["evidence_index"]
         _check(
@@ -228,6 +261,12 @@ class ProjectStage1ClaimService:
         span = view["draft"]["evidence"][index]
         source = next(
             s for s in snapshot["sources"] if s["source_id"] == span["source_id"]
+        )
+        require_within_source(
+            review["evidence_level"],
+            levels.get(span["source_id"], UNKNOWN_SOURCE_LEVEL),
+            span["source_id"],
+            "stage1-claim-evidence-level-exceeds-source",
         )
         raw = ledger.read_ref(source["text_ref"])
         _check(
@@ -283,6 +322,7 @@ class ProjectStage1ClaimService:
                 quote=span["quote"],
             ),
             snapshot,
+            levels,
         )
 
     def claim(self, credential, ref, body, *, check_deadline=None):
@@ -291,7 +331,7 @@ class ProjectStage1ClaimService:
         def preflight(state, run, ledger, report, actor):
             self._idle(credential, ref)
             prepared.append(
-                self._prepare(actor, ref, state, ledger, body, check_deadline)[2]
+                self._prepare(actor, ref, state, ledger, body, check_deadline)[2:]
             )
 
         def producer(state, run, ledger, request_hash, actor):
@@ -299,8 +339,8 @@ class ProjectStage1ClaimService:
             # its frontier recursively; reuse the checked snapshot under the same
             # intake lock, and recheck the draft/files/Core semantics before append.
             self._idle(credential, ref)
-            args, locator, _ = self._prepare(
-                actor, ref, state, ledger, body, check_deadline, prepared[0]
+            args, locator, *_ = self._prepare(
+                actor, ref, state, ledger, body, check_deadline, *prepared[0]
             )
             if check_deadline is not None:
                 check_deadline()
