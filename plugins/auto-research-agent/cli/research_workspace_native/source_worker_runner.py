@@ -496,15 +496,23 @@ class ContainedSourceJobRunner(SourceJobRunner):
         # verification whenever a meter is active. A fresh meter per guard call
         # also means nothing is cached between calls: every call replays for real.
         meter = verification_clock.Meter(enforce=False)
+        # Diagnostics only (never part of a decision): where this guard was
+        # called and when its thread actually started and finished the check.
+        caller = sys._getframe(1)
+        site = "%s:%d" % (caller.f_code.co_name, caller.f_lineno)
+        del caller
+        times = {}
 
         def verify():
             # Only this guard thread meters its waits for the shared project
             # lock; see source_guard_wait. The thread starts with an empty
             # context, so nothing else inherits the meter.
+            times["check_started"] = time.monotonic()
             bind(wait)
             try:
                 with verification_clock.metering(meter):
                     value = callback()
+                times["check_finished"] = time.monotonic()
                 done.put((value, None))
             except BaseException as error:
                 done.put((None, error))
@@ -526,6 +534,28 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 + meter.excluded(),
             )
 
+        def timed_out(reason):
+            # Recorded on the error for the worker outcome and the job's
+            # failure record; the decision above is unchanged by it.
+            now = time.monotonic()
+            error = TimeoutError(reason)
+            first = times.get("check_started")
+            error.guard = dict(
+                kind="full" if full else "cheap",
+                site=site,
+                limit_seconds=self.config["guard_timeout_seconds"],
+                elapsed_seconds=round(now - started, 3),
+                thread_start_delay_seconds=(
+                    None if first is None else round(first - started, 3)
+                ),
+                check_finished=times.get("check_finished") is not None,
+                lock_wait_seconds=round(wait.seconds(), 3),
+                marked_seconds=round(meter.snapshot()["seconds"], 3),
+                credited_seconds=round(meter.excluded(), 3),
+                cutoff_left_seconds=round(cutoff - now, 3),
+            )
+            return error
+
         self._guard_thread.start()
         while True:
             remaining = guard_end() - time.monotonic()
@@ -537,13 +567,13 @@ class ContainedSourceJobRunner(SourceJobRunner):
                     self._poison(
                         self._guard_poison_kind(), "source-worker-guard-deadline"
                     )
-                    raise TimeoutError("source-worker-guard-deadline") from empty
+                    raise timed_out("source-worker-guard-deadline") from empty
         self._guard_thread.join(max(0, guard_end() - time.monotonic()))
         if self._guard_thread.is_alive() or time.monotonic() >= guard_end():
             self._poison(
                 self._guard_poison_kind(), "source-worker-guard-completion-unobserved"
             )
-            raise TimeoutError("source-worker-guard-completion-unobserved")
+            raise timed_out("source-worker-guard-completion-unobserved")
         require(time.monotonic() < cutoff, "source-worker-guard-late")
         require(
             sha(canonical(worker_configuration(self.config))) == self.config_sha256,
@@ -1101,6 +1131,8 @@ class ContainedSourceJobRunner(SourceJobRunner):
                 source_acquisition_observed=False,
                 sdk_parse_observed=False,
             )
+            if type(getattr(error, "guard", None)) is dict:
+                row["guard_timeout"] = deepcopy(error.guard)  # diagnostics only
             if process is None and hasattr(error, "cleanup"):
                 row["cleanup"] = error.cleanup
                 row.update(

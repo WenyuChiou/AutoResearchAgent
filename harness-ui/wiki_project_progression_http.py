@@ -16,7 +16,8 @@ from stage1_deliverable.common import canonical, sha
 from wiki_project_progression import StageStep, WikiProjectProgression
 
 
-ROUTE = re.compile(r"/api/projects/([A-Za-z0-9_-]{1,64})/progression")
+ROUTE = re.compile(r"/api/projects/([A-Za-z0-9_-]{1,64})/progression(/stop)?")
+RUN_ID = re.compile(r"auto-[0-9a-f]{64}-a[1-9][0-9]{0,3}")
 # Inform only, never block: about 4-5 minutes of model reading plus a source
 # fetch per paper (feasibility notes, 2026-11-29); not measured on real data.
 PER_PAPER_SECONDS = 300
@@ -439,8 +440,12 @@ def _stage1_step(host, issuer, limits, dispatch):
             return out
 
         while True:
-            if should_stop():
-                return stop("host-stopped")
+            # The only stop check, before each one-action step: a step in
+            # flight is never interrupted. should_stop returns None,
+            # "user-stopped" or "host-stopped" (a plain True means host-stopped).
+            reason = should_stop()
+            if reason:
+                return stop(reason if type(reason) is str else "host-stopped")
             with host.projects._lock:
                 used = _derives_used(host.projects, principal, ref, pins["grant_ref"])
             if used >= document["max_actions"]:
@@ -686,6 +691,43 @@ def _stage1_step(host, issuer, limits, dispatch):
 
 
 def _expected(handler, length):
+    body = _body(handler, length)
+    _check(
+        type(body) is dict
+        and set(body) == {"input_version", "brief_sha256", "confirmed"}
+        and type(body["input_version"]) is int
+        and body["input_version"] > 0
+        and _hash(body["brief_sha256"])
+        and body["confirmed"] is True,
+        "stage-progression-explicit-intent-required",
+        400,
+    )
+    return body["input_version"], body["brief_sha256"]
+
+
+def _stop_expected(handler, length):
+    """The stop request: exactly the advance fields plus the attempt's run_id.
+
+    Any other field (an agent's run_authority, actor_type, ...) is refused: the
+    stop is a human page route, never part of an agent or native action set.
+    """
+    body = _body(handler, length)
+    _check(
+        type(body) is dict
+        and set(body) == {"input_version", "brief_sha256", "confirmed", "run_id"}
+        and type(body["input_version"]) is int
+        and body["input_version"] > 0
+        and _hash(body["brief_sha256"])
+        and body["confirmed"] is True
+        and type(body["run_id"]) is str
+        and RUN_ID.fullmatch(body["run_id"]) is not None,
+        "stage-progression-explicit-intent-required",
+        400,
+    )
+    return (body["input_version"], body["brief_sha256"]), body["run_id"]
+
+
+def _body(handler, length):
     _check(
         handler.headers.get("Content-Type", "").lower() == "application/json",
         "json-content-type-required",
@@ -698,17 +740,7 @@ def _expected(handler, length):
         body = _decode(raw.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError):
         raise SessionApiError("invalid-json", 400) from None
-    _check(
-        type(body) is dict
-        and set(body) == {"input_version", "brief_sha256", "confirmed"}
-        and type(body["input_version"]) is int
-        and body["input_version"] > 0
-        and _hash(body["brief_sha256"])
-        and body["confirmed"] is True,
-        "stage-progression-explicit-intent-required",
-        400,
-    )
-    return body["input_version"], body["brief_sha256"]
+    return body
 
 
 def run_grant_issuer(host, runtime_sha256):
@@ -746,13 +778,17 @@ def install_project_progression(
     class ProgressionHandler(inherited):
         def do_GET(self):
             match = ROUTE.fullmatch(self.path)
+            if match and match[2]:
+                return self._reply(405, {"error": "method-rejected"})
             return self._progression("GET", match[1]) if match else super().do_GET()
 
         def do_POST(self):
             match = ROUTE.fullmatch(self.path)
-            return self._progression("POST", match[1]) if match else super().do_POST()
+            if not match:
+                return super().do_POST()
+            return self._progression("POST", match[1], stop=bool(match[2]))
 
-        def _progression(self, method, ref):
+        def _progression(self, method, ref, stop=False):
             try:
                 credential, length = self._headers(method)
                 _check(
@@ -768,6 +804,12 @@ def install_project_progression(
                 if method == "GET":
                     _check(not length, "invalid-project-read", 400)
                     result = service.read(credential, ref)
+                elif stop:
+                    # Never waits for the intake lock (memory only).
+                    version, run_id = _stop_expected(self, length)
+                    result = service.stop(
+                        credential, ref, expected=version, run_id=run_id
+                    )
                 else:
                     result = service.advance(
                         credential,

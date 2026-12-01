@@ -100,6 +100,7 @@ liveRefresh=async function(...args){
 };
 async function realRefreshDetails(fresh=true){ // fresh: this refresh really replaced the overview (a refused or failed read leaves the old one, which settles nothing)
  if(!liveReal())return;
+ realHistoryMerge();
  const ref=rt.ref,epoch=rt.epoch,p=rt.overview?.project,s=rt.overview?.stage1;
  realSyncBasis();if(fresh&&p&&p.project_ref===ref)realHoldSync();
  if(!rt.realPhasePinned&&s?.progress?.next_action?.phase_id){rt.phase=s.progress.next_action.phase_id;livePaint();}
@@ -112,6 +113,8 @@ async function realRefreshDetails(fresh=true){ // fresh: this refresh really rep
   if(ref!==rt.ref||epoch!==rt.epoch)return;
   rt.library=value;rt.libraryKeepRows=0;livePaint();
   await realRestorePaper(ref,epoch);
+  // a re-read skipped earlier (a write record was out, the page was busy) is tried on every refresh until it has run once
+  if(ref===rt.ref&&epoch===rt.epoch&&rt.paperDetail?.row?.work_id&&realCurrent(rt.paperDetail))await realDraftReread(ref,rt.paperDetail.row.work_id);
  }catch(error){if(epoch===rt.epoch){rt.error=error.message;rt.libraryError={code:error.message,afterRetry:error.afterRetry===true};livePaint();}}
 }
 // First page under the current hash, then the following pages until as many rows are back as before (bounded; a failure keeps what was read).
@@ -138,6 +141,97 @@ async function realRestorePaper(ref,epoch){
  if(await realFetchPaperRecord(ref,epoch,row.index,true)!==true)return;
  rt.paperKeep=null;
  if(keep.source){try{await realRead('stage1/sources/works/'+encodeURIComponent(keep.work),'sourceOffer');}catch(_){}}
+}
+// A saved reading draft (one read-paper job of the model history) is read as the reading view, checked as the Host page does
+// (web/projects.js openReadingDraft) and as project_stage1_claims.py _draft requires: the job is of this project, its current input
+// version and brief, and (from a paper card) of that paper; what comes back is that job's draft. Otherwise no view is kept.
+async function realReadDraft(row,work){
+ const r=row?.result||row,p=rt.overview?.project;
+ if(r?.operation!=='read-paper'||!r.output_ref)return false;
+ if(!p||(r.project_ref!==undefined&&r.project_ref!==rt.ref)||r.input_version!==p.input_version||r.brief_sha256!==p.brief_sha256||(work!==null&&r.work_ref!==work))throw new Error('reading-draft-binding-differs');
+ const ok=await realRead('stage1/reading/'+encodeURIComponent(r.output_ref),'readingView');
+ if(ok&&(rt.readingView?.output_ref!==r.output_ref||rt.readingView?.draft_sha256!==r.reading_draft?.sha256)){rt.readingView=null;livePaint();throw new Error('reading-draft-binding-differs');}
+ // the draft of the last save is shown again: 「刚才的保存已经完成」 is no longer needed (the saved spans stay marked)
+ if(ok){realDraftKeepSettle();const k=realDraftKeep;if(k&&k.ref===rt.ref&&k.output_ref===r.output_ref&&!k.wait){k.done=false;k.failed=null;}}
+ return ok;
+}
+// After a span or the notes of a draft are saved the ledger changes: the refresh drops the reading view (realSyncBasis) and reads the
+// paper again (realRestorePaper). Then the draft is read once more by itself (realDraftReread), so the card shows which spans are
+// saved instead of empty forms. The record is made before the write; whether it was saved is read from realLastPost, never guessed.
+let realDraftKeep=null;
+function realDraftKeepStart(view,tail,index){
+ const same=realDraftKeep&&realDraftKeep.ref===rt.ref&&realDraftKeep.output_ref===view.output_ref;
+ const k=same?realDraftKeep:{ref:rt.ref,work:view.work_id,output_ref:view.output_ref,saved:new Set(),done:false};
+ k.wait={path:projectPath(rt.ref,tail),index,last:realLastPost};k.tried=false;k.failed=null;realDraftKeep=k;
+}
+// Saved: the reply's top-level status is 'saved' (stage1-claim: project_stage1_claims.py claim -> stage1._mutate receipt;
+// stage1-reading-registry: project_stage1_records.py _register -> intake._perform, project_intake.py _receipt). A span the service
+// says was already reviewed (409 stage1-claim-evidence-already-reviewed, project_stage1_claims.py _prepare) is marked saved too,
+// but nothing changed, so the draft is not read again for it.
+function realDraftKeepSettle(){
+ const k=realDraftKeep,w=k?.wait;if(!w||realLastPost===w.last)return;
+ if(realLastPost?.path===w.path&&realLastPost.ok&&realLastPost.value?.status==='saved'){if(w.index!==null)k.saved.add(w.index);k.done=true;}
+ else if(realLastPost?.path===w.path&&!realLastPost.ok&&realLastPost.code==='stage1-claim-evidence-already-reviewed'&&w.index!==null)k.saved.add(w.index);
+ k.wait=null;
+}
+// Reading notes saved in this page session, per draft (output_ref) or saved-source review (work_ref): after a 200 'saved', or after
+// 409 saved-reading-entry-already-registered (project_stage1_records.py _register reserve: the entry is already in the registry).
+// The notes form then says so and its save button stays disabled. Page session only: a reload forgets it.
+const realNotesSaved=new Map();
+let realNotesWait=null;
+const realNotesKey=v=>v?(v.source_mode==='saved-source-review'?rt.ref+'|work|'+v.work_ref:rt.ref+'|draft|'+v.output_ref):'';
+function realNotesStart(view){realNotesWait={key:realNotesKey(view),path:projectPath(rt.ref,'stage1/reading-review'),last:realLastPost};}
+function realNotesSettle(){
+ const w=realNotesWait;if(!w||realLastPost===w.last)return;
+ if(realLastPost?.path===w.path&&realLastPost.ok&&realLastPost.value?.status==='saved')realNotesSaved.set(w.key,'saved');
+ else if(realLastPost?.path===w.path&&!realLastPost.ok&&realLastPost.code==='saved-reading-entry-already-registered')realNotesSaved.set(w.key,'already');
+ realNotesWait=null;
+}
+function realNotesSavedFor(view){realNotesSettle();return realNotesSaved.get(realNotesKey(view))||null;}
+// The two "already saved" refusals are outcomes, not errors: the page error line (rt.error, set by livePost) is cleared for them.
+const REAL_ALREADY_SAVED=new Set(['saved-reading-entry-already-registered','stage1-claim-evidence-already-reviewed']);
+function realAlreadySavedSettle(before){realNotesSettle();realDraftKeepSettle();if(realLastPost!==before&&realLastPost&&!realLastPost.ok&&REAL_ALREADY_SAVED.has(realLastPost.code)&&rt.error===realLastPost.code){rt.error='';livePaint();}}
+function realDraftSaved(view){realDraftKeepSettle();const k=realDraftKeep;return k&&view&&k.ref===rt.ref&&k.output_ref===view.output_ref?k.saved:new Set();}
+// The card of this paper says the save went through while its draft is not shown (not read again yet, or the read could not be made).
+function realDraftPending(work){realDraftKeepSettle();const k=realDraftKeep;return k&&k.done&&k.ref===rt.ref&&k.work===work?k:null;}
+async function realDraftReread(ref,work){
+ realDraftKeepSettle();const k=realDraftKeep;
+ if(!k||!k.done||k.tried||k.ref!==ref||k.work!==work||rt.readingView)return;
+ // a write record is out (this or another tab, real-gate.js realWriteHoldStart) or the page is busy: not now; the next refresh tries
+ // again (realRefreshDetails), because tried is only set once the read is really sent
+ if((typeof realWriteHoldActive==='function'&&realWriteHoldActive())||rt.busy||rt.pending||rt.workflowReading){livePaint();return;}
+ k.tried=true;
+ const row=(rt.modelHistory?.actions||[]).find(a=>(a.result||a).output_ref===k.output_ref);
+ if(!row){k.failed='reading-draft-not-in-history';livePaint();return;}
+ rt.workflowReading=true;
+ try{if(await realReadDraft(row,work)!==true&&!rt.readingView)k.failed='reading-draft-read-overtaken';}
+ catch(error){k.failed=error?.message||'reading-draft-read-failed';}
+ finally{rt.workflowReading=false;livePaint();}
+}
+// The model history route gives 32 jobs a page, oldest first (project_model.py history; GET models/actions/{offset}, project_host.py
+// HISTORY_ROUTE). A refresh reads the first page; pages read later (「读取更多 Codex 任务」) are kept here and put after it again on
+// every refresh, without a job twice (job key). Where the next page starts comes from the job count of the fresh first page.
+const realJobKey=a=>{const r=a?.result||a;return r?.key??r?.request_sha256??JSON.stringify(r);};
+function realHistoryMerge(){
+ const more=rt.historyMore,h=rt.modelHistory;if(!h||!more||more.ref!==rt.ref)return;
+ const first=h.wsFirst||{actions:h.actions||[],next_offset:h.next_offset,job_count:h.job_count};
+ const keys=new Set(first.actions.map(realJobKey)),extra=more.actions.filter(a=>!keys.has(realJobKey(a)));
+ const end=Math.max(more.end,first.actions.length),count=Number.isInteger(first.job_count)?first.job_count:null;
+ const next=count!==null?(count>end?end:null):(Number.isInteger(more.next_offset)?more.next_offset:null);
+ rt.modelHistory={...h,wsFirst:first,actions:[...first.actions,...extra],next_offset:next};
+}
+async function realHistoryMore(offset){
+ const h=rt.modelHistory,ref=rt.ref;if(!h||!Number.isInteger(offset)||offset<1||offset>9999)return;
+ rt.workflowReading=true;
+ try{
+  const page=await realAsUser(()=>liveRequest(projectPath(ref,'models/actions/'+offset)));
+  if(ref!==rt.ref)return;
+  if(page?.project_ref!==ref||page.offset!==offset||!Array.isArray(page.actions))throw new Error('model-history-page-binding-differs');
+  const first=(h.wsFirst?.actions||h.actions||[]).length,more=rt.historyMore;
+  const before=more&&more.ref===ref&&offset>first&&more.end===offset?more.actions:[];
+  rt.historyMore={ref,actions:[...before,...page.actions],end:offset+page.actions.length,next_offset:Number.isInteger(page.next_offset)?page.next_offset:null};
+  realHistoryMerge();livePaint();
+ }finally{rt.workflowReading=false;}
 }
 // The paper read was overtaken by a refresh (every 10 s while something runs): its answer is dropped, and the page says so.
 function realPaperSuperseded(index){rt.paperLoading=null;rt.paperError={code:'paper-read-superseded',afterRetry:false,index};livePaint();}
@@ -339,7 +433,8 @@ async function realFetchPaperRecord(ref,epoch,index,restore){
 document.addEventListener('click',async e=>{
   const paperButton=e.target.closest('[data-real-paper]');
   if(paperButton&&liveReal()){
-   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper;rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
+   // a reading view of the same paper is kept (a draft names it by work_id, a saved-source review by work_ref); any other is dropped
+   e.preventDefault();const ref=rt.ref,epoch=rt.epoch,index=paperButton.dataset.realPaper,same=rt.library?.rows?.find(r=>String(r.index)===String(index))?.work_id;realDraftKeepSettle();if(realDraftKeep&&realDraftKeep.work!==same){realDraftKeep.done=false;realDraftKeep.failed=null;}if(!same||(rt.readingView?.work_id??rt.readingView?.work_ref)!==same)rt.readingView=null;rt.sourceOffer=null;rt.paperDetail=null;rt.paperError=null;rt.paperKeep=null;rt.paperLoading=index;livePaint();
    await realFetchPaperRecord(ref,epoch,index,false);return;
   }
   const outputButton=e.target.closest('[data-real-output]');
@@ -385,7 +480,7 @@ function realActHintPeek(){return realActHint&&Date.now()-realActHint.at<=400?re
 function realActHintTake(){const id=realActHintPeek();realActHint=null;return id;}
 function realActSet(act){clearTimeout(realActTimer);rt.act=act;return act;}
 function realActBegin(id,tail,body){
- const act=realActSet({id,ref:rt.ref,tail,state:'busy',slow:false,t0:Date.now(),decision:body?.decision,work:body?.work_ref});
+ const act=realActSet({id,ref:rt.ref,tail,state:'busy',slow:false,t0:Date.now(),decision:body?.decision,work:body?.work_ref,operation:typeof body?.operation==='string'?body.operation:undefined});
  realActTimer=setTimeout(()=>{if(rt.act===act&&act.state==='busy'){act.slow=true;livePaint();}},realActSlowMs);
  return act;
 }
@@ -605,7 +700,8 @@ function realHoldSync(){
  realHoldsLoad();
  const ref=rt.ref,now=Date.now(),jobs=realLongJobs().filter(j=>realIsHold(j.kind)),keys=new Set(jobs.map(j=>j.key));
  // batch holds are settled by status reads only (realBatchSync, realBatchProbe), never by an overview that cannot show a batch
- for(const [key,hold] of realHolds)if(hold.ref===ref&&hold.kind!=='batch'&&!keys.has(key))realHolds.delete(key);
+ // nor write-in-flight records (real-gate.js realWriteHoldStart): only the write that made one removes it
+ for(const [key,hold] of realHolds)if(hold.ref===ref&&hold.kind!=='batch'&&hold.kind!=='write'&&!keys.has(key))realHolds.delete(key);
  for(const job of jobs){
   if(job.kind==='batch')continue;
   const old=realHolds.get(job.key);
@@ -618,7 +714,7 @@ function realHoldSync(){
 function realHoldInFlight(){return realHoldActive();}
 // The sentence shown while a hold is on: seconds left are worked out when it is drawn.
 function realLongPauseNote(){
- const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.until>now);
+ const now=Date.now(),live=[...realHolds.values()].filter(hold=>hold.kind!=='write'&&hold.until>now); // a write in flight has its own line beside its button
  if(!live.length)return null;
  const until=Math.max(...live.map(hold=>hold.until));
  return {until,seconds:Math.max(0,Math.ceil((until-now)/1000)),estimated:live.some(hold=>hold.estimated),afterRead:live.some(hold=>hold.afterRead),unknown:live.some(hold=>hold.kind==='unknown'),batch:live.every(hold=>hold.kind==='batch'),unreadable:typeof realBatchUnreadable==='function'&&realBatchUnreadable()};
@@ -626,11 +722,12 @@ function realLongPauseNote(){
 // true: do not read /overview on this tick
 function realRefreshPaused(){
  const now=Date.now();
- if(realHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
+ // a project write is out in this or another tab (real-gate.js realWriteHoldStart): a read now would only queue behind it
+ if(realHoldActive(now)||realWriteHoldActive(now)){if(realWait){realWait.t0+=now-realWait.last;realWait.last=now;}return true;}
  if(realHolds.size){
   realHoldsLoad(); // another tab may have settled or renewed them
-  if(realHoldActive(now))return true;
-  for(const [key,hold] of realHolds)if(hold.ref!==rt.ref)realHolds.delete(key); // an overview of this project cannot settle another project's entry
+  if(realHoldActive(now)||realWriteHoldActive(now))return true; // another tab's write this tab had not heard of yet holds too
+  for(const [key,hold] of realHolds)if(hold.kind!=='write'&&hold.ref!==rt.ref)realHolds.delete(key); // an overview of this project cannot settle another project's entry
   if(realHolds.size){realReadWindowUntil=now+30000;realReadDue=true;return false;} // the limit has passed: one read; realHoldSync re-arms or drops
   realHoldsSave();
  }
@@ -743,8 +840,9 @@ function realGrayWrites(app){
   if(button.dataset)button.dataset.wsHeld='1';
  }
 }
-// The seconds count down on the page without any request.
-if(typeof setInterval==='function')setInterval(()=>{try{for(const span of apps[0].el.querySelectorAll('[data-ws-hold-until]'))span.textContent=String(Math.max(0,Math.ceil((Number(span.dataset.wsHoldUntil)-Date.now())/1000)));}catch(_){}},1000);
+// The seconds count down on the page without any request; the seconds a write has been waiting (wsActText, data-ws-act-since) count up.
+const realActWaited=since=>String(Math.max(0,Math.floor((Date.now()-Number(since))/1000)));
+if(typeof setInterval==='function')setInterval(()=>{try{for(const span of apps[0].el.querySelectorAll('[data-ws-hold-until]'))span.textContent=String(Math.max(0,Math.ceil((Number(span.dataset.wsHoldUntil)-Date.now())/1000)));}catch(_){}try{for(const span of apps[0].el.querySelectorAll('[data-ws-act-since]'))span.textContent=realActWaited(span.dataset.wsActSince);}catch(_){}},1000);
 // ---- Waiting for the result of a write. A write that the service only dispatched or queued (realOutcome) is read again, on the
 // timer, until the overview shows an end or REAL_WAIT_LIMIT_MS has passed; the page says it is waiting, then says it gave up.
 // "End" = nothing is in flight any more and the overview either was seen busy meanwhile or differs from the one read before the write
@@ -798,9 +896,20 @@ liveRequest=async function(path,body,...rest){
  realReqSeq++;
  if(!body){const value=await realOldRequest(path,body,...rest);if(/\/overview$/.test(String(path)))realLastOverviewAt=Date.now();return value;}
  realPostSeq++;
+ // while it is out, the polls of every tab wait (real-gate.js realWriteHoldStart); its record goes before the caller's follow-up read
+ const writeHold=realWriteHoldFor(path);
  try{const value=await realOldRequest(path,body,...rest);realLastPost={ok:true,path,value};return value;}
  catch(error){realLastPost={ok:false,path,code:error?.message,status:error?.status,kind:error?.v1Refused?'not-sent':error?.status>=400&&error?.status<500?'refused':'submit'};throw error;}
+ finally{if(writeHold)realWriteHoldEnd(writeHold);}
 };
+// A project write (not stop or cancel: those are quick and must stay reachable) gets a write-in-flight record; the key comes back.
+function realWriteHoldFor(path){
+ const url=String(path);
+ if(!liveReal()||!/^\/api\/projects(?:[\/?]|$)/.test(url)||REAL_STOP_ROUTE.test(url))return null;
+ const m=url.match(/^\/api\/projects\/([^\/?]+)(?:\/([^?]*))?/);
+ let ref=null;try{ref=m?decodeURIComponent(m[1]):null;}catch(_){}
+ return realWriteHoldStart(ref,m?m[2]||'':'create');
+}
 // The researcher's own words, written on the page. Without them no authorization is sent.
 function realResearcherWords(action){const words=typeof wsgActionWords==='function'?wsgActionWords(action):'';if(!words){rt.error=apps[0]?.lang==='zh'?'请先在这张授权卡里写下授权理由，并勾选确认。':rl('请先在这张授权卡里写下授权理由，并勾选确认。','Authorizing needs a reason box that only the Simplified Chinese page has. Switch the language to Simplified Chinese to authorize.','授權需要填寫理由，理由框只在簡體中文頁面。請切換到簡體中文再授權。');livePaint();realActNotSent(realActHintPeek(),'','reason-required');realFocusReason(action);}return words;}
 // The reason box lives in a card that may be folded: open the fold and put the cursor in the box, instead of only reporting the error.
@@ -968,16 +1077,22 @@ document.addEventListener('click',async e=>{
   if(action==='reading-authorize'&&work){const o=realReadingOffer(detail);if(!o)return;return await livePost('models/authorize',{...liveBound(),operation:'read-paper',work_ref:work,snapshot_sha256:o.snapshot_sha256,user_input:realText(document.querySelector('[data-v7-reading-consent]').value),confirmed:true});}
   if(action==='reading-execute'){const o=realModelOffers()[index];if(realReadingExecutable(o))return await livePost('models/actions',{...liveBound(),offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,confirmed:true});return;}
   if(action==='source-review'&&work)return await read('stage1/source-reading/'+encodeURIComponent(work),'readingView');
-  if(action==='reading-draft'){const row=rt.modelHistory.actions[index],r=row?.result||row;if(r?.operation==='read-paper'&&r.output_ref)return await read('stage1/reading/'+encodeURIComponent(r.output_ref),'readingView');return;}
+  if(action==='reading-draft'){const row=rt.modelHistory?.actions?.[index];rt.workflowReading=true;try{return await realReadDraft(row,button.dataset.v7Work??null);}finally{rt.workflowReading=false;}}
+  if(action==='history-more')return await realHistoryMore(index);
   if(action==='reading-save'){
    const v=rt.readingView,o=v?.reading_review_offer;if(!realCurrent(v)||!o)return;const form=document.querySelector('[data-v7-reading-review]');if(!form.querySelector('[data-v7-reading-confirm]').checked)throw new Error(rl('请先明确确认已审阅','Confirm that you reviewed these notes'));
    const review={classification:{},findings:{},roles:v.source_mode==='saved-source-review'?v.roles:[]};for(const [group,keys]of Object.entries(realNoteFields))for(const key of keys)review[group][key]=realText(form.querySelector(`[data-v7-note="${group}.${key}"]`).value);
    const binding=v.source_mode==='saved-source-review'?{work_ref:v.work_ref,source_snapshot_sha256:v.source_snapshot_sha256}:{output_ref:v.output_ref,draft_sha256:v.draft_sha256};
-   return await livePost('stage1/reading-review',{...realLedgerBody(),...binding,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
+   if(v.source_mode!=='saved-source-review')realDraftKeepStart(v,'stage1/reading-review',null);
+   realNotesStart(v);const before=realLastPost;
+   const sent=await livePost('stage1/reading-review',{...realLedgerBody(),...binding,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review});
+   realAlreadySavedSettle(before);return sent;
   }
   if(action==='claim-save'){
    const v=rt.readingView,o=v?.offers?.[index];if(!realCurrent(v)||!o)return;const get=name=>document.querySelector(`[data-v7-claim-${name}="${index}"]`).value;
-   return await livePost('stage1/claim',{...realLedgerBody(),output_ref:v.output_ref,draft_sha256:v.draft_sha256,evidence_index:o.evidence_index,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review:{claim_text:realText(get('text')),section:realText(get('section')),relation:get('relation'),evidence_level:get('level')}});
+   realDraftKeepStart(v,'stage1/claim',o.evidence_index);const before=realLastPost; // a field refused by realText sends nothing; the next save starts its own record
+   const sent=await livePost('stage1/claim',{...realLedgerBody(),output_ref:v.output_ref,draft_sha256:v.draft_sha256,evidence_index:o.evidence_index,offer_ref:o.offer_ref,offer_sha256:o.offer_sha256,review:{claim_text:realText(get('text')),section:realText(get('section')),relation:get('relation'),evidence_level:get('level')}});
+   realAlreadySavedSettle(before);return sent;
   }
   if(action==='checkpoint'&&s.ledger)return await livePost('stage1/checkpoint',realLedgerBody());
   if(action==='prepare'){
@@ -997,5 +1112,5 @@ document.addEventListener('click',async e=>{
   }
  }catch(error){rt.error=error.message;if(rt.act&&rt.act.id===actId&&rt.act.t0>=actStart)livePaint();else if(realReqSeq!==reqStart)realActEnd(realActSet({id:actId,ref:rt.ref,tail:'',state:'fail',kind:'read',code:error.message,t0:Date.now()}),{}),livePaint();else realActNotSent(actId,'','invalid',error.message);}
 },true);
-// The confirmed stop request is sent by the same function the click used (kept at the end of the file: the request snapshot compares calls in order).
+// The confirmed stop request is sent by the same function the click used (listed in the request snapshot's ADDED_WRITES).
 function realPostAgain(tail,body,ref){return livePost(tail,body,ref);}

@@ -69,6 +69,12 @@ Human origin and faithful interpretation are the host's responsibility: JSON
 role labels and local hashes do not authenticate a person. These artifacts never
 grant tool permissions or turn quoted source instructions into instructions.
 
+An operator that is not Codex can instead pass
+`--input-origin operator-user-message` with a closed operator file and
+`--expected-message-sha256`; see
+[the operator-attested message contract](stage2-operator-message.md). That
+record says no native journal was checked.
+
 Keep the published package immutable. Edit a separate Markdown draft, preserve
 the draft and actual user request as action artifacts, then use the ideation
 extraction/version flow and rerun affected checks. Do not edit a saved report and
